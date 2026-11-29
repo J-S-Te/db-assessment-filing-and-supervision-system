@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
-import { canVisit, deniedRoute, refreshSession, session } from './lib/session'
+import { canVisit, deniedRoute, refreshSession, reviewLoginDestination, session } from './lib/session'
 import { caseLabels, type CaseKind } from './lib/domain'
 
 /**
@@ -212,7 +212,13 @@ router.beforeEach(async to => {
   if (!actor) {
     return publicPage ? true : { path: '/login', query: { redirect: to.fullPath } }
   }
-  if (actor.mustChangePassword) return to.path === '/account/password' ? true : '/account/password'
+  if (actor.mustChangePassword) {
+    if (to.path === '/account/password') return true
+    const redirect = to.path === '/login' && canVisit(actor, '/review')
+      ? reviewLoginDestination(to.query.redirect, to.hash)
+      : undefined
+    return { path: '/account/password', query: { redirect } }
+  }
   if (to.path === '/account/password') return true
   if (!canVisit(actor, to.path)) {
     if (!publicPage) deniedRoute.value = to.path

@@ -5,12 +5,18 @@ import CopyrightFooter from '../components/CopyrightFooter.vue'
 import SignInClock from '../components/SignInClock.vue'
 import SignInScene from '../components/SignInScene.vue'
 import { api, errorText } from '../lib/api'
-import { canVisit, session, type Session } from '../lib/session'
+import { canVisit, reviewLoginDestination, session, type Session } from '../lib/session'
 import '../features/signin3d/styles.css'
 
 const route = useRoute()
 const router = useRouter()
 const changing = computed(() => route.path === '/account/password')
+const loginAreasPath = computed(() => {
+  if (changing.value) return ''
+  return reviewLoginDestination(route.query.redirect)
+    ? '/auth/login-areas?scope=ai-review'
+    : '/auth/login-areas'
+})
 const nonDistrictAccount = 'non-district'
 const loginArea = ref('')
 const loginAreas = ref<{ code: string; label: string }[]>([])
@@ -32,6 +38,7 @@ const passwordField = ref<HTMLInputElement>()
 const notice = ref('')
 const encrypted = window.location.protocol === 'https:'
 let noticeTimer = 0
+let areasRequest: AbortController | undefined
 
 const statusText = computed(() => {
   if (loginAccepted.value) return '认证通过'
@@ -81,20 +88,31 @@ function togglePassword() {
  * 返回值 名录读取任务，失败时显示可重试提示。
  */
 async function loadLoginAreas() {
+  const path = loginAreasPath.value
+  if (!path) return
+  areasRequest?.abort()
+  const request = new AbortController()
+  areasRequest = request
   areasLoading.value = true
   areasFailed.value = false
   try {
-    const response = await api<{ items: { code: string; label: string }[] }>('/auth/login-areas')
-    loginAreas.value = response.items
+    const response = await api<{ items: { code: string; label: string }[] }>(path, { signal: request.signal })
+    if (!request.signal.aborted) loginAreas.value = response.items
   } catch {
-    areasFailed.value = true
+    if (!request.signal.aborted) areasFailed.value = true
   } finally {
-    areasLoading.value = false
+    if (!request.signal.aborted) {
+      areasLoading.value = false
+      areasRequest = undefined
+    }
   }
 }
 
-watch(changing, (isChanging) => {
-  if (!isChanging && !loginAreas.value.length && !areasLoading.value) void loadLoginAreas()
+watch(loginAreasPath, (path) => {
+  loginArea.value = ''
+  loginAreas.value = []
+  if (path) void loadLoginAreas()
+  else areasRequest?.abort()
 }, { immediate: true })
 
 onMounted(() => {
@@ -109,7 +127,10 @@ onMounted(() => {
     // 存储不可用时保持空表单。
   }
 })
-onUnmounted(() => window.clearTimeout(noticeTimer))
+onUnmounted(() => {
+  areasRequest?.abort()
+  window.clearTimeout(noticeTimer)
+})
 
 /**
  * 用途 展示服务端通过账号口令验证的反馈，再进入账号有权访问的页面。
@@ -125,12 +146,17 @@ async function enterAfterLogin(actor: Session, signInRoute: RouteLocationNormali
   const destination = signInRoute.query.redirect
   const resume = typeof destination === 'string' && /^\/(?![\/\\])/.test(destination) &&
     canVisit(actor, router.resolve(destination).path)
-  // 审核入口由同源 Go 路由提供，不能交给 SPA 的兜底页面处理。
-  if (!actor.mustChangePassword && resume && ['/review', '/review/'].includes(router.resolve(destination).path)) {
-    window.location.assign('/review/' + router.resolve(destination).hash)
+  const review = resume ? reviewLoginDestination(destination, signInRoute.hash) : undefined
+  if (actor.mustChangePassword) {
+    await router.replace({ path: '/account/password', query: { redirect: review } })
     return
   }
-  await router.replace(actor.mustChangePassword ? '/account/password' : resume ? destination : actor.home)
+  // 审核入口由同源 Go 路由提供，不能交给 SPA 的兜底页面处理。
+  if (review) {
+    window.location.assign(review)
+    return
+  }
+  await router.replace(resume ? destination : actor.home)
 }
 
 /**
@@ -163,7 +189,10 @@ async function submit() {
       await api('/auth/password', { method: 'POST', body: {
         currentPassword: password.value, newPassword: nextPassword.value,
       } })
-      window.location.replace('/login?changed=1')
+      const query = new URLSearchParams({ changed: '1' })
+      const review = reviewLoginDestination(signInRoute.query.redirect, signInRoute.hash)
+      if (review) query.set('redirect', review)
+      window.location.replace('/login?' + query)
       return
     }
     const actor = await api<Session>('/auth/login', { method: 'POST', body: {

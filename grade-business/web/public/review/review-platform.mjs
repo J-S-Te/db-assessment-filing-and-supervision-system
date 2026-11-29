@@ -13,6 +13,9 @@ const navigationGroups = [
   ['ai-nav', ['execution', 'results', 'issues']],
   ['manage-nav', ['rules', 'history', 'permissions']],
 ];
+const reportAuditPermission = 'admin.grade.report.audit';
+const caseEditPermission = 'admin.grade.case.edit';
+const roleLabels = { ROLE_SYS_ADMIN: '系统管理员', ROLE_REGULATOR: '监管员' };
 const reportTabs = [['overview', '报告信息'], ['materials', '报告材料'], ['events', '办理记录']];
 const actionNames = { create: '创建报告', edit: '编辑报告', submit: '提交审核', approve: '审核通过', return_for_correction: '退回补正', withdraw: '撤回', initial_approve: '初审通过', final_approve: '终审通过' };
 const materialNames = { report_file: '测评报告', supporting: '配套材料', remediation_plan: '整改规划', assessment_conclusion: '等级测评结论', issues_recommendations: '主要安全问题及整改建议', cover_basic_statement: '报告封面、基本信息表和声明', cloud_extension: '测评结论扩展表（云计算）', big_data_extension: '测评结论扩展表（大数据）', major_risk_recommendations: '重大风险隐患整改建议', report: '测评报告' };
@@ -34,8 +37,13 @@ export function knowledgePath(id) {
 function validText(value, maximum) {
   return typeof value === 'string' && [...value].length <= maximum && !value.includes('\0');
 }
+// 用途 构造主系统测评报告列表的筛选参数。
+// 参数 keyword、status 和 cursor 为关键词、办理状态和分页位置。
+// 返回值 平台报告查询路径，参数无效时抛出错误。
 export function reportQuery({ keyword = '', status = '', cursor = '' } = {}) {
-  if (!validText(keyword, 120) || !validText(cursor, 2048) || typeof status !== 'string' || (status && !Object.hasOwn(statusNames, status))) throw new Error('查询条件无效');
+  const validStatus = status === '' || (status !== 'withdrawn' && Object.hasOwn(statusNames, status));
+  if (!validText(keyword, 120) || !validText(cursor, 2048) ||
+      typeof status !== 'string' || !validStatus) throw new Error('查询条件无效');
   const query = new URLSearchParams({ limit: '20' });
   for (const [key, value] of Object.entries({ q: keyword, status, cursor })) if (value) query.set(key, value);
   return '/reports?' + query;
@@ -50,27 +58,49 @@ export function readPage(value) {
   if (!value || !Array.isArray(value.items) || (value.nextCursor !== undefined && typeof value.nextCursor !== 'string')) throw new Error('平台返回了无效分页数据');
   return value;
 }
-// readActor 只接受原平台已完成改密的两类 M8 身份，不把未知范围解释为全域。
+// 用途 按平台会话的页面和报告审核权限校验当前身份。
+// 参数 value 为同源会话接口返回的数据。
+// 返回值 已验证的会话，或表示权限、改密、范围不完整的错误。
 export function readActor(value) {
   if (value?.mustChangePassword === true) {
     const error = new Error('请先完成首次密码修改');
     error.code = 'password_change_required';
     throw error;
   }
-  if (!['ROLE_SYS_ADMIN', 'ROLE_REGULATOR'].includes(value?.roleCode) || !Array.isArray(value.menu) || !value.menu.includes('ai-review')) {
+  for (const key of ['pages', 'permissions']) {
+    if (!Array.isArray(value?.[key]) || value[key].some(item => typeof item !== 'string')) {
+      throw new Error('平台返回了无效会话权限');
+    }
+  }
+  if (!value.pages.includes('/review') || !value.permissions.includes(reportAuditPermission)) {
     const error = new Error('当前账号无权进入 AI 智能审核');
     error.status = 403;
     throw error;
   }
-  const scope = value.roleCode === 'ROLE_SYS_ADMIN' ? 'ALL' : 'AREA';
-  if (value.dataScope !== scope || typeof value.name !== 'string' || typeof value.mustChangePassword !== 'boolean' || (scope === 'AREA' && (typeof value.areaCode !== 'string' || !value.areaCode.trim()))) throw new Error('平台未返回有效的账号或数据范围，请重新校验');
-  for (const key of ['pages', 'permissions']) if (!Array.isArray(value[key]) || value[key].some(item => typeof item !== 'string')) throw new Error('平台返回了无效会话权限');
+  const scoped = value.dataScope === 'AREA';
+  if ((value.dataScope !== 'ALL' && !scoped) || typeof value.name !== 'string' ||
+      typeof value.roleCode !== 'string' || typeof value.mustChangePassword !== 'boolean' ||
+      (scoped && (typeof value.areaCode !== 'string' || !value.areaCode.trim()))) {
+    throw new Error('平台未返回有效的账号或数据范围，请重新校验');
+  }
   return value;
 }
 export function readReport(value, expectedID) {
   casePath(value?.id);
   if ((expectedID && value.id !== expectedID) || typeof value.systemName !== 'string' || typeof value.status !== 'string') throw new Error('平台返回了无效报告数据');
   return value;
+}
+// 用途 根据主系统会话权限及报告当前动作判定材料维护和报告审核入口。
+// 参数 actor 为已验证的平台身份，report 为已授权读取的报告详情。
+// 返回值 当前报告是否可编辑及可审核。
+export function reportOperations(actor, report) {
+  const permissions = actor?.permissions ?? [];
+  const actions = Array.isArray(report?.allowedActions) ? report.allowedActions : [];
+  return {
+    edit: permissions.includes(caseEditPermission) && actions.includes('edit'),
+    audit: permissions.includes(reportAuditPermission) &&
+      actions.some(action => action === 'approve' || action === 'return_for_correction'),
+  };
 }
 export function readAttachments(value) {
   const page = readPage(value);
@@ -169,6 +199,14 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   const heading = (title, subtitle, actions = '') => `<div class="page-heading"><div><h1>${escapeHTML(title)}</h1><p class="muted">${escapeHTML(subtitle)}</p></div>${actions ? `<div class="button-row">${actions}</div>` : ''}</div>`;
   const errorBox = key => state.errors[key] ? `<div class="m8-section-error" role="alert"><strong>暂时无法读取</strong><p>${escapeHTML(state.errors[key])}</p><button type="button" class="button" data-refresh>重试</button></div>` : '';
   const readySelection = () => Boolean(state.report && !state.errors.report);
+  // 用途 根据当前报告可用动作提供原平台办理或详情入口。
+  // 参数 无，读取已验证的会话和当前报告。
+  // 返回值 指向原平台报告详情的入口。
+  function platformReportLink() {
+    const { edit, audit } = reportOperations(state.actor, state.report);
+    const label = edit || audit ? '进入原平台办理' : '查看原平台详情';
+    return link(label, casePath(state.report.id), true);
+  }
   function selectionPrompt() {
     if (selectedID()) return state.errors.report ? errorBox('report') : empty('正在读取所选报告', '校验当前账号对报告的访问范围…');
     return empty('先选择一份报告', '报告选择会在任务、结果、问题和复核页面之间保留。', link('选择报告', '#reports', true));
@@ -213,7 +251,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   function dashboard() {
     const stats = state.reports ? pageMetrics(state.reports) : null;
     const cards = [ ['当前页报告', stats?.total, '当前查询返回条数', 'file'], ['待初审', stats?.initial, '当前页 · 平台办理', 'scan'], ['待终审', stats?.final, '当前页 · 平台办理', 'user'], ['已通过', stats?.approved, '当前页 · 平台办理', 'shield'] ];
-    return heading('报告审核工作台', '从报告材料到问题证据，在同一工作空间查看与追溯。', link('接入报告材料', href('upload'), true)) +
+    return heading('报告审核工作台', '从报告材料到问题证据，在同一工作空间查看与追溯。', link('查看报告材料', href('upload'), true)) +
       `<section class="hero m8-hero"><div class="hero-main"><div class="hero-icon">${icon('scan')}</div><div><span class="eyebrow">报告质量审核</span><h2>${readySelection() ? value(state.report.systemName) : '每一条审核意见，都从证据出发'}</h2><p>原平台会话 · 辖区范围读取 · 原文与结果分别留痕</p></div></div>${link(readySelection() ? '进入当前报告' : '选择审核报告', readySelection() ? href('execution') : '#reports')}</section>` +
       `<div class="stats-grid">${cards.map(([title, count, text, name]) => metric(title, count ?? '—', text, name)).join('')}</div>` +
       `<div class="content-grid"><section class="panel"><div class="panel-heading"><h2>报告目录</h2>${link('全部报告', '#reports')}</div><p class="m8-panel-note">仅展示当前查询页，不代表全辖区报告总数。</p>${errorBox('reports') || (state.reports ? reportTable(state.reports.slice(0, 5), true) : empty('正在读取报告', '按平台账号范围加载报告目录…'))}</section><div class="side-stack">${panel('审核服务', `<dl class="m8-definition"><div><dt>AI 任务</dt><dd>${badge('未启用')}</dd></div><div><dt>机器发现</dt><dd>—</dd></div><div><dt>覆盖情况</dt><dd>待获取</dd></div></dl><p class="muted">未获取结果不代表未发现问题，也不代表审核通过。</p>${link('查看任务工作区', href('execution'))}`)}${panel('工作入口', `<div class="m8-shortcuts">${link('问题与证据', href('issues'))}${link('人工复核', href('review'))}${link('规则与依据', href('rules'))}${link('用户与权限', href('permissions'))}</div>`)}</div></div>`;
@@ -229,7 +267,11 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   function attachments(compact = false) {
     if (state.errors.files) return errorBox('files');
     if (state.files === null) return empty('正在读取报告材料', '核对报告归属及材料访问范围…');
-    if (!state.files.length) return empty('尚未登记报告材料', '请在原平台报告办理页补充材料；本页不会创建模拟文件。', link('前往报告办理', casePath(state.report.id)));
+    if (!state.files.length) {
+      const canEdit = reportOperations(state.actor, state.report).edit;
+      const action = canEdit ? link('前往原平台补充材料', casePath(state.report.id)) : '';
+      return empty('尚未登记报告材料', '当前报告的材料目录为空。', action);
+    }
     if (compact) return `<ul class="m8-attachment-rows">${state.files.map(file => `<li>
       <span class="m8-attachment-icon">${icon('file')}</span>
       <span class="m8-attachment-title"><strong>${value(file.fileName)}</strong><small>${value(materialNames[file.kind] || file.kind)} · ${formatSize(file.size)}</small></span>
@@ -274,7 +316,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
           <div><h2 id="report-detail-title" tabindex="-1">${value(report.systemName)}</h2>${statusBadge(report.status)}</div>
           <p>${value(report.number)} · ${value(levelName(report.level))} · 版本 ${value(report.version)}</p>
         </div>
-        ${link('原平台办理 ↗', casePath(report.id), true)}
+        ${platformReportLink()}
       </div>
       ${organization}
       <div class="tabs" role="tablist" aria-label="报告详情">${reportTabs.map(([id, title]) => {
@@ -313,19 +355,26 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   }
   // 用途 绘制报告目录已有的关键词和办理状态筛选。
   // 参数 无，输入值取自当前页面筛选状态。
-  // 返回值 保留原请求字段的筛选表单 HTML。
+  // 返回值 按当前账号能访问的报告状态生成筛选表单 HTML。
   function reportFilters() {
-    const options = Object.entries(statusNames).map(([key, title]) => `<option value="${key}" ${key === state.filters.status ? 'selected' : ''}>${title}</option>`).join('');
+    const statuses = Object.entries(statusNames)
+      .filter(([status]) => status !== 'withdrawn' && (status !== 'draft' || state.actor?.dataScope === 'ALL'));
+    const options = statuses.map(([key, title]) => `<option value="${key}" ${key === state.filters.status ? 'selected' : ''}>${title}</option>`).join('');
     return `<form id="platform-filter" class="m8-report-filter">
       <input id="report-keyword" name="keyword" type="search" maxlength="120" placeholder="系统、编号或机构" aria-label="报告关键词" value="${escapeHTML(state.filters.keyword)}">
       <select id="report-status" name="status" aria-label="办理状态"><option value="">全部状态</option>${options}</select>
       <button type="submit" class="button primary">查询</button><button type="button" class="button" data-reset-filter>重置</button>
     </form>`;
   }
+  // 用途 按平台会话和报告当前状态展示材料与维护入口。
+  // 参数 无，材料和报告均来自原平台接口。
+  // 返回值 当前报告接入页的 HTML。
   function upload() {
+    const canEdit = reportOperations(state.actor, state.report).edit;
+    const maintain = canEdit ? link('补充或维护材料', casePath(state.report.id)) : '';
     return heading('报告接入', '使用平台已登记的报告和材料，保持报告归属与版本可追溯。') +
       `<div class="m8-process"><div class="m8-process-step"><b>01</b><span>选择报告<small>平台授权范围</small></span></div><div class="m8-process-step"><b>02</b><span>核对材料<small>沿用原件归属</small></span></div><div class="m8-process-step"><b>03</b><span>进入审核<small>服务启用后执行</small></span></div></div>` +
-      (readySelection() ? selectedCard() + panel('已登记的报告材料', attachments(), link('补充或维护材料', casePath(state.report.id))) + `<div class="section-gap">${panel('接入信息', metadata())}</div>` : panel('选择已登记报告', selectionPrompt())) +
+      (readySelection() ? selectedCard() + panel('已登记的报告材料', attachments(), maintain) + `<div class="section-gap">${panel('接入信息', metadata())}</div>` : panel('选择已登记报告', selectionPrompt())) +
       `<div class="section-gap">${note('材料上传、替换和报告登记继续在原平台完成。M8 读取已登记材料，不额外复制报告或生成审核结果。')}</div>`;
   }
   // 用途 统一四个审核页面的标题、报告信息和未选择状态。
@@ -457,7 +506,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       const handling = workflowFacts([
         ['当前办理状态', statusBadge(report.status)], ['业务版本', value(report.version)],
         ['已登记材料', workflowMaterialCount()],
-      ]) + errorBox('files') + link('进入原平台办理', casePath(report.id), true);
+      ]) + errorBox('files') + platformReportLink();
       const findings = empty('待正式审核结果', '机器发现可用后可逐项核对。',
         link('查看问题与证据', href('issues')), 'user');
       return `<div class="m8-workflow-grid">
@@ -473,7 +522,13 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     const audit = state.actor?.pages?.includes('/audit') ? link('平台系统审计', '/audit') : '';
     return heading('操作记录', '查看当前报告在原平台保存的办理留痕；不将页面点击当作持久化审计。', audit) + selectedCard() + panel('报告办理记录', readySelection() ? timeline() : selectionPrompt()) + `<div class="section-gap">${panel('AI 运行与调用记录', empty('尚无可读取的运行记录', '运行、调用回执及重审版本将在审核服务启用后展示。', link('查看任务状态', href('execution')), 'history'))}</div>`;
   }
+  // 用途 展示按平台会话授权读取的知识条目。
+  // 参数 无，数据来自主系统知识库接口。
+  // 返回值 当前账号可访问的知识内容或权限提示。
   function rules() {
+    if (!state.actor.pages.includes('/knowledge')) {
+      return heading('规则与依据', '当前平台账号没有知识库访问权限。');
+    }
     const items = state.knowledge;
     const entry = state.entry;
     return heading('规则与依据', '检索平台现有知识库，核对条目来源；知识条目不自动成为执行规则。', state.actor?.pages?.includes('/knowledge') ? link('原平台知识库', '/knowledge') : '') +
@@ -483,10 +538,10 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   }
   function permissions() {
     const actor = state.actor;
-    const permissions = Array.isArray(actor.permissions) ? actor.permissions : [];
-    const area = actor.dataScope === 'AREA' ? '监管辖区：' + (actor.areaCode || '未指定') : '平台已授权的全部报告';
+    const permissions = actor.permissions;
+    const area = actor.dataScope === 'AREA' ? '监管辖区 ' + actor.areaCode + ' · 已提交报告' : '全域报告与草稿';
     return heading('用户与权限', '直接展示当前平台会话，M8 不另建账号，也不提供身份切换沙盒。') +
-      `<div class="two-column">${panel('当前登录身份', `<dl class="m8-definition"><div><dt>用户</dt><dd>${value(actor.name)}</dd></div><div><dt>平台角色</dt><dd>${actor.roleCode === 'ROLE_SYS_ADMIN' ? '系统管理员' : '监管员'}</dd></div><div><dt>数据范围</dt><dd>${escapeHTML(area)}</dd></div><div><dt>登录来源</dt><dd>监管平台原会话</dd></div></dl>${link('返回原平台', actor.home === '/filings' ? '/filings' : '/')}`)}${panel('访问边界', `<ul class="m8-boundaries"><li>报告、材料与办理记录由服务端按现有范围校验。</li><li>系统管理员读取全域；监管员读取已授权辖区。</li><li>机构和运营者未获授 M8 入口权限。</li><li>首次改密、会话过期及账号停用沿用原平台规则。</li></ul>`)}</div><div class="section-gap">${panel('会话已授予的功能标识', permissions.length ? `<div class="m8-permission-tags">${permissions.map(item => `<code>${escapeHTML(item)}</code>`).join('')}</div><p class="muted section-gap">功能标识用于解释当前平台会话，实际操作仍由服务端及具体报告状态决定。</p>` : empty('未返回功能标识', '请刷新重新验证当前平台会话。', '', 'shield'))}</div>`;
+      `<div class="two-column">${panel('当前登录身份', `<dl class="m8-definition"><div><dt>用户</dt><dd>${value(actor.name)}</dd></div><div><dt>平台角色</dt><dd>${value(roleLabels[actor.roleCode] || '平台账号')}</dd></div><div><dt>数据范围</dt><dd>${escapeHTML(area)}</dd></div><div><dt>登录来源</dt><dd>监管平台原会话</dd></div></dl>${link('返回原平台', actor.home === '/filings' ? '/filings' : '/')}`)}${panel('访问边界', `<ul class="m8-boundaries"><li>报告、材料与办理记录由服务端按现有范围校验。</li><li>当前报告可见范围：${escapeHTML(area)}。</li><li>首次改密、会话过期及账号停用沿用原平台规则。</li></ul>`)}</div><div class="section-gap">${panel('会话已授予的功能标识', permissions.length ? `<div class="m8-permission-tags">${permissions.map(item => `<code>${escapeHTML(item)}</code>`).join('')}</div><p class="muted section-gap">功能标识用于解释当前平台会话，实际操作仍由服务端及具体报告状态决定。</p>` : empty('未返回功能标识', '请刷新重新验证当前平台会话。', '', 'shield'))}</div>`;
   }
   const screens = { dashboard, reports, upload, execution, results, issues, review, rules, history, permissions };
   // 用途 重新渲染当前页，并在更新 DOM 后恢复目录滚动和可用控件的焦点。
@@ -561,8 +616,9 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     el('platform-error').textContent = error.message;
     el('platform-error').hidden = false;
     render();
-    if (error.status === 401) location.replace('/login?redirect=' + encodeURIComponent('/review/' + location.hash));
-    else if (error.code === 'password_change_required') location.replace('/account/password');
+    const returnTo = '?redirect=' + encodeURIComponent('/review/' + location.hash);
+    if (error.status === 401) location.replace('/login' + returnTo);
+    else if (error.code === 'password_change_required') location.replace('/account/password' + returnTo);
   }
   // 用途 校验会话后读取当前页面所需的既有业务数据。
   // 参数 reset 指示新报告查询需回到第一页。
@@ -584,12 +640,17 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       const actor = readActor(await request('/ai-review/context', signal));
       if (own !== generation) return;
       state.actor = actor;
+      if (actor.dataScope === 'AREA' && state.filters.status === 'draft') {
+        state.filters.status = '';
+        state.cursor = '';
+        state.previous = [];
+      }
       const home = actor.home === '/filings' ? '/filings' : '/';
       el('session-name').textContent = actor.name || '平台用户';
       el('session-avatar').textContent = [...(actor.name || '审')][0];
       el('workspace-scope').textContent = actor.dataScope === 'AREA' ? '辖区 ' + (actor.areaCode || '未指定') : '平台授权全域';
       el('platform-home').href = el('return-platform').href = home;
-      el('session-state').textContent = actor.roleCode === 'ROLE_SYS_ADMIN' ? '系统管理员' : '监管员';
+      el('session-state').textContent = roleLabels[actor.roleCode] || '平台账号';
       checked = new Date().toLocaleTimeString('zh-CN', { hour12: false });
       el('checked-at').textContent = '会话校验 ' + checked;
       render();
@@ -613,7 +674,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
         tasks.push(read('files', casePath(id) + '/attachments', result => { state.files = readAttachments(result); }));
         tasks.push(read('events', casePath(id) + '/review-history', result => { state.events = readHistory(result); }));
       }
-      if (state.route.name === 'rules') {
+      if (state.route.name === 'rules' && actor.pages.includes('/knowledge')) {
         tasks.push(read('knowledge', knowledgeQuery({ ...state.kbFilters, cursor: state.kbCursor }), result => {
           const page = readPage(result);
           for (const item of page.items) { knowledgePath(item?.id); if (typeof item.title !== 'string' || (item.tags !== undefined && (!Array.isArray(item.tags) || item.tags.some(tag => typeof tag !== 'string')))) throw new Error('平台返回了无效知识条目'); }

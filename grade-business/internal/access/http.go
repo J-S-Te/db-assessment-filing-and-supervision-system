@@ -82,7 +82,7 @@ func (s *Service) authorize(w http.ResponseWriter, r *http.Request, next http.Ha
 	if actor.MustChange {
 		s.record(ctx, actor, "denied", pattern)
 		if isAIReviewPattern(pattern) && !strings.HasPrefix(r.URL.Path, "/api/") {
-			http.Redirect(w, r, "/account/password", http.StatusSeeOther)
+			http.Redirect(w, r, "/account/password?redirect=%2Freview%2F", http.StatusSeeOther)
 			return
 		}
 		httpx.Error(w, 403, "password_change_required", "请先修改初始密码。")

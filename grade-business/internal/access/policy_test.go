@@ -3,6 +3,7 @@ package access
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 )
 
@@ -79,21 +80,21 @@ func TestBindSubjectAssignedReview(t *testing.T) {
 // 返回值：无，角色越权或缺少页面声明时失败。
 func TestAIReviewPolicy(t *testing.T) {
 	for _, role := range []Role{SystemAdmin, Regulator, OrgAdmin, Operator, "ROLE_UNKNOWN"} {
+		actor := Principal{Role: role}
 		want := role == SystemAdmin || role == Regulator
+		if allowed(actor, reportAuditPattern) != want {
+			t.Errorf("平台报告审核权限与角色不符：%s", role)
+		}
 		for _, pattern := range []string{aiReviewContextPattern, "GET /review/{$}", "GET /review/{asset...}", "GET /review"} {
-			if allowed(Principal{Role: role}, pattern) != want {
+			if allowed(actor, pattern) != want {
 				t.Errorf("%s %s", role, pattern)
 			}
 		}
-		v := view(Principal{Role: role})
-		found := false
-		for _, page := range v.Pages {
-			if page == "/review" {
-				found = true
-			}
-		}
-		if found != want {
-			t.Errorf("页面声明 %s", role)
+		v := view(actor)
+		if slices.Contains(v.Pages, "/review") != want ||
+			slices.Contains(v.Menu, "ai-review") != want ||
+			slices.Contains(v.Permissions, reportAuditPermission) != want {
+			t.Errorf("平台会话声明与实际审核权限不一致：%s", role)
 		}
 	}
 }

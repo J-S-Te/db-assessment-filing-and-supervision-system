@@ -27,6 +27,21 @@ export const session = shallowRef<Session | null>(null)
 export const deniedRoute = shallowRef<string>()
 
 /**
+ * 用途 识别登录和首登改密流程中的审核工作台返回地址。
+ * 参数 destination 为候选返回地址，inheritedHash 为浏览器随跳转保留的片段。
+ * 返回值 标准审核地址和页面片段，其他地址返回空值。
+ */
+export function reviewLoginDestination(
+  destination: unknown, inheritedHash = '',
+): string | undefined {
+  if (typeof destination !== 'string') return
+  const match = /^\/review\/?(?:\?[^#\r\n]*)?(#[^\r\n]*)?$/.exec(destination)
+  if (!match) return
+  const fallbackHash = /^#[^\r\n]*$/.test(inheritedHash) ? inheritedHash : ''
+  return '/review/' + (match[1] ?? fallbackHash)
+}
+
+/**
  * 用途 从服务端恢复会话和菜单，区分未登录与服务故障。
  * 参数 无，浏览器携带当前会话 Cookie。
  * 返回值 已验证的会话或 null，服务读取错误继续抛出。
