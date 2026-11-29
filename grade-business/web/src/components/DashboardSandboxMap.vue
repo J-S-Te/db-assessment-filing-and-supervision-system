@@ -21,6 +21,7 @@ export type SandboxRow = {
   label: SandboxPoint
   value?: number
   level: SandboxLevel
+  pendingAlerts?: number
   stats?: { systems: number; high: number; medium: number; low: number; overdue: number; pendingRetest: number }
 }
 
@@ -32,6 +33,8 @@ const props = defineProps<{
   active?: boolean
   riskPresentation?: boolean
   overviewPresentation?: boolean
+  /** alerts：块高映射活跃预警数并叠加脉冲信标。缺省为风险沙盘。 */
+  presentation?: 'risk' | 'alerts'
 }>()
 const emit = defineEmits<{ select: [district: string]; unavailable: [] }>()
 
@@ -71,6 +74,8 @@ let scene: THREE.Scene | undefined
 let camera: THREE.PerspectiveCamera | undefined
 let controls: OrbitControls | undefined
 let districtGroup: THREE.Group | undefined
+let beaconGroup: THREE.Group | undefined
+let beacons: THREE.Mesh[] = []
 let scanRing: THREE.Mesh | undefined
 let blockGroup: THREE.Group | undefined
 let pickMeshes: THREE.Mesh[] = []
@@ -78,7 +83,7 @@ let labelEls: HTMLButtonElement[] = []
 let entries: {
   district: string
   worldCenter: THREE.Vector3
-  topMat: THREE.MeshStandardMaterial
+  mats: THREE.MeshStandardMaterial[]
   edges: THREE.LineBasicMaterial[]
 }[] = []
 let ovSamples: THREE.Vector3[] = []
@@ -163,6 +168,17 @@ function sideMaterial(colorHex: number, height: number) {
 }
 
 /**
+ * 用途 把区县环转换为可挤出的平面，内环保留为孔洞。
+ * 参数 polygon 为按外环、内环顺序组织的同一块区县投影。
+ * 返回值 对应的 Three.js 平面形状。
+ */
+function outlineShape(polygon: SandboxPoint[][]) {
+  const shape = new THREE.Shape(polygon[0]!.map(([x, y]) => new THREE.Vector2(x, -y)))
+  for (const hole of polygon.slice(1)) shape.holes.push(new THREE.Path(hole.map(([x, y]) => new THREE.Vector2(x, -y))))
+  return shape
+}
+
+/**
  * 用途 用画布视野计算完整显示地图的距离。
  * 参数 w 和 h 为画布宽高，单位为像素。
  * 返回值 相机目标距离，供缩放限位和相机飞行使用。
@@ -214,7 +230,7 @@ function computeOverview(w: number, h: number) {
     if (overviewFits(mid, w, h)) hi = mid
     else lo = mid
   }
-  // 总览需要预留原型的地台边缘，同时保留按实际风险高度向外拟合。
+  // 原型的总览预留地台边缘。风险高度变化仍可向外拟合。
   const distance = props.overviewPresentation ? Math.max(hi, fit * .985) : hi
   overview = { dist: distance, height: distance * ELEVATION }
   camera.position.copy(savedPos)
@@ -292,10 +308,10 @@ function pick(event: PointerEvent | MouseEvent): string | null {
 function setHover(district: string | null) {
   if (hovered === district) return
   const prev = entries.find(item => item.district === hovered)
-  if (prev && selected !== prev.district) prev.topMat.emissiveIntensity = 0.14
+  if (prev && selected !== prev.district) prev.mats.forEach(mat => { mat.emissiveIntensity = 0.14 })
   hovered = district
   const next = entries.find(item => item.district === district)
-  if (next && selected !== next.district) next.topMat.emissiveIntensity = 0.34
+  if (next && selected !== next.district) next.mats.forEach(mat => { mat.emissiveIntensity = 0.34 })
   renderer!.domElement.style.cursor = district && !props.locked ? 'pointer' : 'grab'
 }
 
@@ -318,42 +334,60 @@ function disposeObjects(root: THREE.Object3D) {
 
 /**
  * 用途 按实际区县统计重建立体块并重新计算默认视角。
- * 参数 无，采用当前会话可见的区县数据并保留当前相机位置。
+ * 参数 无，采用当前会话可见的区县数据。
  * 返回值 无。
  */
 function rebuild() {
   if (!scene || !blockGroup || !camera || !props.rows.length) return
   disposeObjects(blockGroup)
   blockGroup.clear()
+  if (beaconGroup) {
+    disposeObjects(beaconGroup)
+    beaconGroup.clear()
+  }
+  beacons = []
   pickMeshes = []
   entries = []
   ovSamples = []
+  const presentation = props.presentation ?? 'risk'
 
   const ex = { minX: 1e9, maxX: -1e9, minY: 1e9, maxY: -1e9 }
   const pick = { minX: [0, 0] as [number, number], maxX: [0, 0] as [number, number],
     minY: [0, 0] as [number, number], maxY: [0, 0] as [number, number] }
   let maxH = 0.9
+  // 预警呈现把高度按最高区县等比归一。
+  const alertMax = Math.max(1, ...props.rows.map(row => row.pendingAlerts ?? 0))
 
   for (const row of props.rows) {
-    const color = props.riskPresentation ? RISK_COLORS[row.level] : LEVEL_COLORS[row.level].top
-    const h = (props.riskPresentation ? 0.7 : 0.9) + ((row.value ?? 0) / 100) * 3.2
-    maxH = Math.max(maxH, h)
+    // 区县面在形状空间按 x向东、y向南建模，绕 x 轴旋转后平躺，挤出方向即世界高度。
     const group = new THREE.Group()
     group.rotation.x = -Math.PI / 2
     group.userData.district = row.district
+    const rowMats: THREE.MeshStandardMaterial[] = []
+    const pending = row.pendingAlerts ?? 0
+
+    /* 风险与预警沙盘：按指标挤出区县立体块。 */
+    let h: number
+    let color: number
+    if (presentation === 'alerts') {
+      h = 0.5 + pending / alertMax * 2.7
+      color = pending >= 4 ? 0xd9505e : pending >= 2 ? 0xd9a441 : pending > 0 ? 0x4f9dd8 : 0x35507a
+    } else {
+      h = (props.riskPresentation ? 0.7 : 0.9) + ((row.value ?? 0) / 100) * 3.2
+      color = props.riskPresentation ? RISK_COLORS[row.level] : LEVEL_COLORS[row.level].top
+    }
+    maxH = Math.max(maxH, h)
 
     const topMat = new THREE.MeshStandardMaterial({
       color, emissive: color, emissiveIntensity: 0.14,
       metalness: 0.12, roughness: 0.5, map: texture,
     })
     const sideMat = sideMaterial(color, h)
+    rowMats.push(topMat)
 
     for (const polygon of row.rings) {
       const outer = polygon[0]!
-      const holes = polygon.slice(1)
-      const shape = new THREE.Shape(outer.map(([x, y]) => new THREE.Vector2(x, -y)))
-      for (const hole of holes) shape.holes.push(new THREE.Path(hole.map(([x, y]) => new THREE.Vector2(x, -y))))
-      const geo = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false, steps: 1 })
+      const geo = new THREE.ExtrudeGeometry(outlineShape(polygon), { depth: h, bevelEnabled: false, steps: 1 })
       const mesh = new THREE.Mesh(geo, [topMat, sideMat])
       mesh.userData.district = row.district
       group.add(mesh)
@@ -371,7 +405,17 @@ function rebuild() {
     const edges = group.children
       .filter((child: THREE.Object3D) => (child as THREE.Line).isLine)
       .map((child: THREE.Object3D) => (child as THREE.Line).material as THREE.LineBasicMaterial)
-    entries.push({ district: row.district, worldCenter, topMat, edges })
+    entries.push({ district: row.district, worldCenter, mats: rowMats, edges })
+
+    if (presentation === 'alerts' && pending > 0) {
+      const beacon = new THREE.Mesh(
+        new THREE.RingGeometry(0.72, 0.9, 40).rotateX(-Math.PI / 2),
+        new THREE.MeshBasicMaterial({ color: 0xff8a8a, transparent: true, opacity: 0.7, depthWrite: false,
+          blending: THREE.AdditiveBlending, side: THREE.DoubleSide }))
+      beacon.position.set(lx, h + 0.15, ly)
+      beaconGroup!.add(beacon)
+      beacons.push(beacon)
+    }
 
     for (const polygon of row.rings) {
       for (const [x, y] of polygon[0]!) {
@@ -405,7 +449,7 @@ function rebuild() {
 function syncSelectedMaterials() {
   for (const entry of entries) {
     const isSelected = entry.district === selected
-    entry.topMat.emissiveIntensity = isSelected ? 0.34 : 0.14
+    entry.mats.forEach(mat => { mat.emissiveIntensity = isSelected ? 0.34 : 0.14 })
     for (const edge of entry.edges) {
       edge.color.set(isSelected ? 0x8de5ff : 0x9fc4e8)
       edge.opacity = isSelected ? 1 : 0.6
@@ -429,16 +473,25 @@ function rebuildLabels() {
   if (!box) return
   box.innerHTML = ''
   labelEls = []
+  const presentation = props.presentation ?? 'risk'
   for (const row of props.rows) {
     const button = document.createElement('button')
     button.type = 'button'
     button.className = 'sandbox-label'
     button.dataset.district = row.district
+    // 数据刷新会重建标签，定位完成前保持隐藏，避免闪现在左上角。
+    button.style.opacity = '0'
     button.setAttribute('aria-label', props.locked ? row.district : `查看${row.district}处置态势`)
     if (props.locked) button.disabled = true
     const chip = document.createElement('span')
-    chip.className = `sandbox-chip lv-${row.level}`
-    chip.textContent = row.value === undefined ? '暂无' : String(row.value)
+    if (presentation === 'alerts') {
+      const pending = row.pendingAlerts ?? 0
+      chip.className = `sandbox-chip ${pending >= 4 ? 'lv-high' : pending >= 2 ? 'lv-mid' : pending > 0 ? 'lv-low' : 'lv-none'}`
+      chip.textContent = row.pendingAlerts === undefined ? '暂无' : String(pending)
+    } else {
+      chip.className = `sandbox-chip lv-${row.level}`
+      chip.textContent = row.value === undefined ? '暂无' : String(row.value)
+    }
     const name = document.createElement('span')
     name.className = 'sandbox-name'
     name.textContent = row.district
@@ -449,6 +502,19 @@ function rebuildLabels() {
     box.appendChild(button)
     labelEls.push(button)
   }
+  labelSizes = []
+}
+
+let labelSizes: { w: number; h: number }[] = []
+const labelPushed: boolean[] = []
+
+/**
+ * 用途 记录实际标签尺寸，供区县标签避让布局使用。
+ * 参数 无，读取当前可见画布中的标签。
+ * 返回值 无，标签无尺寸时将在后续可见帧重新测量。
+ */
+function measureLabels() {
+  labelSizes = labelEls.map(el => ({ w: el.offsetWidth, h: el.offsetHeight }))
 }
 
 /**
@@ -460,17 +526,43 @@ function updateHud() {
   if (!host.value || !camera) return
   const w = host.value.clientWidth
   const h = host.value.clientHeight
+  const visible: { index: number; x: number; y: number }[] = []
   for (let i = 0; i < entries.length && i < labelEls.length; i++) {
     const entry = entries[i]!
     hudA.copy(entry.worldCenter).setY(entry.worldCenter.y + (props.riskPresentation ? 1.1 : 1)).project(camera)
-    const el = labelEls[i]!
     if (hudA.z > 1 || Math.abs(hudA.x) > 1.2 || Math.abs(hudA.y) > 1.2) {
-      el.style.opacity = '0'
+      labelEls[i]!.style.opacity = '0'
       continue
     }
-    el.style.opacity = '1'
-    el.style.left = `${(hudA.x * 0.5 + 0.5) * w}px`
-    el.style.top = `${(-hudA.y * 0.5 + 0.5) * h}px`
+    labelEls[i]!.style.opacity = '1'
+    visible.push({ index: i, x: (hudA.x * 0.5 + 0.5) * w, y: (-hudA.y * 0.5 + 0.5) * h })
+  }
+  if (visible.length) {
+    if (labelSizes.length !== labelEls.length || labelSizes.some(size => !size.w)) measureLabels()
+    if (labelPushed.length !== labelEls.length) labelPushed.length = labelEls.length
+    // 相邻区县的标签互相遮挡时，按纵向顺序把后者向下顺移，保证每个区县名都完整可读。
+    visible.sort((a, b) => a.y - b.y)
+    const placed: { x: number; y: number; w: number; h: number }[] = []
+    for (const item of visible) {
+      const size = labelSizes[item.index] ?? { w: 0, h: 0 }
+      let top = item.y
+      let pushed = false
+      for (let guard = 0; guard < visible.length; guard++) {
+        // 已顺移的标签要多让出一段距离才复位，避免相机缓慢移动时在临界点来回跳动。
+        const margin = labelPushed[item.index] && !pushed ? 14 : 3
+        const hit = placed.find(box =>
+          Math.abs(item.x - box.x) < (size.w + box.w) / 2 + 4 &&
+          top + size.h / 2 > box.y - box.h / 2 - margin &&
+          top - size.h / 2 < box.y + box.h / 2 + margin)
+        if (!hit) break
+        top = hit.y + hit.h / 2 + 3 + size.h / 2
+        pushed = true
+      }
+      labelPushed[item.index] = pushed
+      placed.push({ x: item.x, y: top, w: size.w, h: size.h })
+      labelEls[item.index]!.style.left = `${item.x}px`
+      labelEls[item.index]!.style.top = `${top}px`
+    }
   }
   if (northEl.value) {
     hudA.set(mapCenter.x, 6, mapCenter.z).project(camera)
@@ -545,7 +637,17 @@ function frame() {
     }
   }
   const sel = entries.find(item => item.district === selected)
-  if (sel && !reducedMotion) sel.topMat.emissiveIntensity = (props.riskPresentation ? 0.4 : 0.34) + Math.sin(clockNow() / 320) * 0.08
+  if (sel && !reducedMotion) {
+    const base = props.riskPresentation ? 0.4 : 0.34
+    sel.mats.forEach(mat => { mat.emissiveIntensity = base + Math.sin(clockNow() / 320) * 0.08 })
+  }
+  if (!reducedMotion) {
+    const pulse = Math.sin(clockNow() / 300) * 0.25
+    for (const beacon of beacons) {
+      beacon.scale.setScalar(1 + pulse)
+      ;(beacon.material as THREE.MeshBasicMaterial).opacity = 0.5 + pulse
+    }
+  }
   controls.update()
   updateHud()
   renderer.render(scene!, camera)
@@ -680,6 +782,8 @@ onMounted(() => {
 
   blockGroup = new THREE.Group()
   scene.add(blockGroup)
+  beaconGroup = new THREE.Group()
+  scene.add(beaconGroup)
 
   const gridPts: number[] = []
   const gridRadius = props.riskPresentation ? 44 : 60
@@ -708,8 +812,8 @@ onMounted(() => {
   scene.add(scanRing)
 
   rebuild()
-  if (!props.overviewPresentation) applySelection(props.selected)
   resize()
+  if (!props.overviewPresentation) applySelection(props.selected)
   if (import.meta.env.DEV) {
     (window as unknown as { __sandboxDbg?: object }).__sandboxDbg = {
       camera, controls, scene, blockGroup,
@@ -788,6 +892,7 @@ watch(() => props.rows, (next, prior) => {
   const unchanged = next.length === prior.length && next.every((row, index) => {
     const previous = prior[index]
     return row.rings === previous?.rings && row.value === previous.value && row.level === previous.level
+      && (props.presentation !== 'alerts' || row.pendingAlerts === previous.pendingAlerts)
   })
   if (!unchanged) rebuild()
 })
@@ -797,14 +902,19 @@ watch(() => props.locked, () => rebuildLabels())
 </script>
 
 <template>
-  <div ref="host" class="sandbox-map" :class="{ 'risk-sandbox': riskPresentation }">
+  <div ref="host" class="sandbox-map"
+    :class="{ 'risk-sandbox': riskPresentation, 'metric-sandbox': presentation === 'alerts' }">
     <canvas ref="gl" class="sandbox-gl"></canvas>
     <div ref="labelBox" class="sandbox-labels"></div>
     <div v-if="tip && hoveredRow" class="sandbox-tip" :style="{ left: tip.x + 'px', top: tip.y + 'px' }">
       <b>{{ hoveredRow.district }}</b>
-      <span v-if="hoveredRow.code">区划代码 {{ hoveredRow.code }}</span>
-      <span>风险指数 {{ hoveredRow.value ?? '暂无' }}</span>
-      <template v-if="hoveredRow.stats">
+      <span v-if="hoveredRow.code && (props.presentation ?? 'risk') === 'risk'">区划代码 {{ hoveredRow.code }}</span>
+      <span v-if="(props.presentation ?? 'risk') === 'alerts'">
+        活跃预警 {{ hoveredRow.pendingAlerts === undefined ? '暂无' : hoveredRow.pendingAlerts + ' 条' }}
+        <template v-if="!locked"> · 点击查看该区县预警</template>
+      </span>
+      <span v-else>风险指数 {{ hoveredRow.value ?? '暂无' }}</span>
+      <template v-if="hoveredRow.stats && (props.presentation ?? 'risk') === 'risk'">
         <span>涉及系统 {{ hoveredRow.stats.systems }} · 逾期 {{ hoveredRow.stats.overdue }}</span>
         <span>高 {{ hoveredRow.stats.high }} / 中 {{ hoveredRow.stats.medium }} / 低 {{ hoveredRow.stats.low }}</span>
       </template>
@@ -842,6 +952,10 @@ watch(() => props.locked, () => rebuildLabels())
 .sandbox-scale span{color:var(--dashboard-muted);font-size:9.5px;letter-spacing:.05em}
 .risk-sandbox .sandbox-north{left:auto;right:10px;top:10px;bottom:auto}
 .risk-sandbox .sandbox-scale{bottom:30px}
+/* 预警呈现的块体颜色更亮，区县名加深色底，保证任何角度下都可读。 */
+.metric-sandbox :deep(.sandbox-name){
+  background:rgba(6,14,28,.84);padding:0 7px;border-radius:999px;line-height:1.55;text-shadow:none;
+  border:1px solid rgba(111,198,255,.28)}
 .sandbox-tip{
   position:absolute;z-index:5;min-width:156px;display:flex;flex-direction:column;gap:2px;padding:7px 9px;
   pointer-events:none;border:1px solid #488cdc73;border-radius:8px;background:#060e1cf0;

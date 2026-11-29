@@ -1,0 +1,60 @@
+/* 实时预警页签：复用风险分析面板的栅格与皮肤，这里只补充本页特有的元素。 */
+
+/* 右栏交给预警流卡片自己轮播，外层不再出现滚动条。 */
+.risk-analysis.alerts-pane .risk-right { overflow: hidden; }
+.risk-analysis.alerts-pane .risk-right .card.feed-card {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 预警流的状态筛选 */
+.alerts-pane .feed-filter { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; flex: none; }
+
+/* 同步按钮 */
+.risk-analysis.alerts-pane .sync-button {
+  width: 100%; margin-top: 6px; padding: 7px 12px;
+  display: inline-flex; align-items: center; justify-content: center; gap: .45em;
+  font-weight: 600;
+}
+.risk-analysis.alerts-pane .sync-button:disabled { opacity: .6; cursor: wait; }
+.risk-analysis.alerts-pane .sync-button svg { width: 12px; height: 12px; }
+@media (prefers-reduced-motion: no-preference) {
+  .alerts-pane .sync-button svg.spinning { animation: alerts-sync-spin 1s linear infinite; }
+}
+@keyframes alerts-sync-spin { to { transform: rotate(360deg); } }
+
+/* 排行与分布里可点击的整行 */
+.alerts-pane .top-row {
+  display: block; width: 100%; margin: 0; padding: 0; border: 0; background: transparent;
+  color: inherit; font: inherit; text-align: left; text-decoration: none;
+}
+.alerts-pane button.top-row:not(:disabled) { cursor: pointer; }
+.alerts-pane button.top-row:not(:disabled):is(:hover, :focus-visible) .label { color: var(--accent); }
+.alerts-pane .top-row[aria-pressed="true"] .label { color: var(--accent); font-weight: 700; }
+
+/* 状态环图的图例行 */
+.alerts-pane .fs-legend .legend-link {
+  display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
+  color: inherit; text-decoration: none;
+}
+.alerts-pane .fs-legend a.legend-link:hover .label { color: var(--accent); }
+
+/* 预警流行：单位名过长时省略，避免撑高行 */
+.alerts-pane .roll-viewport .sys-org {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* 轮播列表上下边缘渐隐，滚动中的行不会紧贴卡片标题被硬切。 */
+.alerts-pane .roll-viewport {
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 9px, #000 calc(100% - 9px), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 9px, #000 calc(100% - 9px), transparent 100%);
+}
+
+@media (max-width: 1280px) {
+  .risk-analysis.alerts-pane .risk-right { overflow-y: auto; }
+}
+
+.alerts-pane .new-alert { background: rgba(224, 104, 90, 0.12); }
+.alerts-pane .alert-new-label { color: #ffb59f; font-size: 10px; }

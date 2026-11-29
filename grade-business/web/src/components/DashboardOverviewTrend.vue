@@ -4,7 +4,9 @@ import { dashboardTrendRanges, type DashboardDay, type DashboardTrendRange } fro
 
 const props = defineProps<{
   history?: DashboardDay[]; loading: boolean; failed: boolean
-  comparison: readonly { label: string; period: { title: string }; year: { title: string } }[]
+  comparison: readonly {
+    label: string; period: { title: string }; year: { title: string }; scope?: { title: string }
+  }[]
 }>()
 const range = defineModel<DashboardTrendRange>({ required: true })
 const series = [
@@ -23,7 +25,8 @@ const plot = computed(() => series.map(item => {
   }))
   const comparison = props.comparison.find(candidate => candidate.label === item.label)
   return { ...item, end: points.at(-1), coordinates: points.map(point => `${point.x},${point.y}`).join(' '),
-    caption: [comparison?.period.title, comparison?.year.title].filter(Boolean).join(' · ') }
+    caption: [comparison?.period.title, comparison?.year.title, comparison?.scope?.title]
+      .filter(Boolean).join(' · ') }
 }))
 </script>
 

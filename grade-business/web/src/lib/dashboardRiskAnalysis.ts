@@ -24,6 +24,15 @@ export function activeRiskAlertCount(counts?: AlertCounts) {
 }
 
 /**
+ * 用途 区分区县汇总中真实的零与尚未返回的活跃预警数。
+ * 参数 record 为当前区县汇总，omitted 为全域汇总省略的区县数，未取得汇总时为空。
+ * 返回值 已知的活跃预警数，汇总尚未覆盖当前区县时为空。
+ */
+export function summarizedPendingAlerts(record?: { pendingAlerts: number }, omitted?: number) {
+  return record ? record.pendingAlerts : omitted === 0 ? 0 : undefined
+}
+
+/**
  * 用途 将预警状态计数映射为环图的百分比与起始位置。
  * 参数 counts 为当前辖区的预警状态汇总。
  * 返回值 三种实际状态的绘图数据，空汇总返回空数组。

@@ -15,6 +15,7 @@ export type ResponseCounts = DistrictCounts & { overdue: number; pendingRetest: 
 type ResponseRow = DistrictRiskRow & {
   overdue: number
   pendingRetest: number
+  pendingAlerts: number
   riskIndex: number
   riskLevel: DashboardRiskLevel
 }
@@ -36,6 +37,8 @@ export type DistrictResponse = {
   risk: DashboardRiskIndex
   duty: DashboardDutySummary
   comparison: DashboardComparison
+  // benchmark 为账号全域同窗口对比，仅在选中区县时返回，用于“占全域”对照。
+  benchmark?: DashboardComparison
   tasks: DistrictTask[]
   highRiskSystems: DashboardSystemRisk[]; alerts: DashboardAlert[]
   statistics?: Omit<DashboardStatistics, 'highRiskSystems'>

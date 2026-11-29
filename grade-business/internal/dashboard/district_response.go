@@ -2,6 +2,8 @@ package dashboard
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -39,6 +41,7 @@ type districtResponse struct {
 	Risk            districtRiskIndex    `json:"risk"`
 	Duty            districtDutySummary  `json:"duty"`
 	Comparison      dashboardComparison  `json:"comparison"`
+	Benchmark       *dashboardComparison `json:"benchmark,omitempty"`
 	Tasks           []districtTask       `json:"tasks"`
 	HighRiskSystems []systemRisk         `json:"highRiskSystems"`
 	Alerts          []districtAlert      `json:"alerts"`
@@ -162,7 +165,8 @@ func handleDistrictResponse(pool *pgxpool.Pool, windows workflowreminders.Window
 }
 
 // readDistrictResponse 用同一个只读快照查询区县处置和全屏指标。
-// 参数 ctx 控制读取，pool 为数据库，result 为响应，scope 为授权区县，windows 为审核时限。
+// 参数 ctx 控制读取，pool 为数据库，result 为响应，scope 为授权区县，
+// windows 为审核时限，windowDays 为对比窗口天数。
 // 返回值 任一查询失败时的错误。
 func readDistrictResponse(ctx context.Context, pool *pgxpool.Pool, result *districtResponse,
 	scope districtScope, windows workflowreminders.Windows, windowDays int,
@@ -198,6 +202,21 @@ func readDistrictResponse(ctx context.Context, pool *pgxpool.Pool, result *distr
 		comparison, err := readComparison(ctx, tx, scope, windowDays)
 		if err != nil {
 			return err
+		}
+		if result.District != nil {
+			// 对照范围始终由当前会话确定，区级账号无法读取其他区县的总量。
+			_, benchmarkScope, authorized := resolveDistrictScope(ctx, nil)
+			if !authorized {
+				return errors.New("无法解析对照数据的授权范围")
+			}
+			result.Benchmark = &comparison
+			if !maps.Equal(benchmarkScope.aliases, scope.aliases) {
+				benchmark, err := readComparison(ctx, tx, benchmarkScope, windowDays)
+				if err != nil {
+					return err
+				}
+				result.Benchmark = &benchmark
+			}
 		}
 		result.Statistics, result.Overview, result.Analytics = &stats.dashboardStatistics, &overview, &analysis
 		result.Comparison = comparison

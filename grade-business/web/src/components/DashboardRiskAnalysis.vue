@@ -4,7 +4,7 @@ import { RouterLink, useRouter, type RouteLocationRaw } from 'vue-router'
 import DashboardRiskMap from './DashboardRiskMap.vue'
 import { alertPath, alertStatuses, alertTypes, type AlertCounts } from '../lib/alerts'
 import {
-  dashboardNumber, dashboardTime, type DashboardAlert, type DashboardStatistics, type DashboardSystemRisk,
+  canOpenDashboardScope, dashboardNumber, dashboardTime, type DashboardAlert, type DashboardStatistics, type DashboardSystemRisk,
 } from '../lib/dashboard'
 import type { DashboardAnalytics } from '../lib/dashboardAnalytics'
 import { vDashboardScroll } from '../lib/dashboardAutoScroll'
@@ -93,12 +93,21 @@ function linePoints(key: keyof Pick<DashboardDay, 'alertsTriggered' | 'hazardsCl
 }
 
 /**
- * 用途 打开高风险隐患系统对应的备案记录。
- * 参数 filingId 为风险统计关联的备案标识。
- * 返回值 备案详情路由。
+ * 用途 返回风险构成卡片对应的隐患台账筛选。
+ * 参数 level 为高、中、低风险的展示编码。
+ * 返回值 系统隐患台账的真实严重度过滤条件。
+ */
+function hazardListLocation(level: string) {
+  return { path: '/hazards', query: { severity: level === 'mid' ? 'medium' : level } }
+}
+
+/**
+ * 用途 返回未销项系统对应的实际备案隐患入口。
+ * 参数 filingId 为系统备案记录标识。
+ * 返回值 带备案范围的隐患台账路由。
  */
 function systemLocation(filingId: string) {
-  return '/filings/' + encodeURIComponent(filingId)
+  return { path: '/hazards', query: { filingId } }
 }
 
 /**
@@ -172,7 +181,7 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
 
         <section class="card glass">
           <div class="card-head"><h3>未销项风险构成</h3>
-            <RouterLink v-if="canOpen('/hazards')" class="link" to="/hazards">隐患台账 →</RouterLink>
+            <RouterLink v-if="selected === null && canOpen('/hazards')" class="link" to="/hazards">隐患台账 →</RouterLink>
           </div>
           <div class="stack-total">
             <div class="stack-bar" aria-hidden="true">
@@ -186,13 +195,14 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
           </div>
           <ul class="risk-rows">
             <li v-for="row in openRows" :key="row.level">
-              <span class="risk-row">
+              <component :is="selected === null && canOpen(hazardListLocation(row.level)) ? RouterLink : 'span'"
+                class="risk-row" :to="hazardListLocation(row.level)">
                 <span class="label">{{ row.label }}</span>
                 <span class="bar" :class="'r-' + row.level"><i :style="{ width: (row.count ?? 0) * 100 / maxOpen + '%' }"></i></span>
                 <span class="val">{{ dashboardNumber(openTotal ? row.count : undefined) }}
                   <small v-if="openTotal">项 · {{ Math.round((row.count ?? 0) * 100 / openTotal) }}%</small>
                 </span>
-              </span>
+              </component>
             </li>
           </ul>
         </section>
@@ -236,7 +246,7 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
         <div class="map-bottom">
           <section class="card glass">
             <div class="card-head"><h3>高风险隐患系统</h3><span class="cap">{{ scope }} · 未销项高危 · 前 10</span>
-              <RouterLink v-if="canOpen('/hazards')" class="link" to="/hazards">隐患台账 →</RouterLink>
+              <RouterLink v-if="selected === null && canOpen('/hazards')" class="link" to="/hazards">隐患台账 →</RouterLink>
             </div>
             <div v-if="systems?.length" v-dashboard-scroll class="roll-viewport" tabindex="0" aria-label="高风险隐患系统列表">
               <ul class="mini-list" data-dashboard-loop-original>
@@ -327,7 +337,7 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
 
     <footer class="risk-bottom">
       <div class="strip-inner">
-        <component v-for="item in indicators" :key="item.label" :is="canOpen(item.path) ? RouterLink : 'div'" :to="item.path" class="strip-item">
+        <component v-for="item in indicators" :key="item.label" :is="canOpenDashboardScope(router, item.path, selected) ? RouterLink : 'div'" :to="item.path" class="strip-item">
           <component :is="item.icon" class="ico" aria-hidden="true" />
           <span class="label">{{ item.label }}</span><span class="val">{{ item.value ?? '暂无' }}</span>
         </component>

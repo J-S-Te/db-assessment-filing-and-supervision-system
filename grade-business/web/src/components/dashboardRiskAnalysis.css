@@ -146,6 +146,8 @@
   display: flex; align-items: center; gap: 8px; font-size: 12px;
   padding: 5px 8px; margin: -5px -8px; border-radius: 8px;
 }
+.risk-analysis .risk-rows a.risk-row { transition: background 0.15s ease; }
+.risk-analysis .risk-rows a.risk-row:hover { background: rgba(53, 214, 255, 0.07); }
 .risk-analysis .risk-rows .label { width: 64px; color: var(--text-dim); flex: none; white-space: nowrap; }
 .risk-analysis .risk-rows .bar { flex: 1; height: 12px; border-radius: 6px; background: rgba(18, 36, 70, 0.7); overflow: hidden; }
 .risk-analysis .risk-rows .bar i { display: block; height: 100%; border-radius: 6px; transition: width 0.6s ease; }
@@ -421,9 +423,9 @@
   color: var(--text-dim);
   border-right: 1px solid rgba(72, 140, 220, 0.12);
   white-space: nowrap;
-  cursor: pointer;
 }
-.risk-analysis .strip-item:hover { background: rgba(53, 214, 255, 0.05); }
+.risk-analysis a.strip-item { cursor: pointer; }
+.risk-analysis a.strip-item:hover { background: rgba(53, 214, 255, 0.05); }
 .risk-analysis .strip-item:last-child { border-right: none; }
 .risk-analysis .strip-item .ico { color: var(--accent); font-size: 14px; }
 .risk-analysis .strip-item .label { flex: 1; overflow: hidden; text-overflow: ellipsis; }
@@ -525,3 +527,5 @@
 @media (prefers-reduced-motion: reduce) {
   .risk-analysis .bar i, .risk-analysis .stack-bar i { transition: none; }
 }
+
+.risk-analysis .map-summary-status { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); }

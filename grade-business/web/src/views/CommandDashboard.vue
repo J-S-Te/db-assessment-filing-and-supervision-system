@@ -7,21 +7,19 @@ import {
 } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import CopyrightFooter from '../components/CopyrightFooter.vue'
-import DashboardAlerts from '../components/DashboardAlerts.vue'
 import DashboardDistribution from '../components/DashboardDistribution.vue'
 import DashboardRiskMap from '../components/DashboardRiskMap.vue'
 import DashboardOverviewTrend from '../components/DashboardOverviewTrend.vue'
 import DashboardScene from '../components/DashboardScene.vue'
-import DashboardTrend from '../components/DashboardTrend.vue'
 import { alertPath, alertStatuses, type AlertStatus } from '../lib/alerts'
-import { dashboardAccessEvent, sessionChangeKey } from '../lib/api'
+import { api, dashboardAccessEvent, errorText, sessionChangeKey } from '../lib/api'
 import { archivePaths } from '../lib/archives'
 import {
   dashboardNumber, dashboardPath, dashboardPercent, dashboardTabFlag, dashboardTime, useDashboard,
   type DashboardComparison, type DashboardMetricDelta,
 } from '../lib/dashboard'
 import {
-  completionChip, completionYearChip, periodChip, withWindowRange, yearChip,
+  completionChip, completionYearChip, periodChip, scopeShareChip, scopeValueChip, withWindowRange, yearChip,
   type DeltaChip,
 } from '../lib/dashboardComparison'
 import { vDashboardScroll } from '../lib/dashboardAutoScroll'
@@ -39,6 +37,8 @@ const tabs = {
   statistics: { label: '统计分析', icon: ChartNoAxesCombined },
 }
 const DashboardRiskAnalysis = defineAsyncComponent(() => import('../components/DashboardRiskAnalysis.vue'))
+const DashboardAlertsPane = defineAsyncComponent(() => import('../components/DashboardAlertsPane.vue'))
+const DashboardStatsPane = defineAsyncComponent(() => import('../components/DashboardStatsPane.vue'))
 const route = useRoute()
 const router = useRouter()
 const tabSessionKey = 'grade-business.dashboard-standalone'
@@ -63,7 +63,9 @@ const selectedDistrict = computed(() => {
   return typeof district === 'string' && (!area || area.districts.includes(district)) ? district : null
 })
 const overviewVisible = computed(() => tab.value === 'overview')
-const districtViewVisible = computed(() => overviewVisible.value || tab.value === 'risk')
+/** 沙盘类页签共用紧凑页头、区县边界与区县统计。 */
+const sandboxScreen = computed(() => tab.value === 'risk' || tab.value === 'alerts' || tab.value === 'statistics')
+const districtViewVisible = computed(() => overviewVisible.value || sandboxScreen.value)
 const districts = useDistrictSummary(districtViewVisible)
 const showScopedDetail = computed(() =>
   Boolean(area) || districtViewVisible.value || selectedDistrict.value !== null)
@@ -109,6 +111,9 @@ const screenFailed = computed(() =>
   metricsFailed.value || scopedFailed.value || (districtViewVisible.value && districts.failed.value))
 
 const comparison = computed<DashboardComparison | undefined>(() => snapshot.value?.comparison)
+// 区县范围下后端附带账号全域同窗口对比，用于“占全域”对照；全域视角没有该字段。
+const benchmark = computed<DashboardComparison | undefined>(() =>
+  wholePlatform.value ? undefined : snapshot.value?.benchmark)
 
 /** 当前范围的综合风险指数。 */
 const riskIndex = computed(() => snapshot.value?.risk)
@@ -155,10 +160,11 @@ function overviewPeriod(chip: DeltaChip) {
 
 const metrics = computed<readonly {
   label: string; value: string; tone: DashboardTone; note: string
-  period: DeltaChip; year: DeltaChip; path: RouteLocationRaw
+  period: DeltaChip; year: DeltaChip; scope?: DeltaChip; path: RouteLocationRaw
 }[]>(() => {
   const windowDays = comparison.value?.windowDays ?? 30
   const hasYearAgo = comparison.value?.hasYearAgo ?? false
+  const global = benchmark.value
   return [
     {
       label: '综合风险指数', value: riskValue.value,
@@ -166,6 +172,7 @@ const metrics = computed<readonly {
       note: riskIndex.value?.weights ?? '逾期 40% / 高风险 40% / 待复测 20%',
       period: withWindowRange(periodChip(comparison.value?.riskIndex), windowDays),
       year: yearChip(comparison.value?.riskIndex, hasYearAgo),
+      scope: global ? scopeValueChip(global.riskIndex?.current) : undefined,
       path: scopedRankingLocation.value,
     },
     {
@@ -173,6 +180,7 @@ const metrics = computed<readonly {
       note: overview.value?.hazardTotal && statistics.value ? `高 ${dashboardNumber(statistics.value.openHazards.high)} · 中 ${dashboardNumber(statistics.value.openHazards.medium)} · 低 ${dashboardNumber(statistics.value.openHazards.low)}` : '',
       period: withWindowRange(periodChip(comparison.value?.openHazards), windowDays),
       year: yearChip(comparison.value?.openHazards, hasYearAgo),
+      scope: global ? scopeShareChip(comparison.value?.openHazards?.current, global.openHazards?.current) : undefined,
       path: { path: '/hazards' },
     },
     {
@@ -180,6 +188,7 @@ const metrics = computed<readonly {
       note: overview.value?.hazardTotal ? `已销项 ${dashboardNumber(overview.value.hazardClosed)} / ${dashboardNumber(overview.value.hazardTotal)}` : '',
       period: withWindowRange(completionChip(comparison.value?.completionRate), windowDays),
       year: completionYearChip(comparison.value?.completionRate),
+      scope: global ? scopeValueChip(global.completionRate?.current, '%') : undefined,
       path: { path: '/hazards', query: { status: 'closed' } },
     },
     {
@@ -187,24 +196,29 @@ const metrics = computed<readonly {
       note: alertCounts.value?.total ? `待处理 ${dashboardNumber(alertCounts.value.pending)} · 处理中 ${dashboardNumber(alertCounts.value.processing)}` : '',
       period: withWindowRange(periodChip(comparison.value?.activeAlerts), windowDays),
       year: yearChip(comparison.value?.activeAlerts, hasYearAgo),
+      scope: global ? scopeShareChip(comparison.value?.activeAlerts?.current, global.activeAlerts?.current) : undefined,
       path: scopedAlertsLocation.value,
     },
   ]
 })
 
 /** 业务量的同比环比，展示在趋势卡上方。 */
-const trendComparison = computed<readonly { label: string; period: DeltaChip; year: DeltaChip }[]>(() => {
+const trendComparison = computed<readonly {
+  label: string; period: DeltaChip; year: DeltaChip; scope?: DeltaChip
+}[]>(() => {
   const windowDays = comparison.value?.windowDays ?? 30
   const hasYearAgo = comparison.value?.hasYearAgo ?? false
-  const build = (label: string, delta: DashboardMetricDelta | undefined) => ({
+  const global = benchmark.value
+  const build = (label: string, delta: DashboardMetricDelta | undefined, total?: number) => ({
     label,
     period: withWindowRange(periodChip(delta, true), windowDays),
     year: yearChip(delta, hasYearAgo),
+    scope: global ? scopeShareChip(delta?.current, total) : undefined,
   })
   return [
-    build('新增备案', comparison.value?.filingsCreated),
-    build('触发预警', comparison.value?.alertsTriggered),
-    build('隐患销项', comparison.value?.hazardsClosed),
+    build('新增备案', comparison.value?.filingsCreated, global?.filingsCreated?.current),
+    build('触发预警', comparison.value?.alertsTriggered, global?.alertsTriggered?.current),
+    build('隐患销项', comparison.value?.hazardsClosed, global?.hazardsClosed?.current),
   ]
 })
 
@@ -339,6 +353,31 @@ async function refreshScreen() {
   await Promise.all([refresh(), districts.refresh(), districtDetail.refresh()])
 }
 
+const alertSyncing = ref(false)
+const alertSyncFailure = ref('')
+const alertSyncMessage = ref('')
+const canSyncAlerts = computed(() => session.value?.permissions.includes('admin.monitor.rule.config') === true)
+
+/**
+ * 用途 管理员手动同步预警并刷新当前大屏数据。
+ * 参数 无，执行范围由服务端同步接口确定。
+ * 返回值 同步与刷新完成任务，失败原因在预警页展示。
+ */
+async function syncAlerts() {
+  if (!canSyncAlerts.value || alertSyncing.value) return
+  alertSyncFailure.value = alertSyncMessage.value = ''
+  alertSyncing.value = true
+  try {
+    const result = await api<{ created: number }>(alertPath + '/sync', { method: 'POST' })
+    alertSyncMessage.value = result.created ? `本次新增 ${result.created} 条预警。` : '本次同步没有新增预警。'
+    await refreshScreen()
+  } catch (error) {
+    alertSyncFailure.value = errorText(error)
+  } finally {
+    alertSyncing.value = false
+  }
+}
+
 /**
  * 用途 根据浏览器全屏事件同步大屏按钮及退出状态。
  * 参数 无。
@@ -461,8 +500,8 @@ onScopeDispose(() => {
 
 <template>
   <section v-if="sessionAvailable" ref="screen" class="command-screen"
-    :class="{ 'risk-screen': tab === 'risk', 'overview-screen': overviewVisible }" aria-label="指挥驾驶舱">
-    <DashboardScene v-if="tab !== 'risk' && !overviewVisible" />
+    :class="{ 'risk-screen': sandboxScreen, 'overview-screen': overviewVisible }" aria-label="指挥驾驶舱">
+    <DashboardScene v-if="!sandboxScreen && !overviewVisible" />
 
     <div class="command-stage">
       <header class="screen-header">
@@ -551,8 +590,8 @@ onScopeDispose(() => {
                   <span class="metric-head">
                     <span class="metric-label">{{ item.label }}</span>
                     <span class="delta-chip" :class="item.period.tone"
-                      :title="`${item.period.text} · ${item.period.title}。${item.year.text} · ${item.year.title}`"
-                      :aria-label="`${item.period.text}，${item.year.text}`">{{ overviewPeriod(item.period) }}</span>
+                      :title="[item.period, item.year, item.scope].flatMap(chip => chip ? [chip.text + ' · ' + chip.title] : []).join('。')"
+                      :aria-label="[item.period.text, item.year.text, item.scope?.text].filter(Boolean).join('，')">{{ overviewPeriod(item.period) }}</span>
                   </span>
                   <span class="metric-row">
                     <strong class="metric-value">{{ item.value }}</strong>
@@ -710,20 +749,20 @@ onScopeDispose(() => {
         :scoped-alerts-location="scopedAlertsLocation" @select="selectDistrict"
         @retry-summary="districts.refresh" @retry-detail="districtDetail.refresh" />
 
-      <div v-else-if="tab === 'alerts'" class="screen-pane detail-grid">
-        <section class="screen-card" aria-labelledby="dashboard-alerts-tab">
-          <header class="card-heading"><h2 id="dashboard-alerts-tab">实时预警</h2></header>
-          <DashboardAlerts :items="visibleAlerts" :loading="metricsLoading" :failed="metricsFailed" :read-only="Boolean(area)"
-            highlight-new />
-        </section>
-      </div>
+      <DashboardAlertsPane v-else-if="tab === 'alerts'"
+        :scope="districtScopeName" :selected="selectedDistrict" :area="area" :locked="Boolean(fixedDistrict)"
+        :alerts="visibleAlerts" :counts="alertCounts ?? undefined" :summary="districts.summary.value" :detail="snapshot"
+        :indicators="footerFigures" :loading="metricsLoading" :failed="metricsFailed"
+        :detail-loading="scopedLoading" :detail-failed="scopedFailed"
+        :summary-loading="districts.loading.value" :summary-failed="districts.failed.value"
+        :syncing="alertSyncing" :can-sync="canSyncAlerts" :sync-failure="alertSyncFailure" :sync-message="alertSyncMessage" @select="selectDistrict"
+        @sync="syncAlerts" @retry-summary="districts.refresh" @retry-detail="districtDetail.refresh" />
 
-      <div v-else class="screen-pane detail-grid">
-        <section class="screen-card" aria-labelledby="dashboard-statistics">
-          <header class="card-heading"><h2 id="dashboard-statistics">统计分析</h2></header>
-          <DashboardTrend v-model="range" :history="statistics?.trend" :loading="metricsLoading" :failed="metricsFailed" />
-        </section>
-      </div>
+      <DashboardStatsPane v-else-if="tab === 'statistics'"
+        :scope="districtScopeName" :selected="selectedDistrict" :area="area" :locked="Boolean(fixedDistrict)"
+        :summary="districts.summary.value" :detail="snapshot" :statistics="statistics" :overview="overview"
+        :comparison="comparison" :metrics="metrics" :filing-slices="filingSlices" :systems="visibleRiskSystems ?? []"
+        :indicators="footerFigures" :loading="metricsLoading" :failed="metricsFailed" @select="selectDistrict" />
 
       <CopyrightFooter />
     </div>
