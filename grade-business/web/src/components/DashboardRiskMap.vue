@@ -103,8 +103,7 @@ const rankTitle = computed(() => presentation.value === 'alerts' ? '预警排行
 const statRows = computed(() => {
   if (presentation.value === 'alerts') {
     if (props.selected !== null) {
-      const value = props.detail?.counts.pendingAlerts
-        ?? (props.selected ? alertCount(props.selected) : undefined)
+      const value = props.activeAlerts ?? (props.selected ? alertCount(props.selected) : undefined)
       return [{ label: '活跃预警', value, red: true }]
     }
     const complete = props.summary?.omittedDistricts === 0 && rows.value.length > 0
