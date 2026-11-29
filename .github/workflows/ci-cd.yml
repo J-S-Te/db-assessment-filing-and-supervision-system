@@ -50,7 +50,8 @@ jobs:
           GRADE_ACCESS_TEST_DSN: postgres://ci:ci@127.0.0.1:15444/grade_business_test?sslmode=disable
           GRADE_BUSINESS_TEST_DSN: postgres://ci:ci@127.0.0.1:15444/grade_business_test?sslmode=disable
           FILING_WORD_TEST_DOC: ${{ github.workspace }}/定级材料模版/附件2 网络安全等级保护备案表（2025版）.doc
-        run: go test -race -count=1 ./...
+        # 真实登录联测执行完整口令派生，限制并发包数以减少资源争用。
+        run: go test -race -count=1 -p 2 -timeout 15m ./...
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24.18.0'
