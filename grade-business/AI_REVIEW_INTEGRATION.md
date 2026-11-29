@@ -6,26 +6,17 @@
 
 用户已明确授权：`ROLE_SYS_ADMIN` 和 `ROLE_REGULATOR` 可访问 M8；机构、运营者、未知角色不新增权限。`GET /review`、`GET /review/` 和固定静态资源全部经过 `access.Protect`；未登录返回原 `/login?redirect=/review/`，首登未改密返回原改密页。`GET /api/v1/ai-review/context` 同样经过该网关，返回服务器当前会话视图。伪造 X-User-ID、X-Role 不产生身份。页面只读，采用原 `/api/v1/reports`、详情和附件接口，每次读取仍由原平台检查范围；监管员不能从 M8 串读其他辖区。
 
-独立审核源码位于同级 `DBReportReview-web` 的 `integrated.html`、`review-platform.mjs`；平台只承载构建产物。部署时不指向 `index.html` 合成原型，也不跳转 `portal.html` 的第二套本地账户。返回原平台办理继续使用已有审核权限和流程。完整前端提供工作台、报告管理、报告接入、执行、结果、问题证据、复核、规则依据、记录及权限十个页面。报告、材料、办理记录和知识库读取原接口；AI 任务及结果工件尚未接入，相关区域明确保持未启用或待获取，不将办理状态当作 AI 结论。
+正式审核前端从 `DBReportReview-web` 的 `8c121a6` 迁入 [平台前端静态目录](web/public/review/)，后续随平台仓库维护。此目录承载 `integrated.html`、`review-platform.mjs`、样式及三个 WebP 素材。审核入口继续使用平台会话，报告办理跳转到原平台。
 
-在平台前端构建前生成发布包：
+工作台、报告管理、报告接入、执行、结果、问题证据、复核、规则依据、记录和权限共十个页面。报告、材料、办理记录与知识库读取平台接口。AI 任务及结果工件尚待接入，相关区域显示未启用或待获取。
 
-```sh
-node ./DBReportReview-web/tools/package-platform-review.mjs \
-  ./db-assessment-filing-and-supervision-system/grade-business/web/public/review
-```
-
-上述相对路径示例从三仓库共同父目录执行，或直接使用绝对路径。脚本只打包六个固定资源和摘要清单，拒绝覆盖非本工具生成的现有目录；生成的 `web/public/review/` 被 Git 忽略。随后按平台原有步骤构建 `web/dist`、启动 manager。Node、Vue、数据库与 Cookie 均沿用现有组件，不添加身份依赖或数据库迁移。只用静态 HTTP 服务不能模拟真实平台会话。
+从业务模块目录运行 `corepack pnpm --dir web test` 和 `corepack pnpm --dir web build`。Vite 将审核静态资源复制到 `web/dist/review/`，manager 通过受会话保护的 `/review/` 路由提供这些资源。审核接口与资源回归位于 [前端测试目录](web/tests/)。
 
 ## 测试服发布
 
-现有 GitHub Actions 的镜像 job 从本平台仓库的 Release 下载最小静态发布包，不跨仓库检出私有源码。平台仓库变量 `AI_REVIEW_WEB_REF` 必须是 `J-S-Te/DBReportReview-web` 中已验证的完整 40 位提交 SHA，`AI_REVIEW_WEB_BUNDLE_SHA256` 必须是对应归档的完整 SHA-256。发布标签为 `ai-review-web-<前端提交 SHA>`，附件为 `ai-review-web.tar.gz`。流水线拒绝缺失或格式错误的变量，下载后先核验归档摘要，再解压到 `web/public/review` 并构建原镜像。回滚使用原流水线的上一镜像；没有数据库迁移或线上用户授权批量修改。
+GitHub Actions 在 PR 上运行审核前端回归和平台构建。合并到 `main` 后，镜像与测试服从同一平台提交构建和部署，回滚沿用原流水线的上一镜像。旧 Release 归档和 `AI_REVIEW_WEB_REF`、`AI_REVIEW_WEB_BUNDLE_SHA256` 已退出新流水线的构建路径。
 
-私有前端提交的六个静态资源和 `.review-bundle.json` 由打包工具生成，归档不包含账号、运行配置、测试、原型或私有仓库其余源码。公开平台的 Release 附件可公开下载，用户已明确授权公开本次最小静态包。前端升级时先在私有仓库测试并提交，再打包、核对文件范围和摘要、发布对应附件，更新两项平台变量后触发原流水线。原前端测试在发布归档前执行；CI 负责平台完整测试、发布摘要验证及镜像部署。
-
-当前完整前端提交为 `965c6217359f5077ab0e00103b897e03f6dd7eb9`，对应归档 SHA-256 为 `016a3f88b39db39c54476cd471adfd3f0a7c37a2302d147ab2e6489767491ea0`。首轮 `45989386593` 的全部测试通过，但默认 Actions 令牌无权读取私有前端，未部署；GitHub 随后明确拒绝添加部署密钥，未持久化新凭据。改用上述静态附件方案，远端是否运行本版以对应 GitHub Actions 发布回执与在线入口为准，本机浏览器验收不等于远端已更新。
-
-## 实际验证
+## 初次接入验证（历史记录）
 
 - 隔离 PostgreSQL 的 M8/原角色 `-race` 定向验证共 8 个测试通过、无跳过：原平台账号登录、首登限制、四角色范围、匿名/伪造身份拒绝、退出及账号冻结、跨区报告/附件拒绝，以及静态白名单和缺少构建产物的 503。
 - `go vet ./internal/access ./internal/app ./cmd/manager` 通过；Vue `typecheck`、构建及原前端 30 组回归通过。构建保留原有图表 chunk 大小提示。
@@ -36,10 +27,8 @@ node ./DBReportReview-web/tools/package-platform-review.mjs \
 
 ## 完整前端适配验证（本地，2026-11-27）
 
-本轮按用户确认仅完成全部前端页面及现有接口适配，未扩展 AI 执行后端、数据库或角色权限。Web 的页面、纯模块和共享样式仍在 `DBReportReview-web` 维护，固定发布文件数量和平台静态白名单不变。新增读取的 `/api/v1/reports/{id}/review-history`、`/api/v1/knowledge`、`/api/v1/knowledge/{id}` 本已对已授权两角色开放；沿用原归属校验。
+当时完成全部前端页面及现有接口适配，沿用既有后端、数据库及角色权限。新增读取的 `/api/v1/reports/{id}/review-history`、`/api/v1/knowledge`、`/api/v1/knowledge/{id}` 已对两类授权角色开放，并继续校验归属。
 
 报告上下文通过 M8 页面片段保留，原 `SignIn.vue` 登录后只在已通过原路径校验的 `/review/` 下恢复该片段，不扩大跳转目标或授权。材料维护及人工审批仍跳回原报告办理页；M8 本身不提交上传、审批或机器反馈。看板只统计当前返回页；知识正文按纯文本显示，不冒充机器规则或已授权标准正文。
 
 审核前端 28 组回归（M8 14、打包 2、原型权限 12）、脚本语法与差异检查通过。平台既有 Vue 前端 30 组测试、类型检查及包含新 M8 资源的构建通过；原图表 chunk 大小提示保留。浏览器使用独立回环合成接口验证十页、查询分页、详情、材料、办理记录、知识正文和分类、局部 503、403 清理、401 返回、延迟旧响应与窄屏导航，未连接测试服真实账号或报告。截图位于 `/private/tmp/m8-full-adaptation-preview/`。
-
-用户随后明确授权提交、推送并发布测试服，沿用已授权的公开最小静态包流程。发布前已快进合入远端 `5dab814`，保留新登录布局、备案预审及既有部署配置，再恢复本次登录片段修改；平台 Vue 30 组测试、类型检查和构建重新通过。静态归档只有七个固定文件，六项资源摘要已验证，并与平台构建输入逐字节核对。发布时固定上文前端 SHA 与归档摘要，实际线上版本以对应流水线及部署回执为准。完整 Go/数据库测试由原流水线执行；真实解析、模型调用及线上登录后报告验收不属于本次前端发布验证，不能将发布成功解释为真实 AI 审核完成。
