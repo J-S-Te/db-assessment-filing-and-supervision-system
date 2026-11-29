@@ -38,6 +38,9 @@ func Current(ctx context.Context) (Principal, bool) {
 }
 
 const aiReviewContextPattern = "GET /api/v1/ai-review/context"
+const reportAuditRoute = "/reports/{id}/review-actions"
+const reportAuditPattern = "POST /api/v1" + reportAuditRoute
+const reportAuditPermission = "admin.grade.report.audit"
 
 // isAIReviewPattern 仅匹配固定的审核入口与只读会话接口。
 func isAIReviewPattern(pattern string) bool {
@@ -52,7 +55,7 @@ const directoryOptions = "/api/v1/directory/options"
 func allowed(actor Principal, pattern string) bool {
 	role := actor.Role
 	if isAIReviewPattern(pattern) {
-		return role == SystemAdmin || role == Regulator
+		pattern = reportAuditPattern
 	}
 	if pattern == institutionAccountPattern {
 		return role == SystemAdmin
@@ -98,7 +101,7 @@ func regulatorAllowed(method, path string) bool {
 		"POST /filings/{id}/review-actions",
 		"POST /filings/{id}/prechecks",
 		"POST /filings/{id}/withdrawal/decision",
-		"POST /reports/{id}/review-actions",
+		"POST " + reportAuditRoute,
 		"POST /filing-applications/{id}/review-actions",
 		"POST /filing-applications/{id}/withdrawal/decision",
 		"POST /implementations/{id}/actions",
@@ -196,35 +199,36 @@ func view(actor Principal) sessionView {
 		Permissions: []string{}}
 	switch actor.Role {
 	case SystemAdmin:
-		data.Menu = []string{"home", "grade", "archive", "monitor", "agent", "screen", "system", "ai-review"}
+		data.Menu = []string{"home", "grade", "archive", "monitor", "agent", "screen", "system"}
 		data.Pages = []string{"/", "/flow", "/filings", "/filing-applications", "/filing-material-policy",
 			"/implementations", "/reports", "/remediations", "/hazards", "/archives", "/alerts",
 			"/supervisions", "/material-expiries", "/assessment-dues", "/monitor/publications",
 			"/knowledge", "/dashboard", "/audit", "/workday-calendar", "/tag-catalog", "/institution-accounts", "/operator-registrations"}
 		data.Permissions = []string{"admin.agent.kb.edit", "admin.monitor.rule.config",
-			"admin.grade.case.edit", "admin.grade.filing.audit", "admin.grade.report.audit", "admin.sys.user.edit", registrationPermission}
+			"admin.grade.case.edit", "admin.grade.filing.audit", "admin.sys.user.edit", registrationPermission}
 	case Regulator:
 		data.DataScope, data.Home = "AREA", "/filings"
-		data.Menu = []string{"grade", "archive", "monitor", "agent", "ai-review", "system"}
+		data.Menu = []string{"grade", "archive", "monitor", "agent", "system"}
 		data.Pages = []string{"/filings", "/filing-applications", "/implementations", "/reports",
 			"/remediations", "/hazards", "/alerts", "/supervisions", "/knowledge", "/flow", "/operator-registrations"}
 		if data.Dashboard = quzhouDashboard(actor.AreaCode); data.Dashboard != nil {
 			data.Menu = append(data.Menu, "screen")
 			data.Pages = append(data.Pages, "/dashboard")
 		}
-		data.Permissions = []string{"admin.grade.filing.audit", "admin.grade.report.audit", registrationPermission}
+		data.Permissions = []string{"admin.grade.filing.audit", registrationPermission}
 	case OrgAdmin:
-		return scopedView(data, "institution", "ORG", []string{"workbench", "filings", "implementations",
+		data = scopedView(data, "institution", "ORG", []string{"workbench", "filings", "implementations",
 			"reports", "hazards", "directory", "publications", "alerts", "feedback"},
 			[]string{"filing-applications", "material-expiries", "assessment-dues"})
 	case Operator:
-		return scopedView(data, "operator", "UNIT", []string{"workbench", "filings",
+		data = scopedView(data, "operator", "UNIT", []string{"workbench", "filings",
 			"hazards", "remediations", "assessment-history", "supervisions", "feedback", "alerts",
 			"publications"}, []string{"filing-applications", "material-expiries", "assessment-dues"})
 	}
-	if actor.Role == SystemAdmin || actor.Role == Regulator {
+	if allowed(actor, reportAuditPattern) {
+		data.Menu = append(data.Menu, "ai-review")
 		data.Pages = append(data.Pages, "/review")
-		data.Permissions = append(data.Permissions, "admin.ai-review.view")
+		data.Permissions = append(data.Permissions, reportAuditPermission, "admin.ai-review.view")
 	}
 	return data
 }

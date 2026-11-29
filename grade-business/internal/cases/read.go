@@ -43,6 +43,14 @@ func caseDistrictScope(parameter string) string {
 	return " AND " + access.FilingDistrictScope("COALESCE(f.id,c.id)", parameter, false)
 }
 
+// caseReadScope 限定监管员读取本辖区已经提交的测评报告。
+// 参数 parameter 为绑定监管辖区列表的 SQL 参数，非监管员绑定 NULL。
+// 返回值 可接入业务查询的辖区和报告状态条件，已办理的历史报告按状态识别。
+func caseReadScope(parameter string) string {
+	return caseDistrictScope(parameter) +
+		" AND (c.kind<>'report' OR " + parameter + "::text[] IS NULL OR c.status<>'draft')"
+}
+
 // operatorFilingBinding 在运营者入口核对可信单位外键，并兼容已审或自主提交的历史记录。
 // 参数 parameter 为已认证运营者的单位 UUID 的 SQL 参数。
 // 返回值 仅凭自填单位名称创建的未审机构代报无法通过的 SQL 条件。
@@ -151,7 +159,7 @@ func (s *Service) list(ctx context.Context, kind string, input listQuery) (listR
 	   AND (NOT $11::bool OR (c.operator_origin AND c.status='pending_initial' AND NOT EXISTS(
 	       SELECT 1 FROM filing_withdrawal_requests w
 	       WHERE w.resource='filings' AND w.resource_id=c.id AND w.status='pending')))` +
-		caseDistrictScope("$12") + `
+		caseReadScope("$12") + `
 	 ORDER BY c.created_at DESC,c.id DESC
 	 LIMIT $8`
 	rows, err := s.db.Query(ctx, query, kind, input.status, input.keyword, input.lifecycle, input.risk,
@@ -216,7 +224,7 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 		 WHERE c.kind=$1 AND c.id=$2 AND c.discarded_at IS NULL
 		   AND ($3='' OR c.assessment_org=$3)
 		   AND ($4='' OR (c.kind='filing' AND c.organization_name=$4 AND`+operatorFilingBinding("$6")+`))`+
-		caseDistrictScope("$5"), kind, id, institution, operatorFilingScope(ctx), access.Districts(ctx), operatorUnitID(ctx))
+		caseReadScope("$5"), kind, id, institution, operatorFilingScope(ctx), access.Districts(ctx), operatorUnitID(ctx))
 	err := row.Scan(append(scanFields(&item.recordRow),
 		&item.FilingID, &item.Version, &profile, &item.operatorOrigin, &filingSubmittedAt, &item.ReceiptAvailable,
 		&item.AssessmentPersonID, &item.DirectorySnapshot, &item.Classification, &item.withdrawalPending,
@@ -285,7 +293,7 @@ func (s *Service) history(ctx context.Context, kind, id, institution string) ([]
 		WHERE c.id=$1 AND c.kind=$2 AND c.discarded_at IS NULL
 		  AND ($3='' OR (c.kind='filing' AND (e.id IS NOT NULL OR
 		    (c.organization_name=$3 AND`+operatorFilingBinding("$6")+`))))
-		  AND ($4='' OR c.assessment_org=$4)`+caseDistrictScope("$5")+`
+		  AND ($4='' OR c.assessment_org=$4)`+caseReadScope("$5")+`
 		ORDER BY e.id DESC`, id, kind, operatorFilingScope(ctx), institution, access.Districts(ctx), operatorUnitID(ctx))
 	return collectReviewHistory(rows, err)
 }

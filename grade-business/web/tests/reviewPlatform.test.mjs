@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   casePath, attachmentPath, knowledgePath, reportQuery, knowledgeQuery, readPage,
-  readActor, readReport, readAttachments, readHistory, routeHref, parseRoute, pageMetrics,
+  readActor, readReport, reportOperations, readAttachments, readHistory, routeHref, parseRoute, pageMetrics,
   escapeHTML, levelName, formatSize, formatDate, navigation, request,
 } from '../public/review/review-platform.mjs';
 const id = '00000000-0000-0000-0000-000000000001';
@@ -22,6 +22,7 @@ test('报告查询沿用 q、status、cursor，不发送客户端身份或辖区
   assert.equal(query.get('cursor'), 'a+b/==');
   assert.equal(query.get('limit'), '20');
   assert.deepEqual([...query.keys()].sort(), ['cursor', 'limit', 'q', 'status']);
+  assert.throws(() => reportQuery({ status: 'withdrawn' }), /查询条件无效/);
   for (const input of [{ status: 'admin' }, { keyword: '字'.repeat(121) }, { cursor: 'x'.repeat(2049) }, { keyword: null }, { status: {} }, { keyword: '\0' }]) assert.throws(() => reportQuery(input));
   assert.doesNotThrow(() => reportQuery({ keyword: '𠀀'.repeat(120) }));
 });
@@ -49,6 +50,17 @@ test('材料真实空集合与未知分开，标识、大小及名称必须有�
   const file = { id, fileName: '<img src=x>', kind: 'report', size: 0 };
   assert.deepEqual(readAttachments({ items: [file] }), [file]);
   for (const patch of [{ id: '../secret' }, { id: [id] }, { fileName: null }, { size: -1 }, { size: 1.5 }, { size: null }, { kind: {} }]) assert.throws(() => readAttachments({ items: [{ ...file, ...patch }] }));
+});
+test('原平台办理仅显示会话许可且当前报告可执行的动作', () => {
+  const regulator = { permissions: ['admin.grade.report.audit'] };
+  const admin = { permissions: ['admin.grade.report.audit', 'admin.grade.case.edit'] };
+  const returned = { allowedActions: ['edit', 'submit'] };
+  const pending = { allowedActions: ['approve', 'return_for_correction'] };
+  assert.deepEqual(reportOperations(regulator, returned), { edit: false, audit: false });
+  assert.deepEqual(reportOperations(regulator, pending), { edit: false, audit: true });
+  assert.deepEqual(reportOperations(admin, returned), { edit: true, audit: false });
+  assert.deepEqual(reportOperations(admin, { allowedActions: [] }), { edit: false, audit: false });
+  assert.deepEqual(reportOperations(null, pending), { edit: false, audit: false });
 });
 test('办理记录沿用平台字段，拒绝错误时间和错误正文类型', () => {
   assert.deepEqual(readHistory({ items: [] }), []);
@@ -108,13 +120,17 @@ test('请求保留 401/403 和服务失败，非 JSON 成功响应拒收', async
   await assert.rejects(request('/reports'), /响应格式无效/);
 });
 
-test('会话只接受平台两类已改密身份，缺失辖区不会被解释为全域', () => {
-  const actor = { name: '合成管理员', roleCode: 'ROLE_SYS_ADMIN', dataScope: 'ALL', mustChangePassword: false, menu: ['ai-review'], pages: ['/review'], permissions: ['admin.ai-review.view'] };
+test('审核入口使用平台报告审核权限和页面声明', () => {
+  const actor = { name: '合成管理员', roleCode: 'ROLE_SYS_ADMIN', dataScope: 'ALL', mustChangePassword: false, menu: ['ai-review'], pages: ['/review'], permissions: ['admin.grade.report.audit'] };
   assert.equal(readActor(actor), actor);
+  assert.doesNotThrow(() => readActor({ ...actor, menu: [] }));
   assert.doesNotThrow(() => readActor({ ...actor, roleCode: 'ROLE_REGULATOR', dataScope: 'AREA', areaCode: '330802' }));
-  for (const roleCode of ['ROLE_ORG_ADMIN', 'ROLE_OPERATOR', 'UNKNOWN']) assert.throws(() => readActor({ ...actor, roleCode }), error => error.status === 403);
-  for (const patch of [{ menu: [] }, { menu: 'ai-review' }]) assert.throws(() => readActor({ ...actor, ...patch }), error => error.status === 403);
-  for (const patch of [{ dataScope: undefined }, { roleCode: 'ROLE_REGULATOR' }, { roleCode: 'ROLE_REGULATOR', dataScope: 'AREA' }, { permissions: null }, { pages: ['/review', {}] }]) assert.throws(() => readActor({ ...actor, ...patch }));
+  for (const patch of [{ pages: ['/reports'] }, { permissions: ['admin.ai-review.view'] }]) {
+    assert.throws(() => readActor({ ...actor, ...patch }), error => error.status === 403);
+  }
+  for (const patch of [{ dataScope: undefined }, { dataScope: 'AREA' }, { permissions: null }, { pages: ['/review', {}] }]) {
+    assert.throws(() => readActor({ ...actor, ...patch }));
+  }
   assert.throws(() => readActor({ ...actor, mustChangePassword: true }), error => error.code === 'password_change_required');
 });
 

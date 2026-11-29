@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"grade-business/internal/access"
+	"grade-business/internal/geoarea"
 	"grade-business/migrations"
 )
 
@@ -58,6 +59,32 @@ func TestRegulatorLoginAreaBinding(t *testing.T) {
 				t.Fatalf("会话签发不符：%d 张 Cookie", got)
 			}
 		})
+	}
+}
+
+// TestAIReviewLoginAreasCoverRegulators 验证审核入口提供所有已支持的监管登录辖区。
+// 参数 t 为使用公开登录选项路由的测试上下文。
+// 返回值 无。
+func TestAIReviewLoginAreasCoverRegulators(t *testing.T) {
+	handler := access.New(nil).Protect(http.NewServeMux())
+	hit := accessRequest(t, handler)
+	body := hit(nil, "GET", "/api/v1/auth/login-areas?scope=ai-review", nil, 200).Body.Bytes()
+	var response struct {
+		Items []struct{ Code, Label string }
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		t.Fatal(err)
+	}
+	expected := geoarea.RegulatorAreas()
+	expected["330800"], expected["331000"] = "衢州市本级", "台州市本级"
+	for _, option := range response.Items {
+		if label, ok := expected[option.Code]; !ok || option.Label != label {
+			t.Errorf("辖区选项无效或重复：%s %q", option.Code, option.Label)
+		}
+		delete(expected, option.Code)
+	}
+	if len(expected) > 0 {
+		t.Fatalf("审核登录缺少辖区选项：%v", expected)
 	}
 }
 
