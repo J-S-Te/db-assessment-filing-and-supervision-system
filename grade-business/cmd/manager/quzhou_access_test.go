@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -209,6 +210,16 @@ func assertQuzhouRegulatorScope(t *testing.T, hit requestAccess, own, other stri
 	risk := hit(county, "GET", dashboard+"risk-by-district", nil, 200).Body.String()
 	if !strings.Contains(risk, `"district":"柯城区"`) || strings.Contains(risk, "衢江区") {
 		t.Fatalf("区县风险分布范围错误: %s", risk)
+	}
+	var options struct{ DistrictOptions []string }
+	if err := json.Unmarshal([]byte(risk), &options); err != nil ||
+		!slices.Equal(options.DistrictOptions, []string{"柯城区"}) {
+		t.Fatalf("区级账号只能选择本辖区：%v，%v", options.DistrictOptions, err)
+	}
+	cityRisk := hit(city, "GET", dashboard+"risk-by-district", nil, 200).Body.Bytes()
+	if err := json.Unmarshal(cityRisk, &options); err != nil ||
+		!slices.Contains(options.DistrictOptions, "常山县") || slices.Contains(options.DistrictOptions, "椒江区") {
+		t.Fatalf("市级账号须可选市内空区县，且不可跨市：%v，%v", options.DistrictOptions, err)
 	}
 	ownSnapshot := hit(county, "GET", dashboard+"district-response?district=330802", nil, 200)
 	if !strings.Contains(ownSnapshot.Body.String(), "QZ-KC-ONLY") ||

@@ -32,6 +32,7 @@ type districtResponseCounts struct {
 
 type districtRiskSummary struct {
 	Items            []districtRisk         `json:"items"`
+	DistrictOptions  []string               `json:"districtOptions"`
 	WithoutDistrict  districtResponseCounts `json:"withoutDistrict"`
 	OmittedDistricts int64                  `json:"omittedDistricts"`
 }
@@ -51,18 +52,19 @@ var districtRiskSQL = `
 WITH groups AS (
 	SELECT COALESCE($1::jsonb ->> (` + filingDistrictSQL + `),
 	       $4::jsonb ->> (` + filingDistrictSQL + `), ` + filingDistrictSQL + `) AS district,
-	       count(DISTINCT f.id) AS systems,
-	       count(DISTINCT h.id) FILTER (WHERE h.severity='high') AS high,
-	       count(DISTINCT h.id) FILTER (WHERE h.severity='medium') AS medium,
-	       count(DISTINCT h.id) FILTER (WHERE h.severity='low') AS low,
-	       count(DISTINCT h.id) FILTER (WHERE h.deadline<` + districtBusinessDaySQL + `) AS overdue,
+	       count(DISTINCT f.id) FILTER (WHERE h.status<>'closed') AS systems,
+	       count(DISTINCT h.id) FILTER (WHERE h.status<>'closed' AND h.severity='high') AS high,
+	       count(DISTINCT h.id) FILTER (WHERE h.status<>'closed' AND h.severity='medium') AS medium,
+	       count(DISTINCT h.id) FILTER (WHERE h.status<>'closed' AND h.severity='low') AS low,
+	       count(DISTINCT h.id) FILTER (WHERE h.status<>'closed' AND h.deadline<` + districtBusinessDaySQL + `) AS overdue,
 	       count(DISTINCT h.id) FILTER (WHERE h.status='pending_retest') AS "pendingRetest",
 	       count(DISTINCT la.id) AS "pendingAlerts"
 	FROM hazard_items h JOIN hazard_context hc ON hc.id=h.id
 	JOIN business_cases f ON f.id=hc.filing_id AND f.kind='filing'
-	LEFT JOIN local_alerts la ON la.hazard_id=h.id AND la.status<>'closed'
+	LEFT JOIN local_alerts la ON la.hazard_id=h.id AND la.status IN ('pending','processing')
 	` + filingDistrictJoinSQL + `
-	WHERE h.status NOT IN ('pending_dispatch','closed')
+	-- 隐患销项不代表其关联预警已关闭，活跃预警仍需计入所在区县。
+	WHERE ` + eligibleIssueSQL + ` AND (h.status<>'closed' OR la.id IS NOT NULL)
 	  AND ` + eligibleIndustrySQL + ` AND ` + scopedFilingDistrictSQL + `
 	GROUP BY 1
 ), scored AS (
@@ -80,7 +82,7 @@ SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object(
 	GREATEST((SELECT count(*) FROM groups WHERE district<>'')-$3,0)
 `
 
-// handleDistrictRisk 返回使用当前名录区县登记的未销项风险分布。
+// handleDistrictRisk 返回按名录归属汇总的风险、活跃预警和可选辖区。
 // 参数 pool 为业务数据库。
 // 返回值 驾驶舱区县统计处理器。
 func handleDistrictRisk(pool *pgxpool.Pool) http.HandlerFunc {
@@ -102,6 +104,7 @@ func handleDistrictRisk(pool *pgxpool.Pool) http.HandlerFunc {
 			httpx.Error(w, http.StatusInternalServerError, "internal_error", "暂时无法读取区县风险。")
 			return
 		}
+		result.DistrictOptions = scope.districtOptions(result.Items)
 		httpx.JSON(w, http.StatusOK, result)
 	}
 }

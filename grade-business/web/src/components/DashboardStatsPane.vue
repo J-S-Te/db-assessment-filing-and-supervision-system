@@ -39,9 +39,8 @@ const assetLabels = {
 } as const
 
 const paneStatus = computed(() => props.loading ? '正在读取当前范围…' : props.failed ? '暂时无法读取数据' : '暂无数据')
-/** 结论条下拉可选的范围：优先用账号辖区，其次用区县汇总名单。 */
-const districtOptions = computed(() => props.area?.districts
-  ?? props.summary?.items.map(item => item.district) ?? [])
+// 汇总接口单独返回授权选项，区县没有风险记录时仍可选择。
+const districtOptions = computed(() => props.summary?.districtOptions ?? props.area?.districts ?? [])
 const conclusion = computed(() => statsConclusion({
   days: props.comparison?.windowDays ?? 30, trend: props.statistics?.trend, comparison: props.comparison,
   closed: props.overview?.hazardClosed, total: props.overview?.hazardTotal,

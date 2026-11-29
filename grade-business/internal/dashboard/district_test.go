@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 )
 
@@ -53,7 +54,10 @@ func TestDashboardDistrictUsesCanonicalNames(t *testing.T) {
 		       ('unit','名称单位','名称单位','223456789012345678','柯城区')`)
 	mux := http.NewServeMux()
 	Register(mux, db)
-	var ranking districtRiskSummary
+	var ranking struct {
+		Items           []districtRisk
+		DistrictOptions []string
+	}
 	readDistrictTest(t, mux, "/api/v1/dashboard/risk-by-district", 200, &ranking)
 	if len(ranking.Items) != 1 || ranking.Items[0].District != "柯城区" || ranking.Items[0].Systems != 2 {
 		t.Fatalf("同一区县的编码和全称应合并：%+v", ranking)
@@ -63,6 +67,11 @@ func TestDashboardDistrictUsesCanonicalNames(t *testing.T) {
 	if detail.District == nil || *detail.District != "柯城区" ||
 		detail.Counts.Systems != ranking.Items[0].Systems || detail.Counts.High != ranking.Items[0].High {
 		t.Fatalf("区县排行与选中区县明细不一致：%+v", detail)
+	}
+	for _, name := range []string{"柯城区", "衢江区", "常山县", "开化县", "龙游县", "江山市"} {
+		if !slices.Contains(ranking.DistrictOptions, name) {
+			t.Errorf("管理员区县选项缺少 %s：%v", name, ranking.DistrictOptions)
+		}
 	}
 	var empty districtResponse
 	readDistrictTest(t, mux, "/api/v1/dashboard/district-response?district=衢江区", 200, &empty)
