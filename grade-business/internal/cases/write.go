@@ -176,6 +176,9 @@ func (s *Service) update(ctx context.Context, kind, id string, expected int64,
 		return mutation{}, ErrConflict
 	}
 	if kind == filing {
+		if operatorFilingScope(ctx) != "" && !current.operatorOrigin && fields.assessmentOrg == "" {
+			return mutation{}, ErrInvalid
+		}
 		fields.number, err = filingNumberAfterEdit(ctx, current, fields.number, institution)
 		if err != nil {
 			return mutation{}, err

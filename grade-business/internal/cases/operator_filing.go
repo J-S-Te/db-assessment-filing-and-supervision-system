@@ -21,7 +21,7 @@ type operatorFilingScopeKey struct{}
 type operatorFilingInput struct {
 	Number         string                `json:"number"` // 兼容旧客户端，运营者提交的编号不入库。
 	SystemName     string                `json:"systemName"`
-	AssessmentOrg  string                `json:"assessmentOrg"`
+	AssessmentOrg  *string               `json:"assessmentOrg"`
 	Level          string                `json:"level"`
 	Classification *classification.Input `json:"classificationAssessment,omitempty"`
 }
@@ -113,6 +113,7 @@ func (h endpoint) operatorFilingDetail(w http.ResponseWriter, r *http.Request) {
 	item, err := h.service.detail(r.Context(), filing, r.PathValue("id"))
 	item.AllowedActions = institutionEditActions(item.Status)
 	item.RequiredMaterials = requiredCaseMaterials(filing, legacySubmissionProfile)
+	item.AssessmentOrgOptional = item.operatorOrigin
 	respond(w, http.StatusOK, item, err)
 }
 
@@ -142,7 +143,7 @@ func (h endpoint) updateOperatorFiling(w http.ResponseWriter, r *http.Request) {
 		operatorFilingInput
 		versionInput
 	}
-	if httpx.Decode(w, r, &input) != nil || input.ExpectedVersion < 1 {
+	if httpx.Decode(w, r, &input) != nil || input.ExpectedVersion < 1 || input.AssessmentOrg == nil {
 		respondError(w, ErrInvalid)
 		return
 	}
@@ -159,9 +160,13 @@ func (h endpoint) updateOperatorFiling(w http.ResponseWriter, r *http.Request) {
 // 参数 organization 为服务端已校验的运营单位名称。
 // 返回值 可存储的备案字段或表单错误。
 func (input operatorFilingInput) asFields(organization string) (saveFields, error) {
+	assessmentOrg := ""
+	if input.AssessmentOrg != nil {
+		assessmentOrg = *input.AssessmentOrg
+	}
 	return parseFilingFields(filingInput{
 		SystemName: input.SystemName, OrganizationName: organization,
-		AssessmentOrg: input.AssessmentOrg, Level: input.Level, Classification: input.Classification,
+		AssessmentOrg: assessmentOrg, Level: input.Level, Classification: input.Classification,
 	}, false, false)
 }
 

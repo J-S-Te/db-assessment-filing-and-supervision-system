@@ -164,7 +164,7 @@ func guardWithdrawalReview(ctx context.Context, tx pgx.Tx, resource, id string) 
 	return err
 }
 
-// notifyWithdrawal 在同一事务中投递给原测评机构和运营者。
+// notifyWithdrawal 在同一事务中通知运营者及已指定的测评机构。
 // 参数 ctx、tx 为持锁事务，scope、target 提供原归属，record 是已保存的撤回阶段。
 // 返回值 送达登记错误，重复通知利用原有数据库约束。
 func notifyWithdrawal(ctx context.Context, tx pgx.Tx, scope withdrawalScope,
@@ -177,8 +177,10 @@ func notifyWithdrawal(ctx context.Context, tx pgx.Tx, scope withdrawalScope,
 	notice := reviewinbox.Notice{Resource: scope.resource, ResourceID: scope.id,
 		Version: record.CaseVersion, State: state, Reference: target.number, Subject: target.system,
 		Comment: message, Audience: "institution", Recipient: target.institution}
-	if err := reviewinbox.Deliver(ctx, tx, notice); err != nil {
-		return err
+	if notice.Recipient != "" {
+		if err := reviewinbox.Deliver(ctx, tx, notice); err != nil {
+			return err
+		}
 	}
 	notice.Audience, notice.Recipient = "operator", target.organization
 	return reviewinbox.Deliver(ctx, tx, notice)

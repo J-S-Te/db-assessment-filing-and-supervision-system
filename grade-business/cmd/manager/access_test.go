@@ -151,6 +151,13 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	t.Run("运营者首报可不填测评机构", func(t *testing.T) {
 		assertOperatorFilingWithoutInstitution(t, handler, sys, area, org, unit)
 	})
+	t.Run("测评机构选填仅适用于自主备案", func(t *testing.T) {
+		managed := accessFiling(t, db, "BA-ACCESS-MANAGED", "权限单位甲", "权限机构甲", unitID, orgID)
+		assertOperatorFilingInstitutionEdit(t, handler, unit, managed)
+	})
+	t.Run("未指定机构的首报可撤回", func(t *testing.T) {
+		assertUnassignedFilingWithdrawal(t, handler, area, unit)
+	})
 
 	if _, err := db.Exec(t.Context(), "UPDATE directory_parties SET valid_until=current_date-2 WHERE id=$1", orgID); err != nil {
 		t.Fatal(err)
@@ -168,7 +175,7 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	}
 }
 
-// assertOperatorFilingWithoutInstitution 验证未指定机构的运营者首报可由监管退回和审核。
+// assertOperatorFilingWithoutInstitution 验证无机构首报、补正及后续变更和注销。
 // 参数 t、handler 为隔离测试与实际路由，四个 Cookie 为已完成登录的业务角色。
 // 返回值 无，任一步未进入预期状态或发生机构串读时测试失败。
 func assertOperatorFilingWithoutInstitution(t *testing.T, handler http.Handler,
@@ -204,12 +211,128 @@ func assertOperatorFilingWithoutInstitution(t *testing.T, handler http.Handler,
 	hit(regulator, "POST", review, decision, 200)
 	decision["filingNumber"], decision["expectedVersion"] = "BA-ACCESS-OPTIONAL", draft.Version+7
 	hit(admin, "POST", review, decision, 200)
-	var detail struct{ Number, Status, AssessmentOrg string }
+	var detail struct {
+		Number, Status, AssessmentOrg string
+		AssessmentOrgOptional         bool
+	}
 	body = hit(operator, "GET", local, nil, 200).Body.Bytes()
 	if err := json.Unmarshal(body, &detail); err != nil || detail.Number != "BA-ACCESS-OPTIONAL" ||
-		detail.Status != "approved" || detail.AssessmentOrg != "" {
+		detail.Status != "approved" || detail.AssessmentOrg != "" || !detail.AssessmentOrgOptional {
 		t.Fatalf("无测评机构的首报终审结果错误：%s", body)
 	}
+	w := isolatedWorkflow{hit: hit, handler: handler, admin: admin,
+		regulator: regulator, institution: institution, operator: operator}
+	assertUnassignedFilingApplications(t, w, draft.ID)
+}
+
+// assertOperatorFilingInstitutionEdit 验证运营者只有在自主备案中才能显式清空机构。
+// 参数 t、handler、operator 为隔离测试、实际路由与已登录运营者，managed 为管理端备案。
+// 返回值 无，字段契约或原有机构归属被破坏时测试失败。
+func assertOperatorFilingInstitutionEdit(t *testing.T, handler http.Handler, operator *http.Cookie, managed string) {
+	t.Helper()
+	hit := accessRequest(t, handler)
+	const collection = "/api/v1/operator/filings"
+	form := map[string]any{"systemName": "权限校验首报", "assessmentOrg": "权限机构甲", "level": "2"}
+	draft := decodeWorkflow(t, hit(operator, "POST", collection, form, 201), "draft")
+	form["expectedVersion"] = draft.Version
+	path := collection + "/" + draft.ID
+	delete(form, "assessmentOrg")
+	hit(operator, "PATCH", path, form, 400)
+	form["assessmentOrg"] = nil
+	hit(operator, "PATCH", path, form, 400)
+	form["assessmentOrg"] = ""
+	hit(operator, "PATCH", collection+"/"+managed, form, 400)
+	body := hit(operator, "GET", collection+"/"+managed, nil, 200).Body.String()
+	if strings.Contains(body, `"assessmentOrgOptional":true`) ||
+		!strings.Contains(body, `"assessmentOrg":"权限机构甲"`) {
+		t.Fatalf("管理端草稿未保留必填机构：%s", body)
+	}
+	hit(operator, "PATCH", path, form, 200)
+}
+
+// assertUnassignedFilingWithdrawal 验证无机构首报仍可在审撤回并由监管确认。
+// 参数 t、handler、regulator、operator 为隔离测试、实际路由与已登录监管和运营者。
+// 返回值 无，撤回申请或确认失败时测试失败。
+func assertUnassignedFilingWithdrawal(t *testing.T, handler http.Handler, regulator, operator *http.Cookie) {
+	t.Helper()
+	const collection = "/api/v1/operator/filings"
+	hit := accessRequest(t, handler)
+	draft := decodeWorkflow(t, hit(operator, "POST", collection, map[string]string{
+		"systemName": "未指定测评机构的撤回首报", "level": "2",
+	}, 201), "draft")
+	local := collection + "/" + draft.ID
+	uploadWorkflowMaterial(t, handler, operator, local+"/attachments", "filing_form")
+	uploadWorkflowMaterial(t, handler, operator, local+"/attachments", "classification_report")
+	sent := decodeWorkflow(t, hit(operator, "POST", local+"/submit",
+		map[string]int64{"expectedVersion": draft.Version + 2}, 200), "pending_initial")
+	body := hit(operator, "POST", local+"/withdrawal", map[string]any{
+		"expectedVersion": sent.Version, "reason": "补充备案材料后再提交",
+	}, 200).Body.Bytes()
+	var pending struct {
+		Request struct {
+			ID, Status  string
+			CaseVersion int64
+		}
+	}
+	if err := json.Unmarshal(body, &pending); err != nil ||
+		pending.Request.ID == "" || pending.Request.Status != "pending" {
+		t.Fatalf("无机构备案撤回未进入待确认：%s", body)
+	}
+	hit(regulator, "POST", "/api/v1/filings/"+draft.ID+"/withdrawal/decision", map[string]any{
+		"withdrawalId": pending.Request.ID, "expectedVersion": pending.Request.CaseVersion,
+		"decision": "approve", "comment": "同意撤回",
+	}, 200)
+	decodeWorkflow(t, hit(operator, "GET", local, nil, 200), "withdrawn")
+	assertOperatorFilingNotice(t, hit, operator, draft.ID, "withdrawal_approved")
+}
+
+// assertUnassignedFilingApplications 验证无机构备案的变更、注销进入监管待办并完成两级审核。
+// 参数 t、w 为隔离测试与已登录角色联测环境，filingID 为无机构已审批备案。
+// 返回值 无，监管待办不可见、机构串读或业务审核失败时测试失败。
+func assertUnassignedFilingApplications(t *testing.T, w isolatedWorkflow, filingID string) {
+	t.Helper()
+	const base = "/api/v1/operator/filing-applications"
+	form := map[string]any{"filingId": filingID, "type": "change", "reason": "更新备案系统名称",
+		"changes": map[string]string{"systemName": "无测评机构的变更备案"}}
+	item := decodeWorkflow(t, w.hit(w.operator, "POST", base, form, 201), "draft")
+	local := base + "/" + item.ID
+	uploadWorkflowMaterial(t, w.handler, w.operator, local+"/attachments", "change_statement")
+	sent := decodeWorkflow(t, w.hit(w.operator, "POST", local+"/submit",
+		map[string]int64{"expectedVersion": item.Version + 1}, 200), "pending_initial")
+	tasks := w.hit(w.admin, "GET", "/api/v1/workbench/overview", nil, 200).Body.String()
+	if !strings.Contains(tasks, item.ID) {
+		t.Fatalf("无机构备案申请未出现在监管待办：%s", tasks)
+	}
+	deadline := w.hit(w.operator, "GET", "/api/v1/operator/workbench/deadlines/filing-applications/"+item.ID, nil, 200).Body.String()
+	if !strings.Contains(deadline, `"waitingFor":"regulator"`) {
+		t.Fatalf("无机构备案申请的办理时限没有指向监管初审：%s", deadline)
+	}
+	w.hit(w.institution, "GET", "/api/v1/institution/filing-applications/"+item.ID, nil, 404)
+	path := "/api/v1/filing-applications/" + item.ID + "/review-actions"
+	first := w.review(t, w.regulator, path, sent.Version, "approve", "pending_final", nil)
+	w.review(t, w.admin, path, first.Version, "approve", "approved", nil)
+	assertOperatorFilingNotice(t, w.hit, w.operator, item.ID, "approved")
+	w.cancelFiling(t, filingID)
+}
+
+// assertOperatorFilingNotice 确认指定备案或申请的状态通知已送达运营者。
+// 参数 t、hit、operator 为测试、实际路由与已登录会话，id、state 为业务标识和通知状态。
+// 返回值 无，收件箱无法读取或缺少目标通知时测试失败。
+func assertOperatorFilingNotice(t *testing.T, hit requestAccess, operator *http.Cookie, id, state string) {
+	t.Helper()
+	var page struct {
+		Items []struct{ ResourceID, State string }
+	}
+	body := hit(operator, "GET", "/api/v1/operator/feedback", nil, 200).Body.Bytes()
+	if err := json.Unmarshal(body, &page); err != nil {
+		t.Fatalf("读取运营者通知失败：%v", err)
+	}
+	for _, item := range page.Items {
+		if item.ResourceID == id && item.State == state {
+			return
+		}
+	}
+	t.Fatalf("运营者未收到单据 %s 的 %s 通知", id, state)
 }
 
 // assertOperatorFilingWorkflow 通过已登录的三端角色执行从首报到正式回执的完整流程。

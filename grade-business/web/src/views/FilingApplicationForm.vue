@@ -244,8 +244,9 @@ onScopeDispose(() => {
             <template v-for="field in availableFields" :key="field">
               <div v-if="operator && field === 'assessmentOrg'" class="field">
                 <DirectoryPicker v-model="draft.assessmentOrg" kind="institution" label="测评机构"
-                  :initial-label="draft.assessmentOrg" required :disabled="saving" />
-                <span class="muted">原值 {{ original.assessmentOrg }}</span>
+                  :initial-label="draft.assessmentOrg" :required="Boolean(original.assessmentOrg)"
+                  :disabled="saving" />
+                <span class="muted">原值 {{ original.assessmentOrg || '未指定' }}</span>
               </div>
               <label v-else class="field">
                 <span>{{ filingFields[field] }}</span>
@@ -253,7 +254,8 @@ onScopeDispose(() => {
                 <select v-if="field === 'level'" v-model="draft[field]" required :disabled="saving">
                   <option v-for="(label, key) in levels" :key="key" :value="key">{{ label }}</option>
                 </select>
-                <input v-else v-model="draft[field]" maxlength="200" required :disabled="saving">
+                <input v-else v-model="draft[field]" maxlength="200"
+                  :required="field !== 'assessmentOrg' || Boolean(original.assessmentOrg)" :disabled="saving">
               </label>
             </template>
           </template>
