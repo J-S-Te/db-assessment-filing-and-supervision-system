@@ -38,21 +38,23 @@ type stateRow struct {
 // 参数 input 为备案录入或编辑表单。
 // 返回值 待持久化字段或表单错误。
 func filingFields(input filingInput) (saveFields, error) {
-	return parseFilingFields(input, true)
+	return parseFilingFields(input, true, true)
 }
 
-// parseFilingFields 校验备案字段，允许待分配的首报暂时没有编号。
-// 参数 input 为备案表单，requireNumber 表示是否必须已有备案编号。
+// parseFilingFields 校验不同办理入口的备案字段。
+// 参数 input 为备案表单，requireNumber 和 requireAssessmentOrg 指定必填字段。
 // 返回值 待保存字段或输入校验错误。
-func parseFilingFields(input filingInput, requireNumber bool) (saveFields, error) {
+func parseFilingFields(input filingInput, requireNumber, requireAssessmentOrg bool) (saveFields, error) {
 	fields := saveFields{
 		number: strings.TrimSpace(input.Number), systemName: strings.TrimSpace(input.SystemName),
 		organizationName: strings.TrimSpace(input.OrganizationName),
 		assessmentOrg:    strings.TrimSpace(input.AssessmentOrg), level: input.Level,
 	}
 	numberRequired := requireNumber || fields.number != ""
+	assessmentRequired := requireAssessmentOrg || fields.assessmentOrg != ""
 	if (numberRequired && !validText(fields.number, 80)) || !validText(fields.systemName, 200) ||
-		!validText(fields.organizationName, 200) || !validText(fields.assessmentOrg, 200) ||
+		!validText(fields.organizationName, 200) ||
+		(assessmentRequired && !validText(fields.assessmentOrg, 200)) ||
 		len(fields.level) != 1 || !strings.Contains("12345", fields.level) {
 		return saveFields{}, ErrInvalid
 	}
@@ -174,6 +176,9 @@ func (s *Service) update(ctx context.Context, kind, id string, expected int64,
 		return mutation{}, ErrConflict
 	}
 	if kind == filing {
+		if operatorFilingScope(ctx) != "" && !current.operatorOrigin && fields.assessmentOrg == "" {
+			return mutation{}, ErrInvalid
+		}
 		fields.number, err = filingNumberAfterEdit(ctx, current, fields.number, institution)
 		if err != nil {
 			return mutation{}, err

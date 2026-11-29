@@ -52,6 +52,7 @@ type recordDetail struct {
 	Classification          *classification.Assessment `json:"classificationAssessment,omitempty"`
 	PolicyMaterials         []filingpolicy.Rule        `json:"policyMaterials,omitempty"`
 	FilingNumberProvisional bool                       `json:"filingNumberProvisional,omitempty"`
+	AssessmentOrgOptional   bool                       `json:"assessmentOrgOptional,omitempty"`
 	operatorOrigin          bool
 	withdrawalPending       bool
 }

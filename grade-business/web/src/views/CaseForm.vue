@@ -38,6 +38,8 @@ const lockedNumber = computed(() => props.kind === 'filings'
 const optionalNumber = computed(() => props.kind === 'filings' && !lockedNumber.value
   && (props.institutional || provisionalNumber.value))
 const requireNumber = computed(() => showNumber.value && !optionalNumber.value && !lockedNumber.value)
+const optionalAssessmentOrg = computed(() => props.operator && props.kind === 'filings')
+const assessmentOrgLabel = computed(() => optionalAssessmentOrg.value ? '测评机构（选填）' : '测评机构')
 const version = ref<number>()
 const classificationInitial = ref<ClassificationAssessment>()
 const classificationInput = ref<ClassificationInput>()
@@ -185,8 +187,9 @@ async function save() {
   const currentId = id.value
   const kind = props.kind
   const url = resourceURL.value
+  const assessmentOrg = props.institutional ? institution.value : fields.assessmentOrg.trim()
   if ((requireNumber.value && !fields.number.trim())
-    || !(props.institutional ? institution.value : fields.assessmentOrg.trim())
+    || (!optionalAssessmentOrg.value && !assessmentOrg)
     || (kind === 'filings' ? (!fields.systemName.trim() || (!props.operator && !fields.organizationName.trim()) || !fields.level)
       : (!fields.filingId || !fields.risk))) {
     formError.value = '请填写完整的业务信息。'
@@ -198,7 +201,7 @@ async function save() {
   }
   const body = {
     ...(showNumber.value ? { number: fields.number.trim() } : {}),
-    ...(!props.institutional ? { assessmentOrg: fields.assessmentOrg.trim() } : {}),
+    ...(!props.institutional ? { assessmentOrg } : {}),
     ...(kind === 'filings'
       ? { systemName: fields.systemName.trim(), level: fields.level,
         ...(classificationInput.value ? { classificationAssessment: classificationInput.value } : {}),
@@ -256,11 +259,13 @@ onBeforeUnmount(() => {
             </label>
             <div v-if="!institutional" class="field directory-field">
               <DirectoryPicker v-if="institutionPicker" v-model="fields.assessmentOrg" kind="institution"
-                label="测评机构" :initial-label="fields.assessmentOrg" required :disabled="saving"
+                :label="assessmentOrgLabel" :initial-label="fields.assessmentOrg"
+                :required="!optionalAssessmentOrg" :disabled="saving"
                 @picked="clearAssessmentPerson" />
               <label v-else class="field">
-                <span>测评机构</span>
-                <input v-model="fields.assessmentOrg" required maxlength="200" placeholder="请输入机构名称"
+                <span>{{ assessmentOrgLabel }}</span>
+                <input v-model="fields.assessmentOrg" :required="!optionalAssessmentOrg" maxlength="200"
+                  placeholder="请输入机构名称"
                   @change="clearAssessmentPerson">
               </label>
               <button class="text-action directory-mode" type="button" @click="institutionPicker = !institutionPicker">

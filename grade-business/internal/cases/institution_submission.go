@@ -92,7 +92,7 @@ func (h endpoint) institutionCreate(w http.ResponseWriter, r *http.Request, inst
 		fields, err = parseFilingFields(filingInput{
 			Number: input.Number, SystemName: input.SystemName, OrganizationName: input.OrganizationName,
 			AssessmentOrg: institution, Level: input.Level, Classification: input.Classification,
-		}, false)
+		}, false, true)
 	} else {
 		var input institutionReportInput
 		if httpx.Decode(w, r, &input) != nil {

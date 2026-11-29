@@ -170,7 +170,9 @@ function correctionBody(record: EditableBusinessRecord) {
     const organizationName = fields.organizationName.trim()
     const level = fields.level
     const assessmentOrg = fields.assessmentOrg.trim()
-    if ((operator.value || number) && systemName && organizationName && assessmentOrg && level) return {
+    const optionalAssessmentOrg = operator.value && record.detail.assessmentOrgOptional
+    if ((operator.value || number) && systemName && organizationName &&
+      (optionalAssessmentOrg || assessmentOrg) && level) return {
       systemName, level, assessmentOrg, expectedVersion,
       ...(!operator.value ? { number, organizationName } : {}),
     }
@@ -218,8 +220,9 @@ onScopeDispose(() => request?.abort())
             </label>
             <label class="field"><span>系统名称</span><input v-model="fields.systemName" required maxlength="200"></label>
             <label v-if="!operator" class="field"><span>所属单位</span><input v-model="fields.organizationName" required maxlength="200"></label>
-            <label v-if="operator && record.detail.status === 'draft'" class="field"><span>测评机构</span>
-              <input v-model="fields.assessmentOrg" required maxlength="200">
+            <label v-if="operator && record.detail.status === 'draft'" class="field">
+              <span>{{ record.detail.assessmentOrgOptional ? '测评机构（选填）' : '测评机构' }}</span>
+              <input v-model="fields.assessmentOrg" :required="!record.detail.assessmentOrgOptional" maxlength="200">
             </label>
             <label class="field"><span>定级</span>
               <select v-model="fields.level" required>
@@ -235,8 +238,9 @@ onScopeDispose(() => request?.abort())
             <template v-for="field in editableFields" :key="field">
               <div v-if="operator && field === 'assessmentOrg'" class="field">
                 <DirectoryPicker v-model="fields.assessmentOrg" kind="institution" label="测评机构"
-                  :initial-label="fields.assessmentOrg" required :disabled="disabled" />
-                <small v-if="original" class="muted">原值 {{ original.assessmentOrg }}</small>
+                  :initial-label="fields.assessmentOrg" :required="Boolean(original?.assessmentOrg)"
+                  :disabled="disabled" />
+                <small v-if="original" class="muted">原值 {{ original.assessmentOrg || '未指定' }}</small>
               </div>
               <label v-else class="field">
                 <span>{{ filingFields[field] }}</span>
@@ -244,7 +248,8 @@ onScopeDispose(() => request?.abort())
                 <select v-if="field === 'level'" v-model="fields[field]" required>
                   <option v-for="(label, key) in levels" :key="key" :value="key">{{ label }}</option>
                 </select>
-                <input v-else v-model="fields[field]" maxlength="200" required>
+                <input v-else v-model="fields[field]" maxlength="200"
+                  :required="field !== 'assessmentOrg' || Boolean(original?.assessmentOrg)">
               </label>
             </template>
           </template>

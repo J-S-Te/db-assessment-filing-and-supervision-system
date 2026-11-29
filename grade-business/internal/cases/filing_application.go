@@ -398,9 +398,9 @@ func lockApplicationStatus(ctx context.Context, tx pgx.Tx, id string, input revi
 	return app, input.checkReviewRole(ctx, app.status, app.operatorOrigin)
 }
 
-// deliverApplicationReview 按原备案快照向机构和运营者原子送达办理通知。
+// deliverApplicationReview 按原备案快照通知运营者及已指定的测评机构。
 // 参数 ctx 为请求上下文，tx 为审核事务，result、app 和 comment 分别为状态、归属与意见。
-// 返回值 两端意见保存成功时为 nil，失败时由调用方回滚审核。
+// 返回值 应投递的通知全部保存时为 nil，失败时由调用方回滚审核。
 func deliverApplicationReview(ctx context.Context, tx pgx.Tx, result mutation, app applicationState, comment string) error {
 	terminal := result.Status == returned || result.Status == approved
 	if !terminal && (!app.operatorOrigin || (result.Status != pendingInitial && result.Status != pendingFinal)) {
@@ -409,7 +409,7 @@ func deliverApplicationReview(ctx context.Context, tx pgx.Tx, result mutation, a
 	notice := reviewinbox.Notice{Audience: institutionReviewAudience, Resource: "filing-applications",
 		ResourceID: result.ID, Version: result.Version, State: result.Status, Recipient: app.before.AssessmentOrg,
 		Reference: app.number, Subject: app.before.SystemName, Comment: comment}
-	if terminal || result.Status == pendingInitial {
+	if notice.Recipient != "" && (terminal || result.Status == pendingInitial) {
 		if err := reviewinbox.Deliver(ctx, tx, notice); err != nil {
 			return err
 		}
