@@ -198,9 +198,9 @@ func assertQuzhouRegulatorScope(t *testing.T, hit requestAccess, own, other stri
 	assertCountyFilingBoundary(t, hit, otherCounty, other, own, "QZ-QJ-ONLY.pdf")
 	hit(city, "GET", "/api/v1/filings/"+other, nil, 200)
 	const dashboard = "/api/v1/dashboard/"
-	assertQuzhouDashboardCount(t, hit, county, dashboard+"district-response?scope=all", "柯城区", 1)
-	assertQuzhouDashboardCount(t, hit, city, dashboard+"district-response?scope=all", "", 2)
-	assertQuzhouDashboardCount(t, hit, city, dashboard+"district-response?district=330803", "衢江区", 1)
+	assertQuzhouDashboardCount(t, hit, county, dashboard+"district-response?scope=all", "柯城区", 1, 1)
+	assertQuzhouDashboardCount(t, hit, city, dashboard+"district-response?scope=all", "", 2, 0)
+	assertQuzhouDashboardCount(t, hit, city, dashboard+"district-response?district=330803", "衢江区", 1, 2)
 	hit(county, "GET", dashboard+"district-response?district="+url.QueryEscape("衢江区"), nil, 403)
 	hit(county, "GET", dashboard+"district-response?district=", nil, 403)
 	hit(city, "GET", dashboard+"district-response?district=331002", nil, 403)
@@ -246,10 +246,10 @@ func assertCountyFilingBoundary(t *testing.T, hit requestAccess, cookie *http.Co
 }
 
 // assertQuzhouDashboardCount 核对驾驶舱快照范围、计数及必要统计分区。
-// 参数 t、hit、cookie 为测试会话，path 为接口地址，district 和 count 为预期结果。
+// 参数 t、hit、cookie 为测试会话，path 为接口地址，district、count、benchmarkCount 为预期范围、备案数和对照备案数。
 // 返回值 无，快照内容不符时记录失败。
 func assertQuzhouDashboardCount(t *testing.T, hit requestAccess, cookie *http.Cookie,
-	path, district string, count int,
+	path, district string, count, benchmarkCount int,
 ) {
 	t.Helper()
 	w := hit(cookie, "GET", path, nil, 200)
@@ -258,10 +258,15 @@ func assertQuzhouDashboardCount(t *testing.T, hit requestAccess, cookie *http.Co
 		Overview   *struct{ FilingTotal int }
 		Statistics json.RawMessage
 		Analytics  json.RawMessage
+		Benchmark  *struct{ FilingsCreated struct{ Current int } }
 	}
 	err := json.Unmarshal(w.Body.Bytes(), &result)
 	if err != nil || result.Overview == nil || result.Overview.FilingTotal != count ||
 		result.District != district || len(result.Statistics) == 0 || len(result.Analytics) == 0 {
 		t.Fatalf("驾驶舱范围错误 %s: %s %v", path, w.Body.String(), err)
+	}
+	if benchmarkCount == 0 && result.Benchmark != nil || benchmarkCount > 0 &&
+		(result.Benchmark == nil || result.Benchmark.FilingsCreated.Current != benchmarkCount) {
+		t.Fatalf("驾驶舱对照必须按账号授权范围统计 %s: %s", path, w.Body.String())
 	}
 }

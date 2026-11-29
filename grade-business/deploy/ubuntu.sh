@@ -137,19 +137,30 @@ EOF
 # 参数 无，读取 systemd 主进程的实际监听地址并使用发布产物校验。
 # 返回值 检查通过返回 0，进程未就绪或响应不一致返回非零。
 check_release() {
-  local pid address ready
+  local pid address tls ready scheme_check
   pid=$(systemctl show "$service" -p MainPID --value) || return 1
   [[ "$pid" =~ ^[1-9][0-9]*$ && "/proc/$pid/exe" -ef "$binary" ]] || return 1
   address=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^GRADE_BUSINESS_ADDR=//p') ||
     return 1
   address=${address:-127.0.0.1:18444}
-  endpoint="http://${lan%/*}:${address##*:}"
-  ready=$(curl --noproxy '*' -fsS --max-time 3 "$endpoint/readyz" 2>/dev/null) ||
+  tls=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^GRADE_BUSINESS_TLS_CERT=//p') ||
+    return 1
+  if [[ -n "$tls" ]]; then
+    [[ "$tls" = /* ]] || tls="/proc/$pid/cwd/$tls"
+    openssl x509 -in "$tls" -pubkey -noout > "$transaction/probe-public-key.pem" || return 1
+    endpoint="https://${lan%/*}:${address##*:}"
+    # 内网探针直连监听地址，使用进程配置的证书公钥验证服务身份。
+    scheme_check=(--insecure --pinnedpubkey "$transaction/probe-public-key.pem")
+  else
+    endpoint="http://${lan%/*}:${address##*:}"
+    scheme_check=()
+  fi
+  ready=$(curl "${scheme_check[@]}" --noproxy '*' -fsS --max-time 3 "$endpoint/readyz" 2>/dev/null) ||
     return 1
   [[ "$ready" =~ \"status\"[[:space:]]*:[[:space:]]*\"ready\" ]] || return 1
-  curl --noproxy '*' -fsS --max-time 3 "$endpoint/" -o "$transaction/index" 2>/dev/null &&
+  curl "${scheme_check[@]}" --noproxy '*' -fsS --max-time 3 "$endpoint/" -o "$transaction/index" 2>/dev/null &&
     cmp -s "$transaction/index" "$web/index.html" &&
-    curl --noproxy '*' -fsS --max-time 3 "$endpoint$entry" -o "$transaction/entry" 2>/dev/null &&
+    curl "${scheme_check[@]}" --noproxy '*' -fsS --max-time 3 "$endpoint$entry" -o "$transaction/entry" 2>/dev/null &&
     cmp -s "$transaction/entry" "$web$entry"
 }
 

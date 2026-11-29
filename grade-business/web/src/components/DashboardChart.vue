@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { onMounted, onScopeDispose, ref, watch } from 'vue'
 import { init, use, type ComposeOption, type EChartsType } from 'echarts/core'
-import { LineChart, PieChart, type LineSeriesOption, type PieSeriesOption } from 'echarts/charts'
+import { BarChart, LineChart, PieChart, type BarSeriesOption, type LineSeriesOption, type PieSeriesOption } from 'echarts/charts'
 import { GridComponent, TooltipComponent, type GridComponentOption, type TooltipComponentOption } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
-use([LineChart, PieChart, GridComponent, TooltipComponent, CanvasRenderer])
+use([LineChart, PieChart, BarChart, GridComponent, TooltipComponent, CanvasRenderer])
 
-type DashboardOption = ComposeOption<LineSeriesOption | PieSeriesOption | GridComponentOption | TooltipComponentOption>
+type DashboardOption = ComposeOption<BarSeriesOption | LineSeriesOption | PieSeriesOption | GridComponentOption | TooltipComponentOption>
 const props = defineProps<{ option: DashboardOption; highlight?: number }>()
 const emit = defineEmits<{
   point: [index: number]; pointClick: [index: number]; sliceHover: [name: string]; sliceClick: [name: string]
+  barClick: [category: string]
 }>()
 const canvas = ref<HTMLDivElement>()
 let instance: EChartsType | undefined
@@ -65,6 +66,10 @@ function resize() {
   instance.on('globalout', () => emit('sliceHover', ''))
   instance.on('click', 'series.pie', event => emit('sliceClick', event.name))
   instance.on('click', 'series.line', event => emit('pointClick', event.dataIndex))
+  // 柱状图按类目轴的取值上报点击目标，供业务页面定位到对应记录。
+  instance.on('click', 'series.bar', event => {
+    if (typeof event.name === 'string') emit('barClick', event.name)
+  })
 }
 
 onMounted(() => {

@@ -1,0 +1,181 @@
+/* 统计分析页签：复用风险分析面板的栅格与皮肤，这里只补充本页特有的元素。 */
+
+/* 结论条上的统计范围选择：全域或某个区县，选中后整页按该区县口径重新统计。 */
+.stats-pane .concl-scope {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 10px 2px 12px; border-radius: 999px;
+  border: 1px solid rgba(255, 184, 77, 0.5);
+  background: rgba(255, 184, 77, 0.12); color: #ffe2b8;
+  font-size: 12px; white-space: nowrap;
+}
+.stats-pane .concl-scope .scope-mark { color: #ffd479; }
+.stats-pane .scope-field { position: relative; display: inline-flex; align-items: center; }
+.stats-pane .scope-field select {
+  appearance: none; -webkit-appearance: none;
+  padding: 0 12px 0 0; border: 0; background: transparent;
+  color: #ffd479; font: inherit; font-weight: 600; cursor: pointer; max-width: 7em;
+}
+.stats-pane .scope-field select:focus-visible { outline: 1px dashed rgba(255, 212, 121, 0.8); outline-offset: 2px; }
+.stats-pane .scope-field option { background: #0d1830; color: #e4f2ff; }
+.stats-pane .scope-caret {
+  position: absolute; right: 2px; top: 50%; width: 0; height: 0;
+  border-left: 3.5px solid transparent; border-right: 3.5px solid transparent;
+  border-top: 4px solid #ffd479; transform: translateY(-30%);
+  pointer-events: none;
+}
+.stats-pane .scope-tail { color: #ffe2b8; }
+
+/* 核心指标：整行可点击的指标条 */
+.risk-analysis.stats-pane .metric-list {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.risk-analysis.stats-pane .metric-list li {
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); padding: 6px 10px;
+}
+.risk-analysis.stats-pane .metric-list a.metric-row:hover .metric-name { color: var(--accent); }
+.stats-pane .metric-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 8px;
+  color: inherit; text-decoration: none;
+}
+.stats-pane .metric-name {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; color: var(--text);
+}
+.stats-pane .metric-value {
+  font-family: var(--mono, ui-monospace, monospace); font-size: 16px; font-weight: 700;
+  color: #e4f2ff; font-variant-numeric: tabular-nums;
+}
+.stats-pane .metric-chips { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; }
+/* 区县范围下的全域对照标记，用强调色与环比、同比区分。 */
+.risk-analysis.stats-pane .metric-chips .cmp.scope { color: var(--accent); border-color: rgba(53, 214, 255, .35); }
+
+/* 备案覆盖的“未覆盖”进度条 */
+.risk-analysis.stats-pane .risk-rows .bar.r-none i { background: linear-gradient(90deg, #3a4a63, #5b7396); }
+
+/* ---------- 中栏分析看板：四张分析图 2×2 排布，不依赖地图 ---------- */
+
+.risk-analysis.stats-pane .stats-board {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+}
+.risk-analysis.stats-pane .stats-board > .card { min-height: 0; }
+.risk-analysis.stats-pane .board-trend { display: flex; flex-direction: column; }
+.risk-analysis.stats-pane .board-trend .trend-body { flex: 1; }
+/* 趋势组件自带的标题与其他卡片标题保持同一样式。 */
+.risk-analysis.stats-pane .board-trend .trend-heading h2 {
+  margin: 0; font-size: 13px; font-weight: 700; letter-spacing: .05em;
+  display: flex; align-items: center; gap: 7px; white-space: nowrap;
+}
+.risk-analysis.stats-pane .board-trend .trend-heading h2::before {
+  content: ""; width: 3px; height: 13px; border-radius: 2px;
+  background: linear-gradient(180deg, var(--accent), transparent);
+}
+.risk-analysis.stats-pane .board-chart { position: relative; flex: 1; min-height: 0; }
+.risk-analysis.stats-pane .board-empty {
+  position: absolute; inset: 0; display: grid; place-content: center; margin: 0;
+  color: var(--text-dim); font-size: 11.5px;
+}
+.risk-analysis.stats-pane .board-legend {
+  display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 4px;
+  color: var(--text-dim); font-size: 11px;
+}
+.risk-analysis.stats-pane .board-legend i { display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 2px; }
+.risk-analysis.stats-pane .board-legend .muted { opacity: .6; }
+/* 每张图下方的自动分析结论 */
+.risk-analysis.stats-pane .board-insight {
+  margin: 6px 0 0; flex: none;
+  color: var(--text-dim); font-size: 11.5px; line-height: 1.55;
+}
+.risk-analysis.stats-pane .board-insight::before { content: "◈ "; color: var(--accent); }
+
+.risk-analysis.stats-pane .board-rings {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 4px 10px; flex: 1; min-height: 0; align-items: center;
+}
+.risk-analysis.stats-pane .board-facts {
+  list-style: none; margin: 2px 0 0; padding: 0;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px;
+}
+.risk-analysis.stats-pane .board-facts li {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 4px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel-2); font-size: 11.5px; color: var(--text-dim);
+}
+.risk-analysis.stats-pane .board-facts b {
+  font-family: var(--mono, ui-monospace, monospace); font-size: 14px; color: var(--text);
+}
+.risk-analysis.stats-pane .board-facts b.hot { color: var(--danger); }
+
+/* ---------- 右栏明细 ---------- */
+
+.risk-analysis.stats-pane .risk-right { overflow: hidden; }
+.risk-analysis.stats-pane .risk-right .card.systems-card {
+  flex: 0 1 auto;
+  display: flex; flex-direction: column;
+}
+/* 视口按约三行封顶：即使只有三四条，列表也保持缓慢上滚；条目更多时在同一视口里循环。 */
+.risk-analysis.stats-pane .systems-card .roll-viewport { flex: 1; min-height: 0; max-height: 9.5em; }
+.risk-analysis.stats-pane .risk-right .card.asset-card {
+  flex: none; max-height: 15.5em;
+  display: flex; flex-direction: column;
+}
+.risk-analysis.stats-pane .asset-card .roll-viewport { flex: 1; min-height: 0; }
+
+/* 可点击的整行 */
+.stats-pane .top-row {
+  display: block; width: 100%; margin: 0; padding: 0; border: 0; background: transparent;
+  color: inherit; font: inherit; text-align: left; text-decoration: none;
+}
+.stats-pane a.top-row { cursor: pointer; }
+.stats-pane a.top-row:is(:hover, :focus-visible) .label { color: var(--accent); }
+
+/* 环图的图例行 */
+.stats-pane .fs-legend .legend-link {
+  display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
+  color: inherit; text-decoration: none;
+}
+.stats-pane .fs-legend a.legend-link:hover .label { color: var(--accent); }
+
+/* 轮播列表上下边缘渐隐，只在真的滚动时出现；列表没溢出时不淡化首末行文字。 */
+.stats-pane .roll-viewport[data-looping="true"] {
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 9px, #000 calc(100% - 9px), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 9px, #000 calc(100% - 9px), transparent 100%);
+}
+
+/* 右栏两张卡片高度固定，末行常被卡边截断；加深渐隐让“还有更多”读得出来。 */
+.stats-pane .systems-card .roll-viewport[data-looping="true"] {
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 9px, #000 calc(100% - 9px), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 9px, #000 calc(100% - 9px), transparent 100%);
+}
+.stats-pane .asset-card .roll-viewport[data-looping="true"] {
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+}
+
+@media (max-width: 1280px) {
+  .risk-analysis.stats-pane .risk-right { overflow-y: auto; }
+  .risk-analysis.stats-pane .risk-right .card.asset-card { max-height: none; }
+}
+
+/* 矮屏收紧指标行间距，让左栏三张卡片在一屏内完整显示。 */
+@media (max-height: 820px) {
+  .risk-analysis.stats-pane .metric-list { gap: 4px; }
+  .risk-analysis.stats-pane .metric-list li { padding: 4px 8px; }
+  .stats-pane .metric-row { gap: 1px 8px; }
+  .stats-pane .metric-value { font-size: 15px; }
+  .risk-analysis.stats-pane .risk-left .card-head { margin-bottom: 5px; }
+  .risk-analysis.stats-pane .risk-left .risk-rows { gap: 3px; }
+  .risk-analysis.stats-pane .risk-left .panel-status { margin-top: 3px; }
+}
+
+/* 窄屏下四张图改为单列，中栏自身滚动。 */
+@media (max-width: 760px) {
+  .risk-analysis.stats-pane .stats-board { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+  .risk-analysis.stats-pane .stats-board > .card { min-height: 15em; }
+  .risk-analysis.stats-pane .risk-center { overflow-y: auto; }
+}

@@ -253,6 +253,11 @@
   .title-ring:before,.screen-button.spinning svg,.marquee-track{animation:none!important}
 }
 
+/* ================= 可点击数据行（链接化） ================= */
+a.metric-card,a.category-row,a.duty-item,a.system-row,a.alert-row,a.bench-row{color:inherit;text-decoration:none}
+a.metric-card,a.category-row,a.duty-item,a.system-row,a.alert-row,a.bench-row{transition:background .15s ease,border-color .15s ease}
+a.metric-card:hover,a.category-row:hover,a.duty-item:hover,a.system-row:hover,a.alert-row:hover,a.bench-row:hover{background:rgba(24,62,98,.4);border-color:rgba(141,229,255,.45)}
+
 /* 风险分析沿用驾驶舱路由和会话，版式按风险分析设计稿。 */
 .risk-screen {
   color: #d9e6fb;

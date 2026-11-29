@@ -1,15 +1,28 @@
 import { onMounted, onScopeDispose, ref, shallowRef } from 'vue'
+import type { RouteLocationRaw, Router } from 'vue-router'
 import { alertPath, type AlertCounts, type AlertItem } from './alerts'
 import { api } from './api'
 import type { DashboardAnalytics } from './dashboardAnalytics'
 import { metricPercent, type DashboardDay } from './dashboardMetrics'
 import type { Page } from './domain'
 import { refreshBusinessOnFocus } from './scopedBusiness'
+import { canVisit, session } from './session'
 import type { workbench } from './workbench'
 
 export const dashboardPath = '/dashboard'
 export const dashboardTabFlag = 'standalone'
 export const dashboardTabLocation = { path: dashboardPath, query: { [dashboardTabFlag]: '1' } }
+/**
+ * 用途 确认汇总链接可访问，并且不会在跳转时丢掉已选的区县范围。
+ * 参数 router 解析站内路由，to 为目标位置，district 为当前选区。
+ * 返回值 当前账号可进入且目标保留区县时为真。
+ */
+export function canOpenDashboardScope(router: Router, to: RouteLocationRaw, district: string | null) {
+  const target = router.resolve(to)
+  return Boolean(session.value && canVisit(session.value, target.path)
+    && (district === null || (target.path === dashboardPath && target.query.district === district)))
+}
+
 export type DashboardAlert = Pick<AlertItem, 'id' | 'type' | 'severity' | 'systemName' |
   'organizationName' | 'status' | 'triggeredAt'>
 

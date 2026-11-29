@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  completionChip, completionYearChip, periodChip, withWindowRange, yearChip,
+  completionChip, completionYearChip, periodChip, scopeShareChip, scopeValueChip,
+  withWindowRange, yearChip,
 } from '../src/lib/dashboardComparison.ts'
 
 const delta = (current, previous, yearAgo, rate, worse) => ({
@@ -72,4 +73,22 @@ test('空统计与无法重建的历史风险不显示持平', () => {
   assert.equal(periodChip(delta(0, 0, 0, null, false)).text, '较上期 暂无')
   assert.equal(periodChip({ ...delta(20, 0, 0, null, true), previousUnavailable: true }).text, '较上期 暂无')
   assert.equal(yearChip({ ...delta(20, 10, 0, 100, true), yearAgoUnavailable: true }, true).text, '同比 暂无')
+})
+
+test('区县计数指标按占全域比例展示，全域为零时不编造占比', () => {
+  const chip = scopeShareChip(1, 9)
+  assert.equal(chip.text, '占全域 11%')
+  assert.equal(chip.tone, 'neutral')
+  assert.ok(chip.title.includes('全域同期 9'))
+  assert.equal(scopeShareChip(0, 9).text, '占全域 0%')
+  assert.equal(scopeShareChip(3, 0).text, '占全域 暂无')
+  assert.equal(scopeShareChip(undefined, 9).text, '占全域 暂无')
+  assert.equal(scopeShareChip(9, 9).text, '占全域 100%')
+})
+
+test('区县指数与比率指标展示全域参考值', () => {
+  assert.equal(scopeValueChip(100).text, '全域 100')
+  assert.equal(scopeValueChip(12, '%').text, '全域 12%')
+  assert.equal(scopeValueChip(undefined).text, '全域 暂无')
+  assert.equal(scopeValueChip(undefined, '%').text, '全域 暂无')
 })

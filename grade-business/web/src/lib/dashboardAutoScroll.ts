@@ -100,6 +100,7 @@ function installScroll(element: HTMLElement, original: HTMLElement, copy: HTMLEl
       element.scrollTop = position
       period = 0
     }
+    element.dataset.looping = period > 0 ? 'true' : 'false'
     sync()
   }
 

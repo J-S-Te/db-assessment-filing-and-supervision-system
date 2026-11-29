@@ -96,3 +96,31 @@ export function completionYearChip(
 export function withWindowRange(chip: DeltaChip, windowDays: number): DeltaChip {
   return { ...chip, text: chip.text.replace('较上期', `较上期 ${windowDays} 日`) }
 }
+
+/**
+ * 用途 把区县计数指标与全域同窗口总量对照，展示该区县占全域的比例。
+ * 参数 current 为当前区县值，total 为全域同窗口值。
+ * 返回值 展示文字、色彩倾向与悬停说明；全域没有记录时如实标注暂无。
+ */
+export function scopeShareChip(current: number | undefined, total: number | undefined): DeltaChip {
+  if (current === undefined) {
+    return { text: '占全域 暂无', tone: 'flat', title: '当前范围没有可用数据' }
+  }
+  if (!total) {
+    return { text: '占全域 暂无', tone: 'flat', title: '全域同期没有记录' }
+  }
+  const share = Math.min(100, Math.max(0, Math.round((current * 100) / total)))
+  return { text: `占全域 ${share}%`, tone: 'neutral', title: `当前 ${current}，全域同期 ${total}` }
+}
+
+/**
+ * 用途 把区县指数或比率指标与全域同窗口值对照，展示全域参考值。
+ * 参数 value 为全域同窗口值，unit 为展示单位（百分比指标传 %，无单位传空串）。
+ * 返回值 展示文字、色彩倾向与悬停说明；全域没有数据时如实标注暂无。
+ */
+export function scopeValueChip(value: number | string | undefined, unit: '' | '%' = ''): DeltaChip {
+  if (value === undefined || value === '') {
+    return { text: '全域 暂无', tone: 'flat', title: '全域同期没有可用数据' }
+  }
+  return { text: `全域 ${value}${unit}`, tone: 'neutral', title: `全域同期参考值 ${value}${unit}` }
+}

@@ -1,0 +1,24 @@
+{
+  "name": "signin-3d",
+  "private": true,
+  "packageManager": "pnpm@10.17.1",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "网络安全等级保护平台登录页 · Three.js 三维舱室设计稿",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5273",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 5274"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "vite": "^7.1.5"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

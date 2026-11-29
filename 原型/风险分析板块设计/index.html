@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>网络安全等级保护指挥驾驶舱 · 风险分析（设计稿）</title>
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<div id="boot" role="status">正在初始化 Three.js …</div>
+
+<div id="app">
+  <!-- 顶栏 -->
+  <header id="topbar">
+    <div class="brand">
+      <span class="logo"></span>
+      <span class="brand-text">
+        <b>网络安全等级保护平台</b>
+        <i>CYBERSECURITY LEVEL PROTECTION PLATFORM</i>
+      </span>
+    </div>
+    <div class="head-center">
+      <div class="head-title"><span class="head-icon">◈</span>网络安全等级保护 指挥驾驶舱</div>
+      <div class="head-sub">浙江省 衢州市 · <span id="head-scope">全域</span></div>
+    </div>
+    <div class="head-right">
+      <span class="badge demo">设计稿 · 演示数据</span>
+      <div class="head-meta">
+        <span class="refresh">● 正在更新</span>
+        <span>统计截至 <b id="stat-time">--:--:--</b> · 全市 6 区县</span>
+      </div>
+      <button class="icon-btn" id="btn-back" title="返回">←</button>
+    </div>
+  </header>
+
+  <!-- 视图导航 -->
+  <nav id="nav">
+    <button class="nav-chip" data-view="overview">◉ 态势总览</button>
+    <button class="nav-chip active" data-view="risk">◈ 风险分析</button>
+    <button class="nav-chip" data-view="alerts">⚠ 实时预警</button>
+    <button class="nav-chip" data-view="stats">▤ 统计分析</button>
+  </nav>
+
+  <!-- 结论条 -->
+  <div id="conclusion">
+    <div class="concl-left">
+      <span class="concl-badge warn">◉ 全域待办 <b id="concl-todo">-</b> 项</span>
+      <span class="concl-sep">其中 <b id="concl-overdue">-</b> 项已逾期、<b id="concl-alerts">-</b> 项活跃预警待处置；</span>
+      <span class="concl-sep">风险指数最高（<b id="concl-worst">-</b>）。</span>
+    </div>
+    <div class="concl-right" id="concl-index">
+      综合风险指数 <b id="concl-index-value">-</b> <span id="concl-index-level" class="lv-pill">-</span>
+    </div>
+  </div>
+
+  <!-- 三栏主体 -->
+  <div id="main">
+    <!-- 左栏 -->
+    <aside id="left">
+      <!-- 综合风险指数 -->
+      <section class="card glass">
+        <div class="card-head"><h3>综合风险指数</h3><span class="cap" id="risk-head-cap">全域 · 实时</span></div>
+        <div class="gauge-wrap">
+          <div class="gauge" id="risk-gauge"></div>
+          <div class="gauge-side">
+            <div class="gauge-pill-row">
+              <span id="risk-level-pill" class="lv-pill mid">中风险</span>
+              <span class="cmp up" id="risk-cmp-period">30日 +4.2 ↑</span>
+              <span class="cmp down" id="risk-cmp-year">同比 —</span>
+            </div>
+            <div class="gauge-note">逾期 40% / 高风险 40% / 待复测 20%，封顶 100</div>
+          </div>
+        </div>
+        <div class="contrib" id="risk-contrib"></div>
+      </section>
+
+      <!-- 未销项风险构成 -->
+      <section class="card glass">
+        <div class="card-head"><h3>未销项风险构成</h3><span class="link" data-go="/hazards">隐患台账 →</span></div>
+        <div class="stack-total">
+          <div class="stack-bar" id="risk-stack"></div>
+          <div class="stack-caption"><b id="risk-total">-</b> 项未销项隐患<span id="risk-cmp-open" class="cmp up">30日 +1 ↑</span></div>
+        </div>
+        <ul class="risk-rows" id="risk-rows"></ul>
+      </section>
+
+      <!-- 风险趋势 -->
+      <section class="card glass grow">
+        <div class="card-head">
+          <h3>风险趋势</h3>
+          <div class="seg" id="trend-seg">
+            <button class="chip mini active" data-win="7">7 日</button>
+            <button class="chip mini" data-win="14">14 日</button>
+            <button class="chip mini" data-win="30">30 日</button>
+          </div>
+        </div>
+        <div class="trend-legend">
+          <span><i class="dot" style="background:#ffb84d"></i>触发预警</span>
+          <span><i class="dot" style="background:#3ddc97"></i>隐患销项</span>
+          <span><i class="dot" style="background:#35d6ff"></i>新增备案</span>
+        </div>
+        <div class="trend-body" id="trend-body"></div>
+      </section>
+    </aside>
+
+    <!-- 中栏 -->
+    <section id="center">
+      <div class="map-card glass">
+        <div class="map-head">
+          <h3>区县风险热力</h3>
+          <div class="tabs">
+            <button class="tab-btn" id="tab-rank">排名</button>
+            <button class="tab-btn active" id="tab-map">热力</button>
+          </div>
+          <span class="cap grow">综合风险指数 · 逾期 40% / 高风险 40% / 待复测 20%</span>
+          <button class="chip mini" id="map-all">全域</button>
+        </div>
+        <div class="map-wrap" id="map-wrap">
+          <canvas id="gl"></canvas>
+          <div id="labels"></div>
+          <div id="tooltip" class="tooltip" hidden></div>
+          <div class="map-legend">
+            <div class="legend-title">综合风险指数</div>
+            <div class="legend-row"><i class="swatch high"></i>高<span>66-100</span></div>
+            <div class="legend-row"><i class="swatch mid"></i>中<span>34-65</span></div>
+            <div class="legend-row"><i class="swatch low"></i>低<span>1-33</span></div>
+            <div class="legend-row"><i class="swatch none"></i>无<span>0</span></div>
+          </div>
+          <div class="map-stats" id="map-stats"></div>
+          <div id="north-arrow" class="north-arrow"><i>▲</i><span>N</span></div>
+          <div id="scale-bar" class="scale-bar"><i></i><span>—</span></div>
+          <div class="map-caption">风险指数 = 逾期 40% / 高风险 40% / 待复测 20%，满分 100。<br>区域隆起高度即该区县的综合风险指数，点击可下钻。</div>
+          <div id="rotate-hint" class="rotate-hint">北向上 · 拖动旋转 · 滚轮缩放</div>
+          <div id="rank-overlay" hidden>
+            <div class="rank-head">全域风险排行</div>
+            <ul class="rank-list" id="rank-list"></ul>
+          </div>
+          <div id="detail-panel" hidden></div>
+        </div>
+      </div>
+
+      <div class="map-bottom">
+        <div class="card glass">
+          <div class="card-head"><h3>高风险隐患系统</h3><span class="cap" id="hrs-scope">全域 · 未销项高危 · 前 10</span><span class="link" data-go="/hazards">隐患台账 →</span></div>
+          <div class="roll-viewport"><ul class="mini-list roll-track" id="hrs-list"></ul></div>
+        </div>
+        <div class="card glass">
+          <div class="card-head"><h3>实时预警</h3><span class="link" data-go="/alerts">查看全部 →</span></div>
+          <div class="roll-viewport"><ul class="mini-list roll-track" id="alerts-list"></ul></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右栏 -->
+    <aside id="right">
+      <section class="card glass">
+        <div class="card-head"><h3>风险待办</h3><span class="cap" id="duty-cap">全域</span></div>
+        <div id="duty-rows"></div>
+      </section>
+
+      <section class="card glass">
+        <div class="card-head"><h3>预警处置分布</h3><span class="cap" id="alert-total-cap"></span></div>
+        <div class="donut-wrap">
+          <div id="alert-donut"></div>
+          <ul class="fs-legend" id="alert-legend"></ul>
+        </div>
+      </section>
+
+      <section class="card glass">
+        <div class="card-head"><h3>高风险行业 TOP</h3><span class="cap">按未销项隐患</span></div>
+        <ul class="top-list" id="industry-list"></ul>
+      </section>
+
+      <section class="card glass">
+        <div class="card-head"><h3>高频共性问题</h3><span class="cap">近 30 日</span></div>
+        <ul class="top-list" id="issue-list"></ul>
+      </section>
+    </aside>
+  </div>
+
+  <!-- 底部指标条 -->
+  <footer id="bottomstrip"><div class="strip-inner" id="bottom-metrics"></div></footer>
+  <div id="pagefooter">© 杭州杰熵人工智能科技有限公司 2026 版权所有</div>
+</div>
+
+<script>
+/* CDN 引导：探测可用镜像后注入 importmap，再加载主模块（经典脚本，先于任何模块执行） */
+(function () {
+  window.__errs = [];
+  window.addEventListener('error', function (e) { window.__errs.push(String(e.message || e)); });
+  window.addEventListener('unhandledrejection', function (e) { window.__errs.push('rejection: ' + String(e.reason || e)); });
+  var origErr = console.error;
+  console.error = function () {
+    window.__errs.push([].slice.call(arguments).map(function (a) { return String(a); }).join(' '));
+    origErr.apply(console, arguments);
+  };
+  var BASES = [
+    'https://registry.npmmirror.com/three/0.170.0/files',
+    'https://cdn.jsdelivr.net/npm/three@0.170.0',
+    'https://unpkg.com/three@0.170.0'
+  ];
+  function probe(url) {
+    return fetch(url + '/build/three.module.js', { method: 'GET', headers: { Range: 'bytes=0-64' } })
+      .then(function (r) { return r.ok || r.status === 206; })
+      .catch(function () { return false; });
+  }
+  window.addEventListener('DOMContentLoaded', function () {
+    var el = document.getElementById('boot');
+    (async function () {
+      var picked = null;
+      for (var i = 0; i < BASES.length; i++) {
+        if (await probe(BASES[i])) { picked = BASES[i]; break; }
+      }
+      if (!picked) {
+        el.textContent = 'Three.js 加载失败：已尝试 npmmirror / jsdelivr / unpkg，请检查网络后刷新。';
+        return;
+      }
+      var im = document.createElement('script');
+      im.type = 'importmap';
+      im.textContent = JSON.stringify({
+        imports: {
+          'three': picked + '/build/three.module.js',
+          'three/addons/': picked + '/examples/jsm/'
+        }
+      });
+      document.head.appendChild(im);
+      import('./js/main.js').catch(function (e) {
+        el.textContent = '页面加载失败：' + (e && e.message || e);
+      });
+    })();
+  });
+})();
+</script>
+</body>
+</html>

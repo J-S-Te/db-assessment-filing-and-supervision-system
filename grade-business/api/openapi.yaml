@@ -14904,7 +14904,7 @@ components:
     DashboardDistrictRisk:
       type: object
       additionalProperties: false
-      required: [district, systems, high, medium, low, overdue, pendingRetest, riskIndex, riskLevel]
+      required: [district, systems, high, medium, low, overdue, pendingRetest, pendingAlerts, riskIndex, riskLevel]
       properties:
         district: {type: string}
         systems: {type: integer, minimum: 0}
@@ -14913,6 +14913,7 @@ components:
         low: {type: integer, minimum: 0}
         overdue: {type: integer, minimum: 0}
         pendingRetest: {type: integer, minimum: 0}
+        pendingAlerts: {type: integer, minimum: 0, description: 该区县在办隐患关联的未关闭预警数。}
         riskIndex: {type: integer, minimum: 0, maximum: 100, description: 综合风险指数，按逾期 40%、高风险 40%、待复测 20% 加权后封顶 100。}
         riskLevel: {type: string, enum: [high, mid, low, none], description: 综合风险指数分级，66 及以上为 high。}
     DashboardRiskIndex:
@@ -14999,6 +15000,10 @@ components:
           "$ref": "#/components/schemas/DashboardDutySummary"
         comparison:
           "$ref": "#/components/schemas/DashboardComparison"
+        benchmark:
+          description: 区县视图的对照数据，采用当前账号完整授权范围及相同窗口天数。
+          allOf:
+          - "$ref": "#/components/schemas/DashboardComparison"
         statistics:
           "$ref": "#/components/schemas/DashboardScopedStatistics"
         overview:

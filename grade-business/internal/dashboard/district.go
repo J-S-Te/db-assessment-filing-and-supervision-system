@@ -19,8 +19,9 @@ type districtCounts struct {
 type districtRisk struct {
 	District string `json:"district"`
 	districtResponseCounts
-	RiskIndex int64  `json:"riskIndex"`
-	RiskLevel string `json:"riskLevel"`
+	PendingAlerts int64  `json:"pendingAlerts"`
+	RiskIndex     int64  `json:"riskIndex"`
+	RiskLevel     string `json:"riskLevel"`
 }
 
 type districtResponseCounts struct {
@@ -51,13 +52,15 @@ WITH groups AS (
 	SELECT COALESCE($1::jsonb ->> (` + filingDistrictSQL + `),
 	       $4::jsonb ->> (` + filingDistrictSQL + `), ` + filingDistrictSQL + `) AS district,
 	       count(DISTINCT f.id) AS systems,
-	       count(*) FILTER (WHERE h.severity='high') AS high,
-	       count(*) FILTER (WHERE h.severity='medium') AS medium,
-	       count(*) FILTER (WHERE h.severity='low') AS low,
-	       count(*) FILTER (WHERE h.deadline<` + districtBusinessDaySQL + `) AS overdue,
-	       count(*) FILTER (WHERE h.status='pending_retest') AS "pendingRetest"
+	       count(DISTINCT h.id) FILTER (WHERE h.severity='high') AS high,
+	       count(DISTINCT h.id) FILTER (WHERE h.severity='medium') AS medium,
+	       count(DISTINCT h.id) FILTER (WHERE h.severity='low') AS low,
+	       count(DISTINCT h.id) FILTER (WHERE h.deadline<` + districtBusinessDaySQL + `) AS overdue,
+	       count(DISTINCT h.id) FILTER (WHERE h.status='pending_retest') AS "pendingRetest",
+	       count(DISTINCT la.id) AS "pendingAlerts"
 	FROM hazard_items h JOIN hazard_context hc ON hc.id=h.id
 	JOIN business_cases f ON f.id=hc.filing_id AND f.kind='filing'
+	LEFT JOIN local_alerts la ON la.hazard_id=h.id AND la.status<>'closed'
 	` + filingDistrictJoinSQL + `
 	WHERE h.status NOT IN ('pending_dispatch','closed')
 	  AND ` + eligibleIndustrySQL + ` AND ` + scopedFilingDistrictSQL + `
@@ -70,7 +73,8 @@ WITH groups AS (
 )
 SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object(
 		'district',district,'systems',systems,'high',high,'medium',medium,'low',low,
-		'overdue',overdue,'pendingRetest',"pendingRetest",'riskIndex',"riskIndex",'riskLevel',"riskLevel")
+		'overdue',overdue,'pendingRetest',"pendingRetest",'pendingAlerts',"pendingAlerts",
+		'riskIndex',"riskIndex",'riskLevel',"riskLevel")
 		ORDER BY "riskScore" DESC,"riskIndex" DESC,high DESC,overdue DESC,district) FROM ranked r),'[]'::jsonb),
 	COALESCE((SELECT to_jsonb(s)-'district'-'riskScore' FROM scored s WHERE district=''),'{}'::jsonb),
 	GREATEST((SELECT count(*) FROM groups WHERE district<>'')-$3,0)
