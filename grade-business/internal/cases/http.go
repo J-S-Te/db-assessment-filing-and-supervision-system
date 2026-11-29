@@ -173,7 +173,7 @@ func (h endpoint) decodeUpdate(w http.ResponseWriter, r *http.Request) (saveFiel
 		if httpx.Decode(w, r, &input) != nil || input.ExpectedVersion < 1 {
 			return saveFields{}, 0, ErrInvalid
 		}
-		result, err := parseFilingFields(input.filingInput, false)
+		result, err := parseFilingFields(input.filingInput, false, true)
 		return result, input.ExpectedVersion, err
 	}
 	var input struct {

@@ -148,6 +148,9 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	t.Run("运营者首报由管理端终审编号", func(t *testing.T) {
 		assertOperatorFilingWorkflow(t, handler, sys, area, org, unit)
 	})
+	t.Run("运营者首报可不填测评机构", func(t *testing.T) {
+		assertOperatorFilingWithoutInstitution(t, handler, sys, area, org, unit)
+	})
 
 	if _, err := db.Exec(t.Context(), "UPDATE directory_parties SET valid_until=current_date-2 WHERE id=$1", orgID); err != nil {
 		t.Fatal(err)
@@ -162,6 +165,50 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	var denied int
 	if err := db.QueryRow(t.Context(), "SELECT count(*) FROM access_events WHERE event='denied' AND operator_id IS NOT NULL").Scan(&denied); err != nil || denied < 10 {
 		t.Fatalf("未逐笔登记拒绝事件: count=%d error=%v", denied, err)
+	}
+}
+
+// assertOperatorFilingWithoutInstitution 验证未指定机构的运营者首报可由监管退回和审核。
+// 参数 t、handler 为隔离测试与实际路由，四个 Cookie 为已完成登录的业务角色。
+// 返回值 无，任一步未进入预期状态或发生机构串读时测试失败。
+func assertOperatorFilingWithoutInstitution(t *testing.T, handler http.Handler,
+	admin, regulator, institution, operator *http.Cookie,
+) {
+	t.Helper()
+	hit := accessRequest(t, handler)
+	const collection = "/api/v1/operator/filings"
+	form := map[string]any{"systemName": "未指定机构的首报", "level": "2"}
+	var draft struct {
+		ID      string
+		Version int64
+	}
+	body := hit(operator, "POST", collection, form, 201).Body.Bytes()
+	if err := json.Unmarshal(body, &draft); err != nil || draft.ID == "" {
+		t.Fatalf("未保存无机构备案草稿：%s", body)
+	}
+	local, review := collection+"/"+draft.ID, "/api/v1/filings/"+draft.ID+"/review-actions"
+	uploadWorkflowMaterial(t, handler, operator, local+"/attachments", "filing_form")
+	uploadWorkflowMaterial(t, handler, operator, local+"/attachments", "classification_report")
+	submit := map[string]any{"expectedVersion": draft.Version + 2}
+	hit(operator, "POST", local+"/submit", submit, 200)
+	hit(institution, "GET", "/api/v1/institution/filings/"+draft.ID, nil, 404)
+	decision := map[string]any{"decision": "return_for_correction",
+		"comment": "补正业务说明", "expectedVersion": draft.Version + 3}
+	hit(regulator, "POST", review, decision, 200)
+	form["assessmentOrg"], form["expectedVersion"] = "", draft.Version+4
+	hit(operator, "PATCH", local, form, 200)
+	submit["expectedVersion"] = draft.Version + 5
+	hit(operator, "POST", local+"/submit", submit, 200)
+	decision["decision"], decision["expectedVersion"] = "approve", draft.Version+6
+	delete(decision, "comment")
+	hit(regulator, "POST", review, decision, 200)
+	decision["filingNumber"], decision["expectedVersion"] = "BA-ACCESS-OPTIONAL", draft.Version+7
+	hit(admin, "POST", review, decision, 200)
+	var detail struct{ Number, Status, AssessmentOrg string }
+	body = hit(operator, "GET", local, nil, 200).Body.Bytes()
+	if err := json.Unmarshal(body, &detail); err != nil || detail.Number != "BA-ACCESS-OPTIONAL" ||
+		detail.Status != "approved" || detail.AssessmentOrg != "" {
+		t.Fatalf("无测评机构的首报终审结果错误：%s", body)
 	}
 }
 

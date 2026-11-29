@@ -74,7 +74,7 @@ func (h endpoint) institutionFilingUpdate(w http.ResponseWriter, r *http.Request
 	if input.AssessmentOrg == "" {
 		input.AssessmentOrg = institution
 	}
-	fields, err := parseFilingFields(input.filingInput, false)
+	fields, err := parseFilingFields(input.filingInput, false, true)
 	if err != nil {
 		respondError(w, err)
 		return
@@ -127,7 +127,7 @@ func (s *Service) institutionApplicationSubmit(w http.ResponseWriter, r *http.Re
 	s.submitApplicationInScope(w, r, institution)
 }
 
-// publishFilingReview 按实际办理阶段向登记机构和运营单位送达备案通知及意见。
+// publishFilingReview 按实际办理阶段向已指定的机构和运营单位送达通知及意见。
 // 参数 ctx、tx、id 指定业务事务和备案，version 为审核版本，零值仅向机构重发最新意见。
 // 返回值 同事务写入失败时的数据库错误。
 func publishFilingReview(ctx context.Context, tx pgx.Tx, id string, version int64) error {
@@ -145,14 +145,12 @@ func publishFilingReview(ctx context.Context, tx pgx.Tx, id string, version int6
 		CROSS JOIN LATERAL (
 		    VALUES ('institution',c.assessment_org), ('operator',c.organization_name)
 		) target(audience,recipient)
-		WHERE c.kind='filing' AND c.id=$1
+		WHERE c.kind='filing' AND c.id=$1 AND length(target.recipient) BETWEEN 1 AND 200
 		  AND ((e.to_status IN ('returned','approved') AND (target.audience='institution'
-		            OR ($2<>0 AND length(target.recipient) BETWEEN 1 AND 200
-		                AND (e.to_status='approved' OR c.operator_origin OR c.directory_unit_id IS NOT NULL))))
+		            OR ($2<>0 AND (e.to_status='approved' OR c.operator_origin OR c.directory_unit_id IS NOT NULL))))
 		    OR (c.operator_origin AND target.audience='institution' AND e.to_status='pending_initial'
 		            AND e.operator_role IS NULL)
-		    OR (c.operator_origin AND target.audience='operator' AND e.to_status='pending_final'
-		            AND length(target.recipient) BETWEEN 1 AND 200))
+		    OR (c.operator_origin AND target.audience='operator' AND e.to_status='pending_final'))
 		ON CONFLICT DO NOTHING`, id, version)
 	return err
 }

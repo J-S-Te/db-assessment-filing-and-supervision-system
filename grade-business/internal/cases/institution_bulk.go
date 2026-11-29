@@ -77,7 +77,7 @@ func copyInstitutionFiling(ctx context.Context, tx pgx.Tx, scope, id string, inp
 	if version != input.ExpectedVersion {
 		return mutation{}, ErrConflict
 	}
-	fields, err := parseFilingFields(form, false)
+	fields, err := parseFilingFields(form, false, true)
 	if err != nil {
 		return mutation{}, err
 	}

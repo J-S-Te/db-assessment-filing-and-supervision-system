@@ -17641,7 +17641,6 @@ components:
       additionalProperties: false
       required:
       - systemName
-      - assessmentOrg
       - level
       properties:
         classificationAssessment: {$ref: "#/components/schemas/ClassificationInput"}
@@ -17653,6 +17652,7 @@ components:
           type: string
         assessmentOrg:
           type: string
+          description: 首报选填，未指定测评机构时可省略或传空字符串。
         level:
           type: string
           enum:
@@ -17679,6 +17679,7 @@ components:
           type: string
         assessmentOrg:
           type: string
+          description: 未指定测评机构时填写空字符串。退回补正时沿用原机构归属。
         level:
           type: string
           enum:

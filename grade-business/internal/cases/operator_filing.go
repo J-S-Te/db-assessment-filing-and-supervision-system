@@ -155,14 +155,14 @@ func (h endpoint) updateOperatorFiling(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, item, err)
 }
 
-// asFields 依据选定运营者归属生成共用备案处理字段。
+// asFields 生成运营者备案字段，允许在未确定测评机构时保存。
 // 参数 organization 为服务端已校验的运营单位名称。
 // 返回值 可存储的备案字段或表单错误。
 func (input operatorFilingInput) asFields(organization string) (saveFields, error) {
 	return parseFilingFields(filingInput{
 		SystemName: input.SystemName, OrganizationName: organization,
 		AssessmentOrg: input.AssessmentOrg, Level: input.Level, Classification: input.Classification,
-	}, false)
+	}, false, false)
 }
 
 // downloadOperatorFilingReceipt 根据最新提交或审核通过记录返回 UTF-8 业务回执。

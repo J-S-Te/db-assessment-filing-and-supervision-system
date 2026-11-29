@@ -170,7 +170,8 @@ function correctionBody(record: EditableBusinessRecord) {
     const organizationName = fields.organizationName.trim()
     const level = fields.level
     const assessmentOrg = fields.assessmentOrg.trim()
-    if ((operator.value || number) && systemName && organizationName && assessmentOrg && level) return {
+    if ((operator.value || number) && systemName && organizationName &&
+      (operator.value || assessmentOrg) && level) return {
       systemName, level, assessmentOrg, expectedVersion,
       ...(!operator.value ? { number, organizationName } : {}),
     }
@@ -218,8 +219,8 @@ onScopeDispose(() => request?.abort())
             </label>
             <label class="field"><span>系统名称</span><input v-model="fields.systemName" required maxlength="200"></label>
             <label v-if="!operator" class="field"><span>所属单位</span><input v-model="fields.organizationName" required maxlength="200"></label>
-            <label v-if="operator && record.detail.status === 'draft'" class="field"><span>测评机构</span>
-              <input v-model="fields.assessmentOrg" required maxlength="200">
+            <label v-if="operator && record.detail.status === 'draft'" class="field"><span>测评机构（选填）</span>
+              <input v-model="fields.assessmentOrg" maxlength="200">
             </label>
             <label class="field"><span>定级</span>
               <select v-model="fields.level" required>
