@@ -151,6 +151,14 @@ func TestDistrictSnapshotScopesAllDashboardPanels(t *testing.T) {
 	dashboardExec(t, db, `INSERT INTO local_alerts(hazard_id,kind,severity,system_name,organization_name,deadline,status)
 		SELECT id,'high_risk',severity,'东区系统','东区单位',deadline,'processing'
 		FROM hazard_items WHERE title='东区未销项'`)
+	// 预警的关闭状态独立于隐患销项状态，存量记录也应按预警自身状态计数。
+	dashboardExec(t, db, `INSERT INTO local_alerts(hazard_id,kind,severity,system_name,
+		organization_name,deadline,status,closed_at)
+		SELECT h.id,v.kind,h.severity,'西区系统','西区单位',h.deadline,v.status,
+			CASE WHEN v.status='closed' THEN now() END
+		FROM hazard_items h JOIN (VALUES ('西区留存风险','high_risk','processing'),
+			('西区历史销项','high_risk','pending'),('西区历史销项','overdue','closed')
+		) AS v(title,kind,status) ON h.title=v.title`)
 	mux := http.NewServeMux()
 	Register(mux, db, workflowreminders.Windows{Report: 3})
 	var response districtResponse
@@ -163,9 +171,31 @@ func TestDistrictSnapshotScopesAllDashboardPanels(t *testing.T) {
 		s.FilingCoverage != (filingCoverage{Eligible: 1, Covered: 1}) ||
 		s.RegisteredAssets.IP != 1 || s.RegisteredAssets.Domain != 0 || len(s.Trend) != 30 ||
 		o.FilingTotal != 1 || o.ReportFinal != 1 || o.HazardTotal != 2 || o.HazardClosed != 1 ||
-		o.AlertCounts.Total != 0 || o.ReviewDeadlines == nil || o.ReviewDeadlines.Overdue != 1 ||
+		o.AlertCounts != (districtAlertTotals{Total: 3, Pending: 1, Processing: 1, Closed: 1}) ||
+		o.ReviewDeadlines == nil || o.ReviewDeadlines.Overdue != 1 ||
 		response.Analytics.CommonIssues.Unclassified != 2 {
 		t.Fatalf("西区统计混入其他范围或缺少数据：统计 %+v，概览 %+v", s, o)
+	}
+	var ranking districtRiskSummary
+	readDistrictTest(t, mux, "/api/v1/dashboard/risk-by-district", 200, &ranking)
+	active := o.AlertCounts.Pending + o.AlertCounts.Processing
+	var recentActive int64
+	for _, alert := range response.Alerts {
+		if alert.Status == "pending" || alert.Status == "processing" {
+			recentActive++
+		}
+	}
+	matched := false
+	for _, row := range ranking.Items {
+		if row.District == "西区" && row.PendingAlerts == active &&
+			row.Systems == 1 && row.Medium == 1 && row.Low == 0 && recentActive == active {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		t.Fatalf("区县排行应与顶部和预警流一致，且不把销项隐患计回风险：%+v，近期在办 %d",
+			ranking.Items, recentActive)
 	}
 	var unknown districtResponse
 	readDistrictTest(t, mux, "/api/v1/dashboard/district-response?district=", 200, &unknown)

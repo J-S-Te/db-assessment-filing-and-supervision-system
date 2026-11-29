@@ -2,6 +2,8 @@ package dashboard
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	"grade-business/internal/access"
 	"grade-business/internal/geoarea"
@@ -45,4 +47,26 @@ func resolveDistrictScope(ctx context.Context, requested *string) (*string, dist
 		}
 	}
 	return nil, scope, requested == nil && len(scope.aliases) > 0
+}
+
+// districtOptions 返回当前账号可选择的区县，包含尚无统计记录的区县。
+// 参数 rows 为同一账号可见的排行，用于保留全域管理员已有的非默认区县。
+// 返回值 去重并排序的区县名称。
+func (scope districtScope) districtOptions(rows []districtRisk) []string {
+	names := make(map[string]struct{})
+	if scope.aliases != nil {
+		for _, name := range scope.aliases {
+			names[name] = struct{}{}
+		}
+		return slices.Sorted(maps.Keys(names))
+	}
+	for code, name := range dashboardDistrictNames {
+		if code != geoarea.QuzhouCityCode {
+			names[name] = struct{}{}
+		}
+	}
+	for _, row := range rows {
+		names[row.District] = struct{}{}
+	}
+	return slices.Sorted(maps.Keys(names))
 }

@@ -9801,7 +9801,7 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [items, withoutDistrict, omittedDistricts]
+                required: [items, withoutDistrict, omittedDistricts, districtOptions]
                 properties:
                   items:
                     type: array
@@ -9809,6 +9809,11 @@ paths:
                     items:
                       "$ref": "#/components/schemas/DashboardDistrictRisk"
                   omittedDistricts: {type: integer, minimum: 0}
+                  districtOptions:
+                    type: array
+                    uniqueItems: true
+                    description: 当前账号可选择的区县名称，包含没有风险数据的已配置区县。
+                    items: {type: string}
                   withoutDistrict:
                     "$ref": "#/components/schemas/DashboardDistrictRiskCounts"
         default:
@@ -14921,7 +14926,7 @@ components:
         low: {type: integer, minimum: 0}
         overdue: {type: integer, minimum: 0}
         pendingRetest: {type: integer, minimum: 0}
-        pendingAlerts: {type: integer, minimum: 0, description: 该区县在办隐患关联的未关闭预警数。}
+        pendingAlerts: {type: integer, minimum: 0, description: 该区县已派发隐患关联的待处理或处理中的预警数。}
         riskIndex: {type: integer, minimum: 0, maximum: 100, description: 综合风险指数，按逾期 40%、高风险 40%、待复测 20% 加权后封顶 100。}
         riskLevel: {type: string, enum: [high, mid, low, none], description: 综合风险指数分级，66 及以上为 high。}
     DashboardRiskIndex:

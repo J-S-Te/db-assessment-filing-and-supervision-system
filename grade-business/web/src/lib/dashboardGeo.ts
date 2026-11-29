@@ -24,6 +24,7 @@ export type DistrictRiskSummary = {
   items: DistrictRiskRow[]
   withoutDistrict: DistrictCounts
   omittedDistricts: number
+  districtOptions: string[]
 }
 export type DistrictMetric = 'all' | 'high' | 'medium' | 'low'
 type Intensity = 'unmatched' | 'zero' | 'light' | 'medium' | 'strong'
