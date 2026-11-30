@@ -61,7 +61,7 @@ func TestRegulatorLoginAreaBinding(t *testing.T) {
 	}
 }
 
-// TestPublicLoginAreasMatchDashboard 验证匿名登录选项与发布的驾驶舱地图保持一致。
+// TestPublicLoginAreasMatchDashboard 验证普通及审核登录共用的匿名辖区接口与发布地图保持一致。
 // 参数 t 提供匿名 HTTP 路由和发布地图的测试上下文。
 // 返回值 无。
 func TestPublicLoginAreasMatchDashboard(t *testing.T) {
@@ -82,27 +82,11 @@ func TestPublicLoginAreasMatchDashboard(t *testing.T) {
 		expected[feature.Properties.Code] = feature.Properties.Name
 	}
 
-	paths := map[string]string{
-		"普通登录":   "/api/v1/auth/login-areas",
-		"旧版审核登录": "/api/v1/auth/login-areas?scope=ai-review",
-	}
-	for name, path := range paths {
-		t.Run(name, func(t *testing.T) {
-			assertLoginAreaOptions(t, path, expected)
-		})
-	}
-}
-
-// assertLoginAreaOptions 核对指定登录选项完整对应地图并拒绝重复项。
-// 参数 t 为测试上下文，path 为匿名请求路径，expected 为地图辖区映射。
-// 返回值 无。
-func assertLoginAreaOptions(t *testing.T, path string, expected map[string]string) {
-	t.Helper()
 	hit := accessRequest(t, access.New(nil).Protect(http.NewServeMux()))
 	var response struct {
 		Items []struct{ Code, Label string }
 	}
-	body := hit(nil, "GET", path, nil, 200).Body.Bytes()
+	body := hit(nil, "GET", "/api/v1/auth/login-areas", nil, 200).Body.Bytes()
 	if err := json.Unmarshal(body, &response); err != nil {
 		t.Fatal(err)
 	}
