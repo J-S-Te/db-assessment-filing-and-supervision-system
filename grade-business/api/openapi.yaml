@@ -6625,6 +6625,15 @@ paths:
                 filingId:
                   type: string
                   format: uuid
+                filing:
+                  type: object
+                  description: 机构手填的备案信息，保存时在授权范围内核对有效备案。
+                  additionalProperties: false
+                  required: [number, systemName, organizationName]
+                  properties:
+                    number: {type: string, minLength: 1, maxLength: 80}
+                    systemName: {type: string, minLength: 1, maxLength: 200}
+                    organizationName: {type: string, minLength: 1, maxLength: 200}
                 type:
                   type: string
                   enum:
@@ -6645,8 +6654,10 @@ paths:
                   format: date
                 plan:
                   type: string
+              oneOf:
+              - required: [filingId]
+              - required: [filing]
               required:
-              - filingId
               - type
               - plannedStart
               - plannedEnd

@@ -12,10 +12,10 @@ import (
 	"grade-business/internal/reviewinbox"
 )
 
-// createReport 获取有效备案快照并原子保存报备草稿及首次事件。
+// createReport 用途是获取有效备案快照并原子保存报备草稿及首次事件。
 // 参数 ctx 控制写入生命周期，institution 为可选机构范围，item 为已校验的报备输入。
 // 返回值 新建记录的标识、状态和版本或写入失败原因。
-func (s *Service) createReport(ctx context.Context, institution string, item input) (mutation, error) {
+func (s *Service) createReport(ctx context.Context, institution string, item createInput) (mutation, error) {
 	if institution != "" {
 		if item.AssessmentOrg != "" && item.AssessmentOrg != institution {
 			return mutation{}, errInvalid
@@ -27,11 +27,12 @@ func (s *Service) createReport(ctx context.Context, institution string, item inp
 		return mutation{}, err
 	}
 	defer tx.Rollback(ctx)
-	filing, err := lockScopedFiling(ctx, tx, item.FilingID, institution, true, item.Type == change)
+	filing, err := lockImplementationFiling(ctx, tx, item.FilingID, item.Filing, institution, true, item.Type == change)
 	if err != nil {
 		return mutation{}, err
 	}
-	snapshot, err := prepareImplementationDirectory(ctx, tx, filing, &item,
+	item.FilingID = filing.ID
+	snapshot, err := prepareImplementationDirectory(ctx, tx, filing, &item.input,
 		institution, operatorOrganization(ctx) != "", nil)
 	if err != nil {
 		return mutation{}, err
@@ -403,21 +404,40 @@ func lockActiveFiling(ctx context.Context, tx pgx.Tx, id, institution string) (c
 	return lockScopedFiling(ctx, tx, id, institution, true, false)
 }
 
-// lockScopedFiling 锁住备案并按归属或已指定的目标机构校验可办理范围。
+// lockScopedFiling 用途为锁定已知标识的备案并校验可办理范围。
 // 参数 ctx 与 tx 控制查询，id、institution 为备案及机构，active、handoff 控制有效性与换机构授权。
 // 返回值 备案的当前可用字段或不可关联错误。
 func lockScopedFiling(ctx context.Context, tx pgx.Tx, id, institution string, active, handoff bool) (choice, error) {
+	return lockImplementationFiling(ctx, tx, id, nil, institution, active, handoff)
+}
+
+// lockImplementationFiling 用途为统一校验所选或手填备案，并在当前事务中锁定。
+// 参数 ctx、tx 为事务环境，id 或 manual 指明备案，institution 为机构范围，
+// active 要求备案有效，handoff 允许已获授权的变更报备。
+// 返回值 备案快照，或未匹配和数据库错误。
+func lockImplementationFiling(ctx context.Context, tx pgx.Tx, id string, manual *filingIdentity,
+	institution string, active, handoff bool) (choice, error) {
+	match := "f.id=$1"
+	args := []any{id, institution, operatorOrganization(ctx), active, handoff, access.Districts(ctx)}
+	notFound := errFiling
+	if manual != nil {
+		match = `lower(f.number)=lower($1) AND f.system_name COLLATE "C" = $7
+		  AND f.organization_name COLLATE "C" = $8`
+		args[0] = manual.Number
+		args = append(args, manual.SystemName, manual.OrganizationName)
+		notFound = errManualFiling
+	}
 	var result choice
 	err := tx.QueryRow(ctx, `SELECT id::text, number, system_name, organization_name, assessment_org FROM business_cases f
-	 WHERE id=$1 AND kind='filing' AND ($2::text='' OR assessment_org COLLATE "C" = $2
+	 WHERE `+match+` AND kind='filing' AND ($2::text='' OR assessment_org COLLATE "C" = $2
 	   OR ($5::bool AND `+retestHandoffSQL("$2")+`))
 	 AND ($3::text='' OR organization_name COLLATE "C" = $3)
 	 AND (NOT $4::bool OR (status='approved' AND cancelled_at IS NULL AND discarded_at IS NULL))
 	 AND `+access.FilingDistrictScope("f.id", "$6", true)+` FOR UPDATE OF f`,
-		id, institution, operatorOrganization(ctx), active, handoff, access.Districts(ctx)).
+		args...).
 		Scan(&result.ID, &result.Number, &result.SystemName, &result.OrganizationName, &result.AssessmentOrg)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return choice{}, errFiling
+		return choice{}, notFound
 	}
 	return result, err
 }

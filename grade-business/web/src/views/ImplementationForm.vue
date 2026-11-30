@@ -19,6 +19,7 @@ const props = defineProps<{ institutional?: boolean }>()
 const route = useRoute()
 const router = useRouter()
 const id = computed(() => typeof route.params.id === 'string' ? route.params.id : '')
+const enterFilingManually = computed(() => props.institutional && !id.value)
 const institution = computed(() => props.institutional ? queryValue(route.query.institution).trim() : '')
 const prefix = computed(() => props.institutional ? '/institution' : '')
 const scopeQuery = computed(() => props.institutional ? { institution: institution.value } : {})
@@ -29,6 +30,8 @@ const blank = {
   filingId: '', type: 'routine', reporter: '', reporterId: '', contact: '', assessmentOrg: '', plannedStart: '', plannedEnd: '', plan: '',
 } as const
 const fields = reactive<Required<ImplementationInput>>({ ...blank })
+const blankFiling = { organizationName: '', systemName: '', number: '' }
+const manualFiling = reactive({ ...blankFiling })
 const loading = ref(false)
 const loadError = ref('')
 const formError = ref('')
@@ -139,7 +142,7 @@ function populate(record: ImplementationDetail) {
 }
 
 /**
- * 用途 初始化新建表单或加载已保存的报备。
+ * 用途 初始化手填或选取备案的表单，或读取已保存的报备。
  * 参数 无，报备标识从路由获取。
  * 返回值 表单准备任务。
  */
@@ -162,6 +165,7 @@ async function load() {
   searchError.value = ''
   preferDirectory.value = false
   Object.assign(fields, blank)
+  Object.assign(manualFiling, blankFiling)
   loading.value = Boolean(id.value)
   if (props.institutional && !institution.value) {
     loadError.value = '请先在机构报送页选择测评机构。'
@@ -169,7 +173,7 @@ async function load() {
     return
   }
   if (!id.value) {
-    void findFilings()
+    if (!enterFilingManually.value) void findFilings()
     return
   }
   try {
@@ -231,7 +235,7 @@ function closeElapsedPlan() {
 }
 
 /**
- * 用途 保存实施报备表单的必要字段。
+ * 用途 保存实施报备表单及所填或所选备案。
  * 参数 无，使用表单快照和编辑时的版本。
  * 返回值 保存及成功后的导航任务。
  */
@@ -245,8 +249,18 @@ async function save() {
   const plan = fields.plan.trim()
   const contact = fields.contact.trim()
   const assessmentOrg = fields.assessmentOrg.trim()
+  const filing = {
+    organizationName: manualFiling.organizationName.trim(),
+    systemName: manualFiling.systemName.trim(),
+    number: manualFiling.number.trim(),
+  }
   formError.value = ''
-  if (!filingId || !reporter || !plan || !plannedStart || !plannedEnd || plannedEnd < plannedStart) {
+  if (enterFilingManually.value && (!filing.organizationName || !filing.systemName || !filing.number)) {
+    formError.value = '请填写备案单位名称、备案系统名称和备案编号。'
+    return
+  }
+  if ((!enterFilingManually.value && !filingId) || !reporter || !plan ||
+    !plannedStart || !plannedEnd || plannedEnd < plannedStart) {
     formError.value = '请填写必填项，并确保计划完成日期不早于开始日期。'
     return
   }
@@ -255,8 +269,10 @@ async function save() {
     return
   }
   const body = {
-    filingId, type, reporter, plannedStart, plannedEnd, plan,
-    ...(contact ? { contact } : {}), ...(!props.institutional && assessmentOrg ? { assessmentOrg } : {}),
+    ...(enterFilingManually.value ? { filing } : { filingId }),
+    type, reporter, plannedStart, plannedEnd, plan,
+    ...(!enterFilingManually.value && contact ? { contact } : {}),
+    ...(!props.institutional && assessmentOrg ? { assessmentOrg } : {}),
     ...(fields.reporterId ? { reporterId: fields.reporterId } : {}),
     ...(editing ? { expectedVersion: version.value } : {}),
   }
@@ -296,13 +312,19 @@ onBeforeUnmount(() => {
       <div><h1>{{ isAmendment ? '修改实施计划' : id ? '编辑实施报备' : '新建实施报备' }}</h1>
         <p v-if="isCorrection">按退回意见补充报备信息，保存后重新提交。</p>
         <p v-else-if="isAmendment">修改计划日期和范围，报备保持待受理。</p>
+        <p v-else-if="enterFilingManually">填写备案信息和实施计划。</p>
         <p v-else>选择有效备案并填写实施计划。</p>
       </div>
     </header>
     <AsyncState :loading="loading" :error="loadError" @retry="load">
       <form class="panel form-panel" @submit.prevent="save">
         <div class="form-grid">
-          <div v-if="!lockFiling" class="field wide">
+          <label v-if="enterFilingManually" class="field wide">
+            <span>备案单位名称</span>
+            <input v-model="manualFiling.organizationName" name="filingOrganizationName" type="text"
+              maxlength="200" required :disabled="saving" />
+          </label>
+          <div v-else-if="!lockFiling" class="field wide">
             <label for="implementation-filing-search">检索备案</label>
             <div class="input-action">
               <input id="implementation-filing-search" v-model="searchText" type="search" maxlength="120"
@@ -313,7 +335,12 @@ onBeforeUnmount(() => {
             </div>
             <small v-if="searchError" role="alert">{{ searchError }}</small>
           </div>
-          <div class="field">
+          <label v-if="enterFilingManually" class="field">
+            <span>备案系统名称</span>
+            <input v-model="manualFiling.systemName" name="filingSystemName" type="text"
+              maxlength="200" required :disabled="saving" />
+          </label>
+          <div v-else class="field">
             <label for="implementation-filing"><span>关联备案</span></label>
             <select id="implementation-filing" v-model="fields.filingId" name="filingId"
               :aria-describedby="selected ? 'implementation-filing-unit' : undefined"
@@ -349,7 +376,12 @@ onBeforeUnmount(() => {
             <input id="implementation-reporter" v-model="fields.reporter" name="reporter"
               type="text" required maxlength="120" :disabled="isAmendment || saving" />
           </label>
-          <label class="field">
+          <label v-if="enterFilingManually" class="field">
+            <span>备案编号</span>
+            <input v-model="manualFiling.number" name="filingNumber" type="text"
+              maxlength="80" required :disabled="saving" />
+          </label>
+          <label v-else class="field">
             <span>联系电话（选填）</span><input v-model="fields.contact" type="tel" maxlength="60" :disabled="isAmendment || saving" />
           </label>
           <div v-if="!institutional" class="field wide">

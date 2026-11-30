@@ -39,6 +39,7 @@ const (
 var (
 	errNotFound            = errors.New("实施报备不存在。")
 	errFiling              = errors.New("请选择已通过且有效的备案。")
+	errManualFiling        = errors.New("手填备案信息与本机构可办理的有效备案不匹配，请核对三项内容及报备类型。")
 	errTarget              = errors.New("请选择与当前备案测评机构不同的拟换入机构。")
 	errStale               = errors.New("记录已更新，请刷新后重试。")
 	errConflict            = errors.New("当前状态不支持此操作。")
@@ -68,6 +69,17 @@ type input struct {
 	PlannedStart  string  `json:"plannedStart"`
 	PlannedEnd    string  `json:"plannedEnd"`
 	Plan          string  `json:"plan"`
+}
+
+type filingIdentity struct {
+	Number           string `json:"number"`
+	SystemName       string `json:"systemName"`
+	OrganizationName string `json:"organizationName"`
+}
+
+type createInput struct {
+	input
+	Filing *filingIdentity `json:"filing,omitempty"`
 }
 
 type patchInput struct {
@@ -174,11 +186,48 @@ type page struct {
 	NextCursor string    `json:"nextCursor,omitempty"`
 }
 
-// validateInput 检查并整理报备输入，保留实施计划中的换行。
+// validateCreateInput 用途为校验新建报备的备案来源及表单字段。
+// 参数 item 为写入请求，institutional 表示当前使用机构报送入口。
+// 返回值 清理后的输入或可向用户展示的校验错误。
+func validateCreateInput(item createInput, institutional bool) (createInput, error) {
+	var err error
+	if item.Filing == nil {
+		item.input, err = validateInput(item.input)
+		return item, err
+	}
+	if !institutional || item.FilingID != "" {
+		return createInput{}, errInvalid
+	}
+	filing := filingIdentity{
+		Number:           strings.TrimSpace(item.Filing.Number),
+		SystemName:       strings.TrimSpace(item.Filing.SystemName),
+		OrganizationName: strings.TrimSpace(item.Filing.OrganizationName),
+	}
+	if filing.Number == "" || filing.SystemName == "" || filing.OrganizationName == "" ||
+		!boundedText(filing.Number, 80, false) || !boundedText(filing.SystemName, 200, false) ||
+		!boundedText(filing.OrganizationName, 200, false) {
+		return createInput{}, errors.New("请填写有效的备案单位名称、备案系统名称和备案编号。")
+	}
+	item.Filing = &filing
+	item.input, err = validateForm(item.input)
+	return item, err
+}
+
+// validateInput 用途为检查并整理通过备案标识提交的报备。
 // 参数 item 为报备表单输入。
 // 返回值 清理后的输入和无效时可公开展示的错误。
 func validateInput(item input) (input, error) {
-	if !validID(item.FilingID) || !validType(item.Type) {
+	if !validID(item.FilingID) {
+		return input{}, errInvalid
+	}
+	return validateForm(item)
+}
+
+// validateForm 用途为检查与备案录入方式无关的报备字段。
+// 参数 item 为待校验的报备表单输入。
+// 返回值 清理后的表单，保留计划内换行，或可公开的校验错误。
+func validateForm(item input) (input, error) {
+	if !validType(item.Type) {
 		return input{}, errInvalid
 	}
 	item.Reporter = strings.TrimSpace(item.Reporter)

@@ -8,6 +8,12 @@ export const assessmentConclusions = {
   nonconforming: '不符合',
 } as const
 
+export const institutionReportConclusions: Record<Risk, string> = {
+  low: assessmentConclusions.conforming,
+  medium: assessmentConclusions.basically_conforming,
+  high: assessmentConclusions.nonconforming,
+}
+
 export type AssessmentConclusion = keyof typeof assessmentConclusions
 
 export interface AssessmentSystem {

@@ -105,16 +105,16 @@ func (s *Service) listHTTP(w http.ResponseWriter, r *http.Request, institution s
 	respond(w, http.StatusOK, result, err)
 }
 
-// createHTTP 创建关联有效备案的实施草稿。
+// createHTTP 用途为通过备案标识或机构手填备案信息创建实施草稿。
 // 参数 w 为响应对象，r 为带条目信息的写请求，institution 为机构范围，监管端留空。
 // 返回值 无。
 func (s *Service) createHTTP(w http.ResponseWriter, r *http.Request, institution string) {
-	var item input
+	var item createInput
 	if err := httpx.Decode(w, r, &item); err != nil {
 		writeError(w, errInvalid)
 		return
 	}
-	item, err := validateInput(item)
+	item, err := validateCreateInput(item, institution != "")
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
@@ -308,7 +308,7 @@ func respond(w http.ResponseWriter, status int, result any, err error) {
 	httpx.JSON(w, status, result)
 }
 
-// writeError 返回可公开的错误而隐藏数据库及运行环境信息。
+// writeError 用途为返回可公开的错误并隐藏数据库及运行环境信息。
 // 参数 w 为响应对象，err 为端点错误。
 // 返回值 无。
 func writeError(w http.ResponseWriter, err error) {
@@ -317,6 +317,8 @@ func writeError(w http.ResponseWriter, err error) {
 		httpx.Error(w, http.StatusNotFound, "not_found", errNotFound.Error())
 	case errors.Is(err, errFiling):
 		httpx.Error(w, http.StatusBadRequest, "invalid_filing", errFiling.Error())
+	case errors.Is(err, errManualFiling):
+		httpx.Error(w, http.StatusBadRequest, "invalid_filing", errManualFiling.Error())
 	case errors.Is(err, errTarget):
 		httpx.Error(w, http.StatusBadRequest, "invalid_assessment_org", errTarget.Error())
 	case errors.Is(err, directoryref.ErrUnavailable):
