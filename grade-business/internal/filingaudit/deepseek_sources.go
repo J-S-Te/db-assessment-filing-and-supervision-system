@@ -27,49 +27,51 @@ func maskPersonalData(text string) string {
 	})
 }
 
-// prepareAISources 为原件正文及启用的图像建立限定大小的引用表。
-// 参数 docs 为当前材料快照的解析结果，includeImages 为是否送检选定图像。
-// 返回值 带固定来源标识和原件定位的输入。
-func prepareAISources(docs []Document, includeImages bool) []preparedSource {
-	const textLimit = 240 << 10
+// prepareAISources 用途 为单件原件的正文与图像生成有界引用表。
+// 参数 doc 为本次解析的原件，includeImages 为是否送检选定图像。
+// 返回值 带原件定位的输入及文字是否因大小或条数上限被裁剪。
+func prepareAISources(doc Document, includeImages bool) ([]preparedSource, bool) {
 	var sources []preparedSource
-	textBytes := 0
-	for _, doc := range docs {
-		remaining := min(24<<10, textLimit-textBytes)
-		for _, line := range doc.Lines {
-			if remaining < 120 || len(sources) >= 480 {
-				break
-			}
-			text := limitedPromptLine(line.Text)
-			if text == "" || len(text) > remaining {
-				continue
-			}
-			entry := aiSource(len(sources)+1, doc, line.Location)
-			entry.Prompt.Text = text
-			sources = append(sources, entry)
-			remaining -= len(text)
-			textBytes += len(text)
+	remaining := 24 << 10
+	truncated := false
+	for _, line := range doc.Lines {
+		if remaining < 120 || len(sources) >= 480 {
+			truncated = true
+			break
 		}
+		text, shortened := limitedPromptLine(line.Text, doc.Kind == report)
+		truncated = truncated || shortened || len(text) > remaining
+		if text == "" || len(text) > remaining {
+			continue
+		}
+		entry := aiSource(len(sources)+1, doc, line.Location)
+		entry.Prompt.Text = text
+		sources = append(sources, entry)
+		remaining -= len(text)
 	}
 	if includeImages {
-		sources = appendAISourceImages(sources, docs)
+		sources = appendAISourceImages(sources, []Document{doc})
 	}
-	return sources
+	return sources, truncated
 }
 
-// limitedPromptLine 过滤模板占位文字并限定单条依据的长度。
-// 参数 raw 为原件文字。
-// 返回值 保留有意义内容的脱敏原文。
-func limitedPromptLine(raw string) string {
+// limitedPromptLine 用途 保留可核对的原文并限定单条依据的长度。
+// 参数 raw 为原件文字，reportText 表示定级报告中已填内容可能与占位符同段。
+// 返回值 脱敏原文和原文是否因长度上限被截断。
+func limitedPromptLine(raw string, reportText bool) (string, bool) {
 	text := strings.Join(strings.Fields(maskPersonalData(raw)), " ")
-	if !filled(text) {
-		return ""
+	candidate := text
+	if reportText {
+		candidate = strings.ReplaceAll(strings.ToUpper(text), "XXX", "")
+	}
+	if !filled(candidate) {
+		return "", false
 	}
 	runes := []rune(text)
 	if len(runes) > 1000 {
-		return string(runes[:1000])
+		return string(runes[:1000]), true
 	}
-	return text
+	return text, false
 }
 
 // appendAISourceImages 将原件图像按总数和总字节上限加入引用表。

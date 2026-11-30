@@ -22,7 +22,7 @@ const checkpointProtocol = "filing-precheck-evidence-v1"
 func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string, error) {
 	profile, err := fingerprint(
 		checkpointProtocol, d.Profile(), auditSystemPrompt, documentReviewPrompt,
-		summaryReviewPrompt, Rules(), unit,
+		classificationReportReviewPrompt, summaryReviewPrompt, Rules(), unit,
 	)
 	if err != nil {
 		return "", nil, err
