@@ -6,6 +6,7 @@ import AsyncState from '../components/AsyncState.vue'
 import ClassificationAssessmentPanel from '../components/ClassificationAssessment.vue'
 import DirectoryPicker from '../components/DirectoryPicker.vue'
 import { api, ApiError, errorText, isAbort, params } from '../lib/api'
+import { institutionReportConclusions } from '../lib/assessmentHistory'
 import type { ClassificationAssessment, ClassificationInput } from '../lib/classification'
 import { caseLabels, levels, risks, type CaseDetail, type CaseKind, type CaseMutation, type CaseSummary, type Page } from '../lib/domain'
 import { queryValue } from '../lib/paging'
@@ -24,6 +25,8 @@ const scopeQuery = computed(() => props.institutional ? { institution: instituti
 const resourceURL = computed(() => path.value + params(scopeQuery.value))
 const returnTo = computed(() => ({ path: path.value, query: scopeQuery.value }))
 const label = computed(() => caseLabels[props.kind])
+const reportRatingLabel = computed(() => props.institutional ? '等级测评结论' : '风险级别')
+const reportRatingOptions = computed(() => props.institutional ? institutionReportConclusions : risks)
 const blank = {
   number: '', systemName: '', organizationName: '', assessmentOrg: '', level: '', filingId: '', risk: '',
   assessmentPersonId: '',
@@ -305,10 +308,10 @@ onBeforeUnmount(() => {
             </template>
             <template v-else>
               <label class="field">
-                <span>风险级别</span>
+                <span>{{ reportRatingLabel }}</span>
                 <select v-model="fields.risk" required>
-                  <option disabled value="">请选择风险级别</option>
-                  <option v-for="(text, key) in risks" :key="key" :value="key">{{ text }}</option>
+                  <option disabled value="">请选择{{ reportRatingLabel }}</option>
+                  <option v-for="(text, key) in reportRatingOptions" :key="key" :value="key">{{ text }}</option>
                 </select>
               </label>
               <div class="field wide">

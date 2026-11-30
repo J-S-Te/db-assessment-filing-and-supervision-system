@@ -7,7 +7,8 @@ import ScopedReviewDeadline from '../components/ScopedReviewDeadline.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import { api, ApiError, errorText, isAbort, params } from '../lib/api'
 import { directorySnapshotLabel } from '../lib/directory'
-import { reportSubmissionMaterials, risks, type CaseMutation } from '../lib/domain'
+import { institutionReportConclusions } from '../lib/assessmentHistory'
+import { reportSubmissionMaterials, type CaseMutation } from '../lib/domain'
 import { queryValue } from '../lib/paging'
 import { institutionReportPath, type InstitutionReport } from '../lib/reportFeedback'
 
@@ -161,7 +162,7 @@ onScopeDispose(() => {
     <AsyncState v-else :loading="loading && !record" :error="record ? '' : failure" @retry="load()">
       <template v-if="record">
         <header class="page-header">
-          <div><h1>{{ record.systemName }}</h1><p>测评报告 {{ record.number }} · {{ risks[record.risk] }}</p>
+          <div><h1>{{ record.systemName }}</h1><p>测评报告 {{ record.number }} · {{ institutionReportConclusions[record.risk] }}</p>
             <p v-if="directorySnapshotLabel(record.directorySnapshot)">{{ directorySnapshotLabel(record.directorySnapshot) }}</p>
           </div>
           <div class="page-actions">

@@ -6,7 +6,8 @@ import AsyncState from '../components/AsyncState.vue'
 import InstitutionFilingCommands from '../components/InstitutionFilingCommands.vue'
 import MaterialIssueList from '../components/MaterialIssueList.vue'
 import { params } from '../lib/api'
-import { filingReviewLabel, risks, statuses, type CaseSummary } from '../lib/domain'
+import { institutionReportConclusions } from '../lib/assessmentHistory'
+import { filingReviewLabel, statuses, type CaseSummary } from '../lib/domain'
 import { filingApplicationStatuses, applicationTypes, type FilingApplicationSummary } from '../lib/filingApplications'
 import { implementationStatuses, implementationTypes, type ImplementationSummary } from '../lib/implementations'
 import { queryValue, usePagedList } from '../lib/paging'
@@ -156,9 +157,9 @@ refreshBusinessOnFocus(() => { if (scope.value && !failedReports.value) void ref
               <option v-if="resource !== 'reports' || key !== 'withdrawn'" :value="key">{{ label }}</option>
             </template>
           </select></label>
-          <label v-if="onReports" class="field"><span>风险等级</span><select v-model="extraFilter">
-            <option value="">全部风险</option>
-            <option v-for="(label, key) in risks" :key="key" :value="key">{{ label }}</option>
+          <label v-if="onReports" class="field"><span>等级测评结论</span><select v-model="extraFilter">
+            <option value="">全部结论</option>
+            <option v-for="(label, key) in institutionReportConclusions" :key="key" :value="key">{{ label }}</option>
           </select></label>
           <label class="field filter-keyword"><span>关键词</span><input v-model="keyword" type="search" maxlength="120"></label>
           <button class="button primary" type="submit">查询</button>
