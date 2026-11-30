@@ -11,12 +11,7 @@ import '../features/signin3d/styles.css'
 const route = useRoute()
 const router = useRouter()
 const changing = computed(() => route.path === '/account/password')
-const loginAreasPath = computed(() => {
-  if (changing.value) return ''
-  return reviewLoginDestination(route.query.redirect)
-    ? '/auth/login-areas?scope=ai-review'
-    : '/auth/login-areas'
-})
+const loginAreasPath = computed(() => changing.value ? '' : '/auth/login-areas')
 const nonDistrictAccount = 'non-district'
 const loginArea = ref('')
 const loginAreas = ref<{ code: string; label: string }[]>([])

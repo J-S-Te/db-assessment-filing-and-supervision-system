@@ -11,15 +11,8 @@ paths:
   "/auth/login-areas":
     get:
       operationId: listLoginAreas
-      summary: 列出监管登录区划
+      summary: 列出与驾驶舱地图一致的监管登录区划
       security: []
-      parameters:
-      - name: scope
-        in: query
-        description: 审核入口列出全部已支持辖区，省略时沿用驾驶舱地图范围
-        schema:
-          type: string
-          enum: [ai-review]
       responses:
         '200':
           description: 市本级和区县登录选项
