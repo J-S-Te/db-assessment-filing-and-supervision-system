@@ -124,13 +124,13 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	return config, nil
 }
 
-// Profile 生成用于材料预审缓存的参数指纹。
+// Profile 用途 生成用于材料预审缓存的参数指纹。
 // 参数 无。
 // 返回值 随模型参数或提示协议变化的标识。
 func (d *DeepSeek) Profile() string {
 	raw, _ := json.Marshal(d.config)
 	digest := sha256.Sum256(raw)
-	return "deepseek-v2-" + hex.EncodeToString(digest[:])
+	return "deepseek-v4-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。

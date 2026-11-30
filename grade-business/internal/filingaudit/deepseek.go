@@ -107,19 +107,26 @@ func (d *DeepSeek) Assess(ctx context.Context, docs []Document, unit Unit) ([]Re
 
 var ErrNoEvidence = errors.New("没有可发送给预审模型的原件依据")
 
-// requestBody 以独立消息提供任务指令和经过整理的材料。
-// 参数 sources、unit 为输入的依据和本地名录事实。
+// requestBody 用途 以独立消息发送适合当前材料类别的指令及原件依据。
+// 参数 sources、unit 为原件依据及本地名录，kind 为材料类别，truncated 表示文字摘录不完整。
 // 返回值 官方对话补全的 JSON 请求。
-func (d *DeepSeek) requestBody(sources []preparedSource, unit Unit) ([]byte, error) {
+func (d *DeepSeek) requestBody(sources []preparedSource, unit Unit, kind string,
+	truncated bool,
+) ([]byte, error) {
 	catalog := make([]promptSource, 0, len(sources))
 	for _, source := range sources {
 		catalog = append(catalog, source.Prompt)
 	}
+	instructions := auditSystemPrompt + documentReviewPrompt
+	if kind == report {
+		instructions += classificationReportReviewPrompt
+	}
 	text, err := json.Marshal(struct {
-		Rules  []Rule         `json:"rules"`
-		Unit   Unit           `json:"unit"`
-		Source []promptSource `json:"sources"`
-	}{Rules(), maskedUnit(unit), catalog})
+		Rules                []Rule         `json:"rules"`
+		Unit                 Unit           `json:"unit"`
+		Source               []promptSource `json:"sources"`
+		TextExcerptTruncated bool           `json:"textExcerptTruncated,omitempty"`
+	}{Rules(), maskedUnit(unit), catalog, kind == report && truncated})
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +142,7 @@ func (d *DeepSeek) requestBody(sources []preparedSource, unit Unit) ([]byte, err
 			}})
 	}
 	return json.Marshal(completionInput{d.config.Model, d.config.ReasoningEffort, d.config.MaxTokens,
-		[]aiMessage{{"system", auditSystemPrompt + documentReviewPrompt}, {"user", parts}}, map[string]string{"type": "json_object"}})
+		[]aiMessage{{"system", instructions}, {"user", parts}}, map[string]string{"type": "json_object"}})
 }
 
 // complete 发起模型请求和计量，返回模型最终 JSON。

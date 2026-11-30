@@ -17,6 +17,7 @@ import (
 func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 	const formText = "备案表独有字段"
 	const reportText = "定级报告独有字段"
+	const partlyFilled = "安全主管部门为合成安全管理部，直接负责的主管人员为XXX。"
 	const unused = "从未被引用的正文"
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -38,21 +39,49 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			return
 		}
 		payload := string(input.Messages[1].Content)
+		instructions := string(input.Messages[0].Content)
 		switch n {
 		case 1:
 			if !strings.Contains(payload, formText) || strings.Contains(payload, reportText) {
 				t.Error("备案表请求混入另一份原件")
+			}
+			if strings.Contains(instructions, "附件1 网络安全等级保护定级报告模版（2025版）") ||
+				strings.Contains(payload, "textExcerptTruncated") {
+				t.Error("定级报告专项规则及截断标识不应传给备案表")
 			}
 			writeBatchCompletion(w, "S1", formText)
 		case 2:
 			if !strings.Contains(payload, reportText) || strings.Contains(payload, formText) {
 				t.Error("定级报告请求混入另一份原件")
 			}
+			if !strings.Contains(payload, partlyFilled) {
+				t.Error("同段含占位符时，仍需送审该段已填写的事实")
+			}
+			for _, requirement := range []string{
+				"附件1 网络安全等级保护定级报告模版（2025版）", "网络安全和数据安全保护责任",
+				"数据摆渡设备", "云服务模式", "数据处理环节", "未找到", "可替换句",
+				"1、2、2", "2、3、4", "4、5、5", "重要数据至少第三级", "核心数据至少第四级", "较高者",
+				"R01", "R14", "明确要求、条件要求、模板一致性、参考示例和模板建议",
+				"身份证号码缺失不得扣分", "不把建议作为强制要求",
+				"条件是否成立不明", "不擅定多客体汇总算法", "模板依据定位",
+				"填写框架，需确认后使用", "涂黑情况无法核验",
+			} {
+				if !strings.Contains(instructions, requirement) {
+					t.Errorf("定级报告系统消息缺少审核要求 %q", requirement)
+				}
+			}
+			if !strings.Contains(payload, `\"textExcerptTruncated\":true`) {
+				t.Error("定级报告的正文摘录被截断时应通知模型")
+			}
 			writeBatchCompletion(w, "S1", reportText)
 		case 3:
 			if !strings.Contains(payload, formText) || !strings.Contains(payload, reportText) ||
 				strings.Contains(payload, unused) || !strings.Contains(payload, "fileReviews") {
 				t.Error("终审输入缺少逐件核验结果或包含未引用的原件正文")
+			}
+			if !strings.Contains(instructions, "保留定级报告的章节定位、缺项和可替换句") ||
+				!strings.Contains(instructions, "建议完善不得升级为缺陷") {
+				t.Error("终审指令应保留定级报告的问题、修改建议及其依据性质")
 			}
 			writeBatchCompletion(w, "S2", reportText)
 		default:
@@ -64,7 +93,8 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 	model := newDeepSeek(DeepSeekConfig{Model: "deepseek-flash", MaxTokens: 4096, TimeoutSeconds: 5}, "fixture-key")
 	model.endpoint = server.URL
 	form := auditFixture("filing_form", "备案表.docx", formText, unused)
-	report := auditFixture("classification_report", "定级报告.docx", reportText)
+	report := auditFixture("classification_report", "定级报告.docx",
+		reportText, partlyFilled, strings.Repeat("甲", 1001))
 	form.AttachmentID, report.AttachmentID = "form-id", "report-id"
 	results, err := model.Assess(t.Context(), []Document{form, report}, Unit{})
 	if err != nil || calls.Load() != 3 || len(results) != 11 {
@@ -72,6 +102,29 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 	}
 	if evidence := results[0].Evidence; len(evidence) != 1 || evidence[0].AttachmentID != "report-id" {
 		t.Fatalf("终审引用未还原到正确附件：%+v", evidence)
+	}
+}
+
+// TestPreserveClassificationReportIssue 用途 验证终审与单件结论冲突时保留定级报告补写建议。
+// 参数 t 用于核对最终条目的状态、说明和原件定位。
+// 返回值 无。
+func TestPreserveClassificationReportIssue(t *testing.T) {
+	const suggestion = "一、（一）责任主体第2段，安全主管部门未找到。建议补写：由XX单位XX部门主管安全。"
+	check := Result{
+		RuleID: "responsible_entity", Status: "fail", Message: suggestion,
+		Evidence: []Evidence{{AttachmentID: "report-id", Location: "第 2 段", Quote: "（一）责任主体"}},
+	}
+	results := []Result{{RuleID: check.RuleID, Status: "pass"}}
+	preserveDocumentIssues(results, []reviewedDocument{
+		{doc: Document{Kind: "filing_form"}, checks: []Result{{
+			RuleID: check.RuleID, Status: "fail", Message: "备案表责任单位存在明确差异。",
+		}}},
+		{doc: Document{Kind: "classification_report"}, checks: []Result{check}},
+	})
+	got := results[0]
+	if got.Status != "manual" || got.Message != suggestion ||
+		len(got.Evidence) != 1 || got.Evidence[0] != check.Evidence[0] {
+		t.Fatalf("终审应保留待复核的具体建议及其原件依据：%+v", got)
 	}
 }
 
