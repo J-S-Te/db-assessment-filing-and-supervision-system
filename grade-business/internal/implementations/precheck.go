@@ -84,7 +84,7 @@ func (s *Service) runPrecheck(ctx context.Context, id, institution string, versi
 	return result, err
 }
 
-// inspectPrecheck 核对表单、名录、关联备案信息和报备额度。
+// inspectPrecheck 用途 核对表单、名录、关联备案信息和报备额度。
 // 参数 ctx、tx 控制读取，institution 为机构范围，record 为当前报备，lock 表示锁住关联备案。
 // 返回值 具有可核对版本的预检结果或查询错误。
 func (s *Service) inspectPrecheck(ctx context.Context, tx pgx.Tx, institution string,
@@ -96,7 +96,7 @@ func (s *Service) inspectPrecheck(ctx context.Context, tx pgx.Tx, institution st
 		return materialPrecheck{}, err
 	}
 	result.Findings = append(result.Findings, directoryFinding)
-	filing, err := readPrecheckFiling(ctx, tx, record.FilingID, institution, lock)
+	filing, err := readPrecheckFiling(ctx, tx, record.FilingID, lock)
 	if errors.Is(err, pgx.ErrNoRows) {
 		result.Findings = append(result.Findings,
 			precheckFinding{RuleID: "filing_identity", Status: "unavailable", Message: "当前范围无法核对关联备案信息。"})
@@ -105,26 +105,27 @@ func (s *Service) inspectPrecheck(ctx context.Context, tx pgx.Tx, institution st
 	if err != nil {
 		return materialPrecheck{}, err
 	}
-	result.FilingVersion, result.MaterialRevision = &filing.Version, &filing.MaterialRevision
+	if institution == "" || institution == filing.AssessmentOrg {
+		result.FilingVersion, result.MaterialRevision = &filing.Version, &filing.MaterialRevision
+	}
 	findings, err := s.filingPrecheck(ctx, tx, record, filing)
 	result.Findings = append(result.Findings, findings...)
 	return result, err
 }
 
-// readPrecheckFiling 独立校验当前备案的查看范围。
-// 参数 ctx、reader 控制查询，id 为关联备案，institution 为机构范围，lock 为受理事务的共享锁开关。
-// 返回值 可访问备案的当前字段及版本，或未找到及数据库错误。
-func readPrecheckFiling(ctx context.Context, reader rowReader, id, institution string, lock bool) (precheckFiling, error) {
+// readPrecheckFiling 用途 在已授权报备的关联范围内核对备案当前信息。
+// 参数 ctx、reader 控制查询，id 来自已读取的报备，lock 为受理事务的共享锁开关。
+// 返回值 供后端校验的备案字段及版本，或未找到及数据库错误。
+func readPrecheckFiling(ctx context.Context, reader rowReader, id string, lock bool) (precheckFiling, error) {
 	query := `SELECT id::text,number,system_name,organization_name,assessment_org,version,material_revision
 	  FROM business_cases f WHERE id=$1 AND kind='filing' AND discarded_at IS NULL
-	  AND ($2::text='' OR assessment_org COLLATE "C"=$2)
-	  AND ($3::text='' OR organization_name COLLATE "C"=$3)
-	  AND ` + access.FilingDistrictScope("f.id", "$4", lock)
+	  AND ($2::text='' OR organization_name COLLATE "C"=$2)
+	  AND ` + access.FilingDistrictScope("f.id", "$3", lock)
 	if lock {
 		query += " FOR SHARE OF f"
 	}
 	var result precheckFiling
-	err := reader.QueryRow(ctx, query, id, institution, operatorOrganization(ctx), access.Districts(ctx)).
+	err := reader.QueryRow(ctx, query, id, operatorOrganization(ctx), access.Districts(ctx)).
 		Scan(&result.ID, &result.Number, &result.SystemName, &result.OrganizationName,
 			&result.AssessmentOrg, &result.Version, &result.MaterialRevision)
 	return result, err

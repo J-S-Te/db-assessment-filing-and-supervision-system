@@ -111,10 +111,17 @@ func (s *Service) readAuditAttachment(ctx context.Context, item attachmentRow,
 	return retainedAuditDocument(classifyAuditDocument(parsed))
 }
 
-// classifyAuditDocument 用途 从正文标题识别候选附件并保留空白原件的覆盖缺口。
+// classifyAuditDocument 用途为按正文标题识别附件，并保留无法归类的原件覆盖缺口。
 // 参数 doc 为已读取的独立上传或归档成员。
 // 返回值 包含材料类别或无法判断类别原因的文档。
 func classifyAuditDocument(doc filingaudit.Document) filingaudit.Document {
+	if doc.Kind == filingpolicy.DirectDocumentKind {
+		if kind := directFilingAuditKind(doc.Lines); kind != "" {
+			doc.Kind = kind
+		} else if doc.UnreadableReason == "" {
+			doc.UnreadableReason = "备案文档未读到可辨识的正式材料标题，材料类别待核实"
+		}
+	}
 	if doc.Kind == "" {
 		doc.Kind = supplementalHeadingKind(doc.Lines)
 		if !slices.ContainsFunc(doc.Lines, func(line filingaudit.Line) bool {
@@ -124,6 +131,21 @@ func classifyAuditDocument(doc filingaudit.Document) filingaudit.Document {
 		}
 	}
 	return doc
+}
+
+// directFilingAuditKind 用途为按直传文档的开头标题识别预审材料类别。
+// 参数 lines 为原件解析出的有序正文。
+// 返回值 正式主材料或辅助材料类别，标题不足以判断时为空。
+func directFilingAuditKind(lines []filingaudit.Line) string {
+	for _, line := range lines[:min(len(lines), 30)] {
+		switch filingPackageCategory(line.Text) {
+		case filingPackageForm:
+			return "filing_form"
+		case filingPackageReport:
+			return "classification_report"
+		}
+	}
+	return supplementalHeadingKind(lines)
 }
 
 // retainedAuditDocument 用途 保留识别成功或仍需人工确定范围的材料。
@@ -221,7 +243,7 @@ func readAuditMember(ctx context.Context, member *zip.File, item Attachment, bud
 	return classifyAuditDocument(parsed)
 }
 
-// auditMaterialKind 依据已登记类别和常见正式材料名称组织同类证据。
+// auditMaterialKind 用途为依据已登记类别和原件名称定位待审核的材料。
 // 参数 kind、name 为保存的材料类别和用于显示的原件名。
 // 返回值 预审使用的材料类别。
 func auditMaterialKind(kind, name string) string {
@@ -240,7 +262,11 @@ func auditMaterialKind(kind, name string) string {
 		return ""
 	}
 	stem := strings.TrimSuffix(path.Base(name), path.Ext(name))
-	return supplementalKind(stem)
+	supplemental := supplementalKind(stem)
+	if supplemental == "" && kind == filingpolicy.DirectDocumentKind {
+		return filingpolicy.DirectDocumentKind
+	}
+	return supplemental
 }
 
 var supplementalTitlePrefix = regexp.MustCompile(
@@ -310,12 +336,12 @@ func auditDocumentFormat(name string) bool {
 	return false
 }
 
-// auditMaterialPriority 保证直接上传的主材料早于辅助材料使用解析限额。
+// auditMaterialPriority 用途为确定主材料、直传原件及其他材料的解析顺序。
 // 参数 kind 为已识别的材料类别。
 // 返回值 越小越先读取。
 func auditMaterialPriority(kind string) int {
 	switch kind {
-	case "filing_form", "classification_report", "filing_package":
+	case "filing_form", "classification_report", "filing_package", filingpolicy.DirectDocumentKind:
 		return 0
 	case filingaudit.ExpertOpinion, filingaudit.AuthorizationLetter:
 		return 1

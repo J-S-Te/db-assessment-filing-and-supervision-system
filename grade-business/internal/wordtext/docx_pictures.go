@@ -3,15 +3,24 @@ package wordtext
 import (
 	"archive/zip"
 	"encoding/xml"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
+	"net/url"
 	"path"
 	"strings"
 )
 
-// Picture 指明正文段落所引用的实际内嵌媒体成员。
+const documentRelations = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+const strictDocumentRelations = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+
+// Picture 指明正文段落所引用的内嵌媒体成员及本地核验状态。
 type Picture struct {
-	Paragraph int
-	Name      string
+	Paragraph     int
+	Name          string
+	VerifiedImage bool
 }
 
 type pictureRelationship struct {
@@ -38,14 +47,86 @@ func DOCXWithTablesAndPictures(source io.ReaderAt, size int64) ([]string, []Tabl
 	var pictures []Picture
 	structure := make(map[int]ParagraphStructure)
 	paragraphs, err := readParagraphs(part, &tables, func(token xml.Token, state *paragraphReader, _, _ int) {
-		if element, ok := token.(xml.StartElement); ok && state.paragraph > 0 && len(pictures) < maxParagraphs {
-			recordParagraphStructure(structure, element, state)
-			if name := relations[pictureRelationshipID(element)]; name != "" {
-				pictures = append(pictures, Picture{len(state.paragraphs), name})
-			}
+		element, ok := token.(xml.StartElement)
+		if !ok || state.paragraph == 0 {
+			return
+		}
+		recordParagraphStructure(structure, element, state)
+		if name := relations[pictureRelationshipID(element)]; name != "" && len(pictures) < maxParagraphs {
+			pictures = append(pictures, Picture{
+				Paragraph: len(state.paragraphs), Name: name, VerifiedImage: pictureInBodyDrawing(state, element.Name),
+			})
 		}
 	})
+	verifyDOCXPicturePayloads(archive.File, pictures)
 	return paragraphs, tables.tables, pictures, structure, err
+}
+
+// pictureInBodyDrawing 用途 核对已引用的媒体是否显示在正文绘图中。
+// 参数 state、node 为正文解析位置和图片元素。
+// 返回值 可作为正文附图证据候选时为真。
+func pictureInBodyDrawing(state *paragraphReader, node xml.Name) bool {
+	if state.checkboxes.hidesSavedValue() || insideRemovedDOCXRun(state.stack) {
+		return false
+	}
+	var picture bool
+	for i := len(state.stack) - 2; i >= state.body; i-- {
+		parent := state.stack[i]
+		if !isWordName(parent) {
+			continue
+		}
+		if parent.Local == "object" {
+			return false
+		}
+		if node.Local == "blip" && parent.Local == "drawing" ||
+			node.Local == "imagedata" && parent.Local == "pict" {
+			picture = true
+		}
+	}
+	return picture
+}
+
+// verifyDOCXPicturePayloads 用途 对正文绘图引用做有界的本地图像头校验。
+// 参数 entries 为同一归档的成员，pictures 为已定位的正文图像引用。
+// 返回值 无，只标记已核实是媒体文件的引用，原有拓扑定位仍使用关系信息。
+func verifyDOCXPicturePayloads(entries []*zip.File, pictures []Picture) {
+	const maxCheckedImages = 64
+	names := make(map[string]*zip.File)
+	for _, entry := range entries {
+		dir, name := path.Split(entry.Name)
+		if dir == "word/media/" && name != "" {
+			names[name] = entry
+		}
+	}
+	checked := make(map[string]bool)
+	for i := range pictures {
+		if !pictures[i].VerifiedImage {
+			continue
+		}
+		name := pictures[i].Name
+		verified, seen := checked[name]
+		if !seen && len(checked) < maxCheckedImages {
+			verified = hasDOCXImageHeader(names[name])
+			checked[name] = verified
+		}
+		pictures[i].VerifiedImage = verified
+	}
+}
+
+// hasDOCXImageHeader 用途 通过有界媒体头确认成员是可识别的栅格图像。
+// 参数 file 为关系指向的同一归档成员。
+// 返回值 原件图片尺寸及媒体头有效时为真。
+func hasDOCXImageHeader(file *zip.File) bool {
+	if file == nil || file.UncompressedSize64 == 0 || file.FileInfo().IsDir() {
+		return false
+	}
+	reader, err := file.Open()
+	if err != nil {
+		return false
+	}
+	defer reader.Close()
+	config, _, err := image.DecodeConfig(io.LimitReader(reader, 256<<10))
+	return err == nil && config.Width > 0 && config.Height > 0
 }
 
 // pictureRelationshipID 用途为识别原件中的内嵌绘图和旧式 VML 图像。
@@ -63,8 +144,8 @@ func pictureRelationshipID(element xml.StartElement) string {
 		return ""
 	}
 	for _, attr := range element.Attr {
-		if attr.Name.Local == attribute && (attr.Name.Space == "http://schemas.openxmlformats.org/officeDocument/2006/relationships" ||
-			attr.Name.Space == "http://purl.oclc.org/ooxml/officeDocument/relationships") {
+		if attr.Name.Local == attribute &&
+			(attr.Name.Space == documentRelations || attr.Name.Space == strictDocumentRelations) {
 			return attr.Value
 		}
 	}
@@ -95,7 +176,7 @@ func pictureRelationships(archive *zip.Reader) map[string]string {
 	}
 	var list struct {
 		XMLName xml.Name              `xml:"http://schemas.openxmlformats.org/package/2006/relationships Relationships"`
-		Items   []pictureRelationship `xml:"Relationship"`
+		Items   []pictureRelationship `xml:"http://schemas.openxmlformats.org/package/2006/relationships Relationship"`
 	}
 	if xml.Unmarshal(data, &list) != nil {
 		return nil
@@ -115,14 +196,33 @@ func embeddedPictureRelationships(relations []pictureRelationship, members map[s
 			continue
 		}
 		seen[item.ID] = true
-		if item.ID == "" || item.TargetMode != "" && item.TargetMode != "Internal" || !strings.HasSuffix(item.Type, "/image") {
-			continue
-		}
-		name := path.Base(item.Target)
-		member := "word/media/" + name
-		if members[member] == 1 && (item.Target == "media/"+name || item.Target == "/"+member) {
+		if name := pictureMediaName(item); name != "" && members["word/media/"+name] == 1 {
 			result[item.ID] = name
 		}
 	}
 	return result
+}
+
+// pictureMediaName 用途 解析 OOXML 内嵌图关系中按 URI 编码的媒体名称。
+// 参数 relation 为原件声明的关系编号、类型和目标。
+// 返回值 原件 word/media 直属成员名，外链、非图像关系或越界目标返回空。
+func pictureMediaName(relation pictureRelationship) string {
+	if relation.ID == "" || relation.TargetMode != "" && relation.TargetMode != "Internal" ||
+		relation.Type != documentRelations+"/image" && relation.Type != strictDocumentRelations+"/image" {
+		return ""
+	}
+	target, err := url.Parse(relation.Target)
+	if err != nil || target.Scheme != "" || target.Host != "" || target.User != nil ||
+		target.Opaque != "" || target.ForceQuery || target.RawQuery != "" || target.Fragment != "" ||
+		strings.ContainsAny(target.Path, "\\\x00\r\n") {
+		return ""
+	}
+	name := path.Base(target.Path)
+	if name == "." || name == ".." || name == "/" {
+		return ""
+	}
+	if target.Path == "media/"+name || target.Path == "/word/media/"+name {
+		return name
+	}
+	return ""
 }

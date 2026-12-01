@@ -43,10 +43,20 @@ func prepareAISources(doc Document) ([]preparedSource, bool) {
 // 参数 doc 为原件，group 为空时保留常规整件读取方式。
 // 返回值 本轮可引用的段落及范围内的字节截取标记。
 func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, bool) {
-	var sources []preparedSource
+	var sources, derived []preparedSource
 	remaining := 24 << 10
 	if group != nil {
 		remaining = 12 << 10
+	}
+	refs := filingSourceReferences(doc)
+	for _, ref := range refs {
+		entry := filingReferenceSource(doc, ref)
+		if group != nil && !sourceMatchesGroup(entry.Prompt, *group) {
+			continue
+		}
+		entry.Prompt.ID = "D" + strconv.Itoa(len(derived)+1)
+		remaining -= len(entry.Prompt.Text)
+		derived = append(derived, entry)
 	}
 	truncated := false
 	lines := maskedLineTexts(doc.Lines)
@@ -72,7 +82,7 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 		}
 	}
 	for _, index := range slices.Concat(matrixLines, gradeLines, businessLines, otherLines) {
-		if remaining < 120 || len(sources) >= 480 {
+		if remaining < 120 || len(sources)+len(derived) >= 480 {
 			truncated = true
 			break
 		}
@@ -103,7 +113,7 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 		sources = append(sources, entry)
 		remaining -= len(text)
 	}
-	return sources, truncated
+	return append(sources, derived...), truncated
 }
 
 // maskedLineTexts 用途 在截取模型输入前识别跨行号码，并保留原件行索引。
@@ -144,6 +154,7 @@ func limitedPromptLine(raw string, keepPartial bool) (string, bool) {
 // 返回值 可用于对照模型引用的来源。
 func aiSource(ordinal int, doc Document, location string) preparedSource {
 	return preparedSource{
+		OriginalText: doc.Lines,
 		Prompt: promptSource{ID: "S" + strconv.Itoa(ordinal), Category: doc.Kind,
 			File: maskPersonalData(doc.FileName), Location: maskPersonalData(location)},
 		Ref: Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName, Location: location},

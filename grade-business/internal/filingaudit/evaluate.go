@@ -53,6 +53,9 @@ func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
 			result.Message += strings.Join(outcome.Notes, "。") + "。"
 		}
 		result.findings = outcome.findings
+		result.CrossMaterial = slices.ContainsFunc(result.findings, func(finding reviewFinding) bool {
+			return finding.Kind == "cross_defect"
+		})
 		results = append(results, result)
 	}
 	preserveFilingFormFindings(results, docs)
@@ -189,17 +192,17 @@ func checkCumulativeObjectCount(out *evaluation, current, total []string) {
 	}
 }
 
-// evaluateSystemAndUnit 用途 核对名称、信用代码、隶属关系和表一 05 的填报情况。
+// evaluateSystemAndUnit 用途 核对名称、信用代码、隶属关系和表一 05 的代码位数。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateSystemAndUnit(out *evaluation, in auditInput) {
 	a, b := in.entries[form], in.entries[report]
 	out.compare("单位名称", true, comparable, a["unit"], b["unit"])
 	out.compare("系统名称", true, comparable, a["system"], b["system"])
-	out.require("备案表单位隶属关系", a["relation"])
 	out.matchDirectory("单位名称", a["unit"], in.unit.Name, comparable)
 	out.matchDirectory("统一社会信用代码", a["credit"], in.unit.Code, codeValue)
-	out.require("表一 05 行政区划代码", a["district_code"])
+	districtCodeCheck(out, a["district_code"])
+	affiliationCheck(out, a["relation"])
 }
 
 // matchDirectory 将材料明确值和同一备案所绑定的名录值比较。
@@ -220,28 +223,20 @@ func (out *evaluation) matchDirectory(label string, values []value, registered s
 	}
 }
 
-// evaluateDates 比较同口径日期，并核对备案表的填表日期与定级时间顺序。
+// evaluateDates 用途 比较备案表同一对象的填表与定级日期，以及原件对应的同口径日期。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateDates(out *evaluation, in auditInput) {
 	a, b := in.entries[form], in.entries[report]
-	if len(b["classification_date"]) != 0 {
-		out.compare("备案表与定级报告的定级时间", true, dateValue, a["classification_date"], b["classification_date"])
-	} else if len(out.read(a["classification_date"], dateValue)) == 0 {
+	evaluateFilingFormDates(out, in.docs)
+	if len(out.read(a["classification_date"], dateValue)) == 0 {
 		out.Manual = append(out.Manual, "备案表表三 04 定级时间无法确认")
-	}
-	for _, doc := range in.docs {
-		if doc.Kind == form {
-			checkFilingDateOrder(out, collect([]Document{doc})[form])
-		}
 	}
 	operation := out.read(a["commission_date"], dateValue)
 	if len(operation) == 0 {
 		out.Manual = append(out.Manual, "备案表投入运行时间无法确认")
 	}
-	if len(b["commission_date"]) != 0 {
-		out.compare("投入运行日期", true, dateValue, a["commission_date"], b["commission_date"])
-	}
+	compareMaterialDates(out, in.docs, a, b)
 	for _, date := range operation {
 		if date > in.date.Format("2006-01-02") {
 			out.Manual = append(out.Manual, "填写的投入运行时间晚于预审日期，请确认是否为计划日期")
@@ -250,14 +245,26 @@ func evaluateDates(out *evaluation, in auditInput) {
 	}
 }
 
-// checkFilingDateOrder 核对同一备案表中明确可关联的填表日期与定级时间。
-// 参数 out 为本项结论，fields 为同一份备案表有出处的字段。
-// 返回值 无，已确认的倒序连同双方日期原文记入结论。
-func checkFilingDateOrder(out *evaluation, fields map[string][]value) {
-	classification := out.read(fields["classification_date"], dateValue)
-	filled := out.read(fields["form_filled_date"], dateValue)
-	if len(classification) == 1 && len(filled) == 1 && filled[0] < classification[0] {
-		out.Failed = append(out.Failed, "备案表填表日期 "+filled[0]+" 早于表三 04 定级时间 "+classification[0]+"，请按实际日期更正")
+// compareMaterialDates 用途 按同一定级对象核对两份主材料的同口径日期。
+// 参数 out、docs、filing、classification 为结论、原件和双方已定位字段。
+// 返回值 无，无法可靠配对时记录待核实。
+func compareMaterialDates(out *evaluation, docs []Document, filing, classification map[string][]value) {
+	if len(classification["classification_date"])+len(classification["commission_date"]) == 0 {
+		return
+	}
+	formDoc, reportDoc := uniqueFilingReportPair(docs)
+	if formDoc == nil || reportDoc == nil || !compatibleReportedLevelObjects(*formDoc, *reportDoc) {
+		out.read(classification["classification_date"], dateValue)
+		out.read(classification["commission_date"], dateValue)
+		out.Manual = append(out.Manual, "请按同一定级对象配对备案表与定级报告，再核对同口径日期")
+		return
+	}
+	if len(classification["classification_date"]) != 0 {
+		out.compare("备案表与定级报告的定级时间", true, dateValue,
+			filing["classification_date"], classification["classification_date"])
+	}
+	if len(classification["commission_date"]) != 0 {
+		out.compare("投入运行日期", true, dateValue, filing["commission_date"], classification["commission_date"])
 	}
 }
 
@@ -275,13 +282,11 @@ func evaluateSeals(out *evaluation, in auditInput) {
 	out.Manual = append(out.Manual, "请按保护等级核对适用的用章要求并查验原件章印")
 }
 
-// evaluateResponsiblePerson 核对定级报告主管人员，保留可比较的备案表人员信息。
+// evaluateResponsiblePerson 用途 核对备案表第 08 栏和定级报告 R05 的真实姓名。
 // 参数 out、in 为结论及材料事实。
-// 返回值 无。
+// 返回值 无，专家签字由相应辅助材料审核。
 func evaluateResponsiblePerson(out *evaluation, in auditInput) {
-	out.require("定级报告主管人员信息", in.entries[report]["person"])
-	out.read(in.entries[form]["person"], comparable)
-	out.Manual = append(out.Manual, "请确认定级报告与备案表人员的职责是否对应，并核实主管人员身份")
+	evaluateResponsibilityContact(out, in.docs)
 }
 
 // evaluateLevels 核对两份材料的三项保护等级以及报告中的受侵害客体说明。
@@ -370,20 +375,42 @@ func evaluateResponsibleEntity(out *evaluation, in auditInput) {
 	out.compare("运维主体与责任单位", false, comparable, b["maintenance"], b["responsible"])
 }
 
-// evaluateCertificate 按新技术是否采用核对适用的备案证明。
+// evaluateCertificate 用途 逐份核对表四采用选项及同栏已附证明的情况。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateCertificate(out *evaluation, in auditInput) {
-	for _, item := range []struct{ key, label string }{{"cloud", "云计算"}, {"bigdata", "大数据"}} {
-		values := out.read(in.entries[form][item.key], yesNo)
-		switch {
-		case len(values) != 1:
-			out.Manual = append(out.Manual, "请确认备案表是否采用"+item.label)
-		case values[0] == "yes":
-			key := item.key + "_name"
-			out.require("备案表"+item.label+"平台名称", in.entries[form][key])
-			out.read(in.entries[form][item.key+"_proof"], comparable)
-			out.Manual = append(out.Manual, "请核对备案表内的"+item.label+"备案证明字段")
+	found := false
+	for _, doc := range in.docs {
+		if doc.Kind != form {
+			continue
+		}
+		found = true
+		fields := collect([]Document{doc})[form]
+		checkTechnologyCertificate(out, doc, fields, "cloud", "云计算")
+		checkTechnologyCertificate(out, doc, fields, "bigdata", "大数据")
+	}
+	if !found {
+		out.Manual = append(out.Manual, "请确认备案表是否采用云计算和大数据")
+	}
+}
+
+// checkTechnologyCertificate 用途 分别核对技术选项、证明存在及平台归属。
+// 参数 out、doc、fields 为结论、备案表原件及其字段，key、label 为技术标识和名称。
+// 返回值 无，图像内容或平台归属不清时保留待核结论。
+func checkTechnologyCertificate(out *evaluation, doc Document, fields map[string][]value, key, label string) {
+	values := out.read(fields[key], technologyChoice)
+	pictures := certificateImageEvidence(doc, key)
+	out.addEvidence(pictures...)
+	switch {
+	case len(values) != 1:
+		out.Manual = append(out.Manual, "请确认备案表是否采用"+label)
+	case values[0] == "yes":
+		out.require("备案表"+label+"平台名称", fields[key+"_name"])
+		if len(pictures) != 0 {
+			out.Manual = append(out.Manual, label+"平台备案证明栏已附内嵌图片，请核对图片内容及平台归属")
+		} else {
+			out.read(fields[key+"_proof"], comparable)
+			out.Manual = append(out.Manual, "请核对备案表内的"+label+"备案证明字段和可对应的证明材料")
 		}
 	}
 }
@@ -392,19 +419,19 @@ func evaluateCertificate(out *evaluation, in auditInput) {
 // 参数 in 为当前备案事实。
 // 返回值 两项场景均填未采用时为真。
 func unusedTechnologies(in auditInput) bool {
-	cloud, _ := valuesFor(in.entries[form]["cloud"], yesNo)
-	bigData, _ := valuesFor(in.entries[form]["bigdata"], yesNo)
+	cloud, _ := valuesFor(in.entries[form]["cloud"], technologyChoice)
+	bigData, _ := valuesFor(in.entries[form]["bigdata"], technologyChoice)
 	return slices.Equal(cloud, []string{"no"}) && slices.Equal(bigData, []string{"no"})
 }
 
 var knownDate = regexp.MustCompile(`^([0-9]{4})\s*[年./-]\s*([0-9]{1,2})\s*[月./-]\s*([0-9]{1,2})\s*日?$`)
 var knownLevel = regexp.MustCompile(`^(?:第)?([一二三四五1-5])(?:级|等)?$`)
 
-// dateValue 将明确且实际存在的日期转为统一格式。
+// dateValue 用途 将的确存在的日期和原件版式空白统一为年月日格式。
 // 参数 text 为日期字段原文。
 // 返回值 年月日格式，无法确认时为空。
 func dateValue(text string) string {
-	match := knownDate.FindStringSubmatch(strings.TrimSpace(text))
+	match := knownDate.FindStringSubmatch(strings.Join(strings.Fields(text), " "))
 	if match == nil {
 		return ""
 	}

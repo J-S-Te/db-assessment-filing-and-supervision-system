@@ -28,9 +28,10 @@ const auditSystemPrompt = `审核范围仅限定级报告和备案表，以及�
 缺少对比材料时，先审核现有证据，核对语意是否通顺、是否回应填报要求、前后表述是否对应。按主体、对象、时间和范围判断关联是否成立。
 认可有证据的等义表述。已证实的独立缺陷判 fail，说明原文及位置。没有已证实缺陷时，仅将证据不足的部分列为待复核，标 manual，写明须核对的材料、字段和关系。
 缺少对比材料不能证明矛盾，单件自洽也不能证明跨材料一致。
-备案表表一 05 行政区划代码仅核对实际填写值是否为 6 位数字，保留前导零，忽略分格空白。
-不得验证代码是否存在，不得与地名、单位地址、系统名录、报告或其他来源比对。位数有误时只指出填写位数和要求，无法读取时只说明该栏待核。
-仅引用 05 实际填报值，填表说明不能作为填报证据。定级报告无需复述该代码。
+仅引用实填值或原件结构证据，填表说明不得作为实填值。
+` + filingDistrictCodeRule + filingAffiliationRule + filingDatesRule + filingServiceAudienceRule +
+	filingCheckboxRule + filingCertificateRule + `
+` + filingResponsibilityContactRule + `
 
 【云场景分流】
 仅核对本轮 rules 内的事项。先根据本次对象名称、提供的服务、本次定级范围和实际责任识别场景，再核对该场景适用的字段。
@@ -52,22 +53,25 @@ type DeepSeek struct {
 }
 
 type promptSource struct {
-	BusinessSection string        `json:"businessSection,omitempty"`
-	Kind            string        `json:"kind,omitempty"`
-	RuleID          string        `json:"ruleId,omitempty"`
-	ID              string        `json:"sourceId"`
-	Category        string        `json:"category"`
-	File            string        `json:"fileName"`
-	Location        string        `json:"location"`
-	Text            string        `json:"text,omitempty"`
-	Matrix          *matrixCell   `json:"matrixCell,omitempty"`
-	Structure       *wordLocation `json:"wordStructure,omitempty"`
+	BusinessSection       string        `json:"businessSection,omitempty"`
+	Kind                  string        `json:"kind,omitempty"`
+	RuleID                string        `json:"ruleId,omitempty"`
+	ID                    string        `json:"sourceId"`
+	Category              string        `json:"category"`
+	File                  string        `json:"fileName"`
+	Location              string        `json:"location"`
+	Text                  string        `json:"text,omitempty"`
+	Matrix                *matrixCell   `json:"matrixCell,omitempty"`
+	CertificateTechnology string        `json:"certificateImageFor,omitempty"`
+	Structure             *wordLocation `json:"wordStructure,omitempty"`
 }
 
 type preparedSource struct {
-	Prompt       promptSource
-	Ref          Evidence
-	VisualStatus string
+	Prompt          promptSource
+	Ref             Evidence
+	VisualStatus    string
+	OriginalText    []Line `json:"-"`
+	CertificateSlot string `json:"-"`
 }
 
 type aiContent struct {
@@ -101,8 +105,8 @@ type aiItem struct {
 	Findings []aiFinding  `json:"findings,omitempty"`
 }
 
-// newDeepSeek 建立不经代理及重定向向官方端点发送请求的客户端。
-// 参数 config、key 为公开参数及运行时 API 密钥。
+// newDeepSeek 用途 建立不经代理及重定向向官方端点发送请求的客户端。
+// 参数 config、key 为公开参数及运行时 API 密钥，逐件档位未设置时跟随通用档位。
 // 返回值 已配置的 DeepSeek 客户端。
 func newDeepSeek(config DeepSeekConfig, key string) *DeepSeek {
 	transport := &http.Transport{
@@ -110,7 +114,7 @@ func newDeepSeek(config DeepSeekConfig, key string) *DeepSeek {
 		TLSHandshakeTimeout: 10 * time.Second, ForceAttemptHTTP2: true, IdleConnTimeout: 90 * time.Second,
 	}
 	if config.DocumentReasoningEffort == "" {
-		config.DocumentReasoningEffort = defaultDeepSeekConfig().DocumentReasoningEffort
+		config.DocumentReasoningEffort = config.ReasoningEffort
 	}
 	return &DeepSeek{config: config, key: key, endpoint: deepSeekEndpoint, slots: make(chan struct{}, maxConcurrentModelRequests), client: &http.Client{
 		Transport: transport, Timeout: time.Duration(config.TimeoutSeconds) * time.Second,
@@ -229,7 +233,7 @@ func IsReviewTimeout(err error) bool {
 
 // complete 用途 发起模型请求，分别保存供应商结果和业务校验状态。
 // 参数 ctx、body 为请求生命周期和负载，validate 校验模型正文并判断证据是否需复核。
-// 返回值 模型正文和可安全展示的错误。
+// 返回值 模型正文和可安全展示的错误，终审截断时校验其中已完整返回的项。
 func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]byte) (bool, error)) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, d.endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -254,11 +258,17 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 	}
 	raw, err := d.readCompletion(request, &usage)
 	usage.DurationMS = time.Since(started).Milliseconds()
-	if err == nil && validate != nil {
+	if errors.Is(err, modelOutputLimit) && stage == SummarizingReview {
+		raw = completedSummaryItems(raw)
+	}
+	if raw != nil && validate != nil {
 		usage.Validation = "valid"
 		hasInvalidEvidence, validationErr := validate(raw)
 		if validationErr != nil {
 			usage.Validation = "invalid"
+			if err != nil {
+				return nil, err
+			}
 			return nil, modelInvalid
 		}
 		if hasInvalidEvidence {
@@ -305,9 +315,9 @@ func classifyModelIOError(err error, usage *Usage, fallback modelFailure) error 
 	return fallback
 }
 
-// readDeepSeekCompletion 读取有界响应的已完成正文和独立计量字段。
+// readDeepSeekCompletion 用途 读取有界响应的已完成正文和独立计量字段。
 // 参数 body 为模型响应流，usage 为本次调用计量的接收对象。
-// 返回值 完整的模型正文，或不包含原始响应的固定错误。
+// 返回值 正常正文或固定错误，终审截断时同时提供待核验的正文片段。
 func readDeepSeekCompletion(body io.Reader, usage *Usage) ([]byte, error) {
 	const maxBody = 8 << 20
 	raw, err := io.ReadAll(io.LimitReader(body, maxBody+1))
@@ -346,6 +356,9 @@ func readDeepSeekCompletion(body io.Reader, usage *Usage) ([]byte, error) {
 	if usage.FinishReason != "stop" {
 		usage.Outcome = "incomplete_response"
 		if usage.FinishReason == "length" {
+			if usage.Stage == SummarizingReview {
+				return []byte(choices[0].Message.Content), modelOutputLimit
+			}
 			return nil, modelOutputLimit
 		}
 		return nil, modelIncomplete
@@ -385,12 +398,22 @@ func validateAIItems(raw []byte, sources []preparedSource) ([]Result, error) {
 // 返回值 保留或降级为待人工核实的结果。
 func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
 	result := verifyBaseAIItem(item, index)
+	var changes []filingAdjustment
 	for _, raw := range item.Findings[:min(64, len(item.Findings))] {
 		if finding, ok := verifiedFinding(item.RuleID, raw, index); ok {
-			result.findings = mergeReviewFindings(result.findings, []reviewFinding{finding})
+			if finding.Source == "local_rules" {
+				changes = append(changes, filingAdjustment{raw.Text, finding})
+			}
+			if finding.Kind != "checked" {
+				result.findings = mergeReviewFindings(result.findings, []reviewFinding{finding})
+			}
 		}
 	}
-	return result
+	if len(item.Findings) == 0 {
+		changes = unstructuredFilingAdjustments(result, index)
+	}
+	result = reconcileFilingResult(result, changes)
+	return guardFilingCertificateStatus(result, index)
 }
 
 // verifyBaseAIItem 用途 通过主线证据门禁核验审核项或单条发现中的原文。

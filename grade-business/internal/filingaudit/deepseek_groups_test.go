@@ -3,6 +3,7 @@ package filingaudit
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,6 +60,10 @@ func TestLongReportResumesOnlyMissingRules(t *testing.T) {
 			writeScopedFixture(w, rules, request.Stage == "cross_check")
 			return
 		}
+		if bytes.Contains(raw, []byte(`\"window\"`)) {
+			writeScopedFixture(w, request.Rules, false)
+			return
+		}
 		if !bytes.Contains(raw, []byte("fileReviews")) && !bytes.Contains(raw, []byte("cross_check")) {
 			if bytes.Contains(raw, []byte("合成定级报告.docx")) {
 				fullReport.Add(1)
@@ -86,7 +91,8 @@ func TestLongReportResumesOnlyMissingRules(t *testing.T) {
 	}
 	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
 	failed, err := model.AssessWithCheckpoints(t.Context(), docs, Unit{}, nil, store)
-	if err == nil || len(failed.Checks) != 0 || firstGroup.Load() != 1 || missingCalls.Load() != 1 {
+	if !errors.Is(err, modelUnavailable) || len(failed.Checks) != len(Rules()) ||
+		firstGroup.Load() != 1 || missingCalls.Load() != 1 {
 		t.Fatalf("预期仅缺项补跑遇到上游故障，首组 %d，缺项 %d，终审 %d，错误 %v",
 			firstGroup.Load(), missingCalls.Load(), len(failed.Checks), err)
 	}
@@ -146,7 +152,7 @@ func writeScopedFixture(w http.ResponseWriter, rules []Rule, compare bool) {
 	fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, body)
 }
 
-// TestTruncatedSummaryUsesRulesAndCurrentEvidence 用途为验证整批终审截断后按组汇总并限制单件上下文。
+// TestTruncatedSummaryUsesRulesAndCurrentEvidence 用途为验证整批终审截断后直接按组汇总并限制单件上下文。
 // 参数 t 提供脱敏材料和本地模型测试上下文。
 // 返回值 无。
 func TestTruncatedSummaryUsesRulesAndCurrentEvidence(t *testing.T) {
@@ -180,7 +186,7 @@ func TestTruncatedSummaryUsesRulesAndCurrentEvidence(t *testing.T) {
 	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
 	model.endpoint = server.URL
 	got, err := model.AssessBatch(t.Context(), checkpointDocuments(), Unit{}, nil)
-	if err != nil || wholeSummary.Load() != 2 || groupedSummary.Load() != int32(len(auditRuleGroups)) ||
+	if err != nil || wholeSummary.Load() != 1 || groupedSummary.Load() != int32(len(auditRuleGroups)) ||
 		!reusableChecks(got.Checks) {
 		t.Fatalf("无完整终审：全量 %d 次，分组 %d 次，得到 %d 项，错误 %v",
 			wholeSummary.Load(), groupedSummary.Load(), len(got.Checks), err)

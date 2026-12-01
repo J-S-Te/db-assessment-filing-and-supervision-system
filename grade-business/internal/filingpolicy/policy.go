@@ -15,6 +15,8 @@ const (
 	Change                    = "change"
 	Cancel                    = "cancel"
 	PackageKind               = "filing_package"
+	DirectDocumentKind        = "filing_document"
+	DirectDocumentLabel       = "备案文档"
 	FormLabel                 = "备案表"
 	ClassificationReportLabel = "定级报告"
 )

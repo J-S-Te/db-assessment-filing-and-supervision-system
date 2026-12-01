@@ -47,8 +47,7 @@ const existingCooldown = ref<string>()
 const searchText = ref('')
 const options = ref<FilingOption[]>([])
 const selected = ref<FilingOption>()
-const selectedInstitution = computed(() => options.value.find(item => item.id === fields.filingId)?.assessmentOrg
-  ?? selected.value?.assessmentOrg)
+const selectedInstitution = computed(() => selected.value?.assessmentOrg)
 const retestHandoff = computed(() => Boolean(institution.value && selectedInstitution.value
   && selectedInstitution.value !== institution.value))
 const searching = ref(false)
@@ -316,7 +315,7 @@ onBeforeUnmount(() => {
         <p v-if="isCorrection">按退回意见补充报备信息，保存后重新提交。</p>
         <p v-else-if="isWithdrawn">编辑原报备，保存后可重新提交。</p>
         <p v-else-if="isAmendment">修改计划日期和范围，报备保持待受理。</p>
-        <p v-else-if="enterFilingManually">填写备案信息和实施计划。</p>
+        <p v-else-if="enterFilingManually">填写已通过备案的编号、系统名称和单位名称，由系统核对后关联。</p>
         <p v-else>选择有效备案并填写实施计划。</p>
       </div>
     </header>

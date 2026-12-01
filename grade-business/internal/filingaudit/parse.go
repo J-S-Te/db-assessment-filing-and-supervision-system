@@ -20,8 +20,14 @@ type PDFText func(context.Context, io.ReadSeeker) ([]string, error)
 func Parse(ctx context.Context, name string, source io.ReaderAt, size int64, pdf PDFText) ([]Line, error) {
 	switch strings.ToLower(path.Ext(name)) {
 	case ".doc":
-		text, err := wordtext.DOC(source, size)
-		return wordLines(text), err
+		text, pictures, err := wordtext.DOCWithPictures(source, size, false)
+		lines := wordLines(text)
+		locations := make([]int, 0, len(pictures))
+		for _, picture := range pictures {
+			locations = append(locations, picture.Paragraph-1)
+		}
+		attachCertificatePictures(lines, locations, false)
+		return lines, err
 	case ".docx":
 		text, tables, pictures, structure, err := wordtext.DOCXWithTablesAndPictures(source, size)
 		lines := wordLines(text)
@@ -29,6 +35,13 @@ func Parse(ctx context.Context, name string, source io.ReaderAt, size int64, pdf
 		attachFilingFormRows(lines, tables)
 		attachTopologyPictures(lines, pictures)
 		attachWordStructure(lines, tables, structure)
+		var locations []int
+		for _, picture := range pictures {
+			if picture.VerifiedImage {
+				locations = append(locations, picture.Paragraph)
+			}
+		}
+		attachCertificatePictures(lines, locations, true)
 		return lines, err
 	case ".pdf":
 		if pdf == nil || size < 1 || size > 20<<20 {

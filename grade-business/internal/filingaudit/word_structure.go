@@ -1,10 +1,93 @@
 package filingaudit
 
 import (
+	"regexp"
 	"strings"
 
 	"grade-business/internal/wordtext"
 )
+
+var wordCertificateLabel = regexp.MustCompile(
+	`^(?:[0-9]{1,2}[\t 　]*)?(云(?:计算)?|大数据)平台(?:的)?备案证明(?:[：:\s　]+|$)`)
+
+type wordCertificateSlot struct {
+	technology string
+	location   string
+}
+
+// attachCertificatePictures 用途 将经核验的内嵌图像关联到所在的备案证明栏目。
+// 参数 lines、pictures 为原件段落及图片所在的零基段号，structured 表示原件是否具有 Word 表格位置。
+// 返回值 无，只登记证明字段与原件定位，不读取或发送图像数据。
+func attachCertificatePictures(lines []Line, pictures []int, structured bool) {
+	if len(pictures) == 0 {
+		return
+	}
+	slots := make(map[int]wordCertificateSlot)
+	for i, line := range lines {
+		match := wordCertificateLabel.FindStringSubmatch(strings.TrimSpace(line.Text))
+		if match == nil {
+			continue
+		}
+		technology := "cloud"
+		if match[1] == "大数据" {
+			technology = "bigdata"
+		}
+		if structured {
+			addStructuredCertificateSlot(lines, slots, i, technology)
+		} else {
+			addLegacyCertificateSlot(lines, slots, i, technology)
+		}
+	}
+	for _, index := range pictures {
+		if slot := slots[index]; slot.technology != "" && index >= 0 && index < len(lines) {
+			lines[index].CertificateTechnology = slot.technology
+			lines[index].CertificateSlot = slot.location
+		}
+	}
+}
+
+// addStructuredCertificateSlot 用途 关联标题单元格及同一表格行内紧邻的内容单元格。
+// 参数 lines、slots 为原件段落和证明栏映射，start、technology 为标题位置及其技术类别。
+// 返回值 无，未能核实表格位置或栏位有冲突时不标注图片。
+func addStructuredCertificateSlot(lines []Line, slots map[int]wordCertificateSlot, start int, technology string) {
+	label := lines[start].Structure
+	if label == nil || label.Table == 0 || label.Row == 0 || label.Column == 0 {
+		return
+	}
+	nextColumn := label.Column + max(label.ColumnSpan, 1)
+	for i := start; i < len(lines); i++ {
+		cell := lines[i].Structure
+		if cell == nil || cell.Table != label.Table || cell.Row != label.Row || cell.Column > nextColumn {
+			break
+		}
+		setWordCertificateSlot(slots, i, wordCertificateSlot{technology, lines[start].Location})
+	}
+}
+
+// addLegacyCertificateSlot 用途 从旧 Word 证明标题相邻的附件表项定位原件附图。
+// 参数 lines、slots 为原件段落和证明栏映射，start、technology 为标题位置及其技术类别。
+// 返回值 无，遇到其他栏目或未知文字即结束当前栏的匹配。
+func addLegacyCertificateSlot(lines []Line, slots map[int]wordCertificateSlot, start int, technology string) {
+	slot := wordCertificateSlot{technology, lines[start].Location}
+	for i := start; i < min(len(lines), start+7); i++ {
+		text := strings.TrimSpace(lines[i].Text)
+		if i != start && text != "" && !strings.HasPrefix(text, "附件") {
+			break
+		}
+		setWordCertificateSlot(slots, i, slot)
+	}
+}
+
+// setWordCertificateSlot 用途 保留段落能唯一对应的证明栏目。
+// 参数 slots、index、slot 为证明栏映射、原件段号和待加入的栏目。
+// 返回值 无，出现不同栏目争用同一段落时保留歧义标记。
+func setWordCertificateSlot(slots map[int]wordCertificateSlot, index int, slot wordCertificateSlot) {
+	if previous, exists := slots[index]; exists && previous != slot {
+		slots[index] = wordCertificateSlot{}
+		return
+	}
+	slots[index] = slot
+}
 
 type wordLocation struct {
 	Section       string            `json:"section,omitempty"`

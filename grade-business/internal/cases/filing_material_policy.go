@@ -77,7 +77,7 @@ func checkConfiguredMaterials(ctx context.Context, tx pgx.Tx, stage, id string) 
 	return checkMaterialRules(rules, materials)
 }
 
-// checkInitialMaterials 用途为使用同一份有效附件核对首报基础要求及提交时的附加规则。
+// checkInitialMaterials 用途为按首报方式核对所需原件或基础及配置材料。
 // 参数 ctx、tx 为办理事务，id、scope 为备案及当前申报范围，submitting 表示正在送审。
 // 返回值 基础材料齐备情况，或待补正异常、附加材料缺失和数据库错误。
 func checkInitialMaterials(ctx context.Context, tx pgx.Tx, id, scope string, submitting bool) (bool, error) {
@@ -88,12 +88,17 @@ func checkInitialMaterials(ctx context.Context, tx pgx.Tx, id, scope string, sub
 			ORDER BY a.uploaded_at,a.id),'[]'::jsonb)
 		FROM case_attachments a JOIN business_cases c ON c.id=a.case_id
 		WHERE a.case_id=$1 AND a.superseded_at IS NULL
-		  AND ($2='' OR COALESCE(a.merge_history_scope,c.organization_name)=$2)`, id, scope).Scan(&hasIssue, &materials)
+		  AND (a.kind<>$3 OR (c.operator_origin AND a.merge_history_scope IS NULL))
+		  AND ($2='' OR COALESCE(a.merge_history_scope,c.organization_name)=$2)`,
+		id, scope, filingpolicy.DirectDocumentKind).Scan(&hasIssue, &materials)
 	if err != nil {
 		return false, err
 	}
 	if hasIssue {
 		return false, ErrOpenMaterialIssues
+	}
+	if _, present := filingpolicy.Match(filingpolicy.Rule{Kind: filingpolicy.DirectDocumentKind}, materials); present {
+		return true, nil
 	}
 	if err := checkMaterialRules(filingpolicy.InitialRules(), materials); err != nil {
 		return false, nil

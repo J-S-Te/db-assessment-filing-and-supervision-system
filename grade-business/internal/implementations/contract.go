@@ -40,7 +40,7 @@ const (
 var (
 	errNotFound       = errors.New("实施报备不存在。")
 	errFiling         = errors.New("请选择已通过且有效的备案。")
-	errManualFiling   = errors.New("手填备案信息与本机构可办理的有效备案不匹配，请核对三项内容及报备类型。")
+	errManualFiling   = errors.New("未找到备案编号、系统名称和所属单位一致且已通过的有效备案，请核对备案信息。")
 	errTarget         = errors.New("请选择与当前备案测评机构不同的拟换入机构。")
 	errStale          = errors.New("记录已更新，请刷新后重试。")
 	errConflict       = errors.New("当前状态不支持此操作。")

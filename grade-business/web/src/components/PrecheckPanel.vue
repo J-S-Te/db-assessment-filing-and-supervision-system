@@ -10,8 +10,10 @@ const props = defineProps<{ path: string; revision: string; reviewLink?: string 
 const latest = shallowRef<Precheck>()
 const loading = ref(false)
 const starting = ref<'regular' | 'fresh'>()
-const startDisabled = computed(() => Boolean(starting.value) || loading.value ||
+const cancelling = ref(false)
+const hasActiveJob = computed(() =>
   latest.value?.status === 'queued' || latest.value?.status === 'running')
+const startDisabled = computed(() => Boolean(starting.value) || cancelling.value || loading.value || hasActiveJob.value)
 const failure = ref('')
 const publishedChecks = computed(() => latest.value && !latest.value.stale &&
   (latest.value.status === 'succeeded' || latest.value.status === 'failed') ? latest.value.checks : undefined)
@@ -23,7 +25,7 @@ const reviewStates = {
   pending: '等待审核', reviewing: '独立审核中', retrying: '达到输出上限，正在重试',
   reviewed: '已审核', unreadable: '未读取到可审核内容', failed: 'AI 审核失败',
 }
-const isActive = computed(() => !latest.value?.stale && (latest.value?.status === 'running' || latest.value?.status === 'queued'))
+const isActive = computed(() => !latest.value?.stale && hasActiveJob.value)
 const progress = computed(() => precheckProgress(latest.value, now.value))
 const timingLabels = {
   queued: '排队', materials: '读取材料', deepseek: '主材料及适用附件独立审核',
@@ -109,9 +111,38 @@ async function start(fromScratch = false) {
   }
 }
 
+/**
+ * 用途 结束当前备案选中的待领或在途批次，更新其显示状态。
+ * 参数 无。
+ * 返回值 异步操作，失败时在预审面板显示错误。
+ */
+async function cancel() {
+  const job = latest.value
+  if (!job || !hasActiveJob.value || cancelling.value || loading.value) return
+  const current = renewRequest()
+  cancelling.value = true
+  failure.value = ''
+  try {
+    const endpoint = props.path + '/prechecks/' + encodeURIComponent(job.id) + '/cancel'
+    const result = await api<Precheck>(endpoint, { method: 'POST', signal: current.signal })
+    if (request === current) update(result)
+  } catch (error) {
+    if (request !== current || isAbort(error)) return
+    if (error instanceof ApiError && error.status === 409) {
+      cancelling.value = false
+      void read()
+    } else {
+      failure.value = errorText(error)
+    }
+  } finally {
+    if (request === current) cancelling.value = false
+  }
+}
+
 watch(() => [props.path, props.revision], () => {
   latest.value = undefined
   starting.value = undefined
+  cancelling.value = false
   void read()
 }, { immediate: true })
 watch(isActive, active => {
@@ -136,6 +167,10 @@ onBeforeUnmount(() => {
         <button v-if="latest" class="button neutral small" type="button" :disabled="startDisabled" @click="start(true)">
           <LoaderCircle v-if="starting === 'fresh'" class="spinner" :size="16" aria-hidden="true" />从头重新预审
         </button>
+        <button v-if="hasActiveJob" class="button neutral small" type="button"
+          :disabled="cancelling || loading" @click="cancel">
+          <LoaderCircle v-if="cancelling" class="spinner" :size="16" aria-hidden="true" />立即结束审核
+        </button>
       </div>
     </header>
     <div class="precheck-body">
@@ -144,10 +179,12 @@ onBeforeUnmount(() => {
         <button class="text-action" type="button" :disabled="Boolean(starting)" @click="read()">重新查询</button>
       </p>
       <p v-else-if="loading" class="hint-row" role="status">正在读取预审状态…</p>
+      <p v-else-if="cancelling" class="hint-row" role="status">正在结束本次预审…</p>
       <p v-else-if="starting" class="hint-row" role="status">正在提交预审…</p>
       <p v-else-if="!latest" class="hint-row">预审完成后可查看审核结论、需补正事项和待核实问题。</p>
       <template v-else>
-        <p v-if="latest.stale" class="form-message warning-message" role="status">材料或规则已更新，请重新预审。</p>
+        <p v-if="latest.status === 'cancelled'" class="hint-row" role="status">本次预审已结束，可重新发起。</p>
+        <p v-else-if="latest.stale" class="form-message warning-message" role="status">材料或规则已更新，请重新预审。</p>
         <p v-if="!latest.stale && latest.fallbackReason" class="form-message warning-message" role="status">
           {{ latest.fallbackReason.replace(/DeepSeek/g, 'AI') }}
         </p>
@@ -199,7 +236,8 @@ onBeforeUnmount(() => {
             <dd>{{ stage.duration }}</dd>
           </div>
         </dl>
-        <details v-if="!latest.stale && latest.materialReviews?.length" class="material-checklist"
+        <details v-if="!latest.stale && latest.status !== 'cancelled' && latest.materialReviews?.length"
+          class="material-checklist"
           :open="latest.status === 'running' && latest.progressStage === 'deepseek' ? true : undefined">
           <summary>
             逐份审核记录

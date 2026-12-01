@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,17 +14,17 @@ func TestFilingDistrictCodeDigitCount(t *testing.T) {
 	for _, item := range []struct {
 		name, code, status, message string
 	}{
-		{"异地代码", "331083", "pass", ""},
-		{"未收录代码", "999999", "pass", ""},
-		{"保留前导零和分格", "０ ５ ７ ６ ０ ０", "pass", ""},
-		{"四位区号", "0576", "fail", "填写了 4 位"},
-		{"七位数字", "1234567", "fail", "填写了 7 位"},
-		{"混入字母", "A12345", "fail", "应填写 6 位数字"},
+		{"六位区划代码", "331083", "fail", "必须是四位数字"},
+		{"名录外四位代码", "9999", "pass", ""},
+		{"保留全角数字的前导零", "０５７６", "pass", ""},
+		{"四位带前导零", "0576", "pass", ""},
+		{"七位数字", "1234567", "fail", "必须是四位数字"},
+		{"混入字母", "A12345", "fail", "必须是四位数字"},
 		{"只读到填表说明", "", "manual", "未提取到表一 05 行政区划代码"},
 	} {
 		t.Run(item.name, func(t *testing.T) {
 			formDoc := auditFixture(form, "备案表.doc", "八、表一05行政区划代码：是指备案单位所在地的行政区划代码",
-				"单位名称：合成测试单位", "系统名称：合成系统", "隶属关系：县", "统一社会信用代码：913308020000000001")
+				"单位名称：合成测试单位", "系统名称：合成系统", "隶属关系：□1中央 □2省 □3地 ☑4县 □9其他", "统一社会信用代码：913308020000000001")
 			if item.code != "" {
 				formDoc.Lines = append(formDoc.Lines, wordLines([]string{"05 行政区划代码", item.code})...)
 			}
@@ -36,7 +37,9 @@ func TestFilingDistrictCodeDigitCount(t *testing.T) {
 			final := confirmedSummaryFindings([]reviewedDocument{{doc: formDoc}})["system_and_unit"]
 			if item.status == "fail" {
 				if final.Status != "fail" || !strings.Contains(final.Message, item.message) ||
-					len(final.Evidence) != 1 || !strings.Contains(final.Evidence[0].Quote, item.code) {
+					!slices.ContainsFunc(final.Evidence, func(ref Evidence) bool {
+						return strings.Contains(ref.Quote, item.code)
+					}) {
 					t.Errorf("终审复算应保留位数异常及填报原文，实际为 %+v", final)
 				}
 			} else if final.Status != "" {
@@ -56,7 +59,7 @@ func TestFilingDistrictCodeReviewInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(request), "6 位数字") || strings.Contains(string(request), unit.District) {
+	if !strings.Contains(string(request), "四位数字") || strings.Contains(string(request), unit.District) {
 		t.Fatal("单件审核应只核对表一 05 的位数，名录输入不得提供区划值")
 	}
 	input := newSummaryInput("", Rules(), unit, nil, nil, nil)

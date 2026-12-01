@@ -15,6 +15,7 @@ import (
 
 type saveFields struct {
 	number, systemName, organizationName, assessmentOrg string
+	requestedID                                         string
 	level, risk                                         string
 	filingID                                            *string
 	assessmentPersonID                                  *string
@@ -112,7 +113,7 @@ func (s *Service) create(ctx context.Context, kind string, fields saveFields, in
 	return result, tx.Commit(ctx)
 }
 
-// createCaseInTx 用途为保存草稿及名录快照，机构备案编号在终审前保持预填状态。
+// createCaseInTx 用途为保存草稿及名录快照，支持原件直传使用确定的标识。
 // 参数 ctx、tx 为请求及写入事务，kind、fields、institution 为业务类型、输入和机构范围。
 // 返回值 本事务保存的草稿或业务错误。
 func createCaseInTx(ctx context.Context, tx pgx.Tx, kind string, fields saveFields, institution string) (mutation, error) {
@@ -125,11 +126,13 @@ func createCaseInTx(ctx context.Context, tx pgx.Tx, kind string, fields saveFiel
 		INSERT INTO business_cases
 		  (kind,number,system_name,organization_name,assessment_org,level,filing_id,risk,
 		   submission_profile,operator_origin,directory_unit_id,directory_institution_id,
-		   directory_person_id,directory_snapshot,classification_assessment,filing_number_provisional)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+		   directory_person_id,directory_snapshot,classification_assessment,filing_number_provisional,id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,
+		  COALESCE(NULLIF($17,'')::uuid,gen_random_uuid()))
 		RETURNING id::text,status,version`, kind, fields.number, fields.systemName, fields.organizationName,
 		fields.assessmentOrg, fields.level, fields.filingID, fields.risk, profile, operatorFilingScope(ctx) != "",
-		unitID, institutionID, personID, snapshot, fields.classification, kind == filing && institution != "")
+		unitID, institutionID, personID, snapshot, fields.classification, kind == filing && institution != "",
+		fields.requestedID)
 	return scanMutation(row)
 }
 

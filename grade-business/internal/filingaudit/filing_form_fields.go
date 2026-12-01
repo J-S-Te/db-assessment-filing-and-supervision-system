@@ -1,0 +1,189 @@
+package filingaudit
+
+import (
+	"regexp"
+	"strings"
+)
+
+const filingDistrictCodeRule = "备案表表一行政区划代码只检查实填值是否恰好由四位数字组成，" +
+	"保留前导零（例如 0576）。行政区划代码无需查表、匹配名录、核对归属或位次层级。"
+const filingAffiliationRule = "备案表表一隶属关系只核对中央、省、地、县、其他五个框中是否恰好勾选一项，" +
+	"任一选项均可。明确漏选或多选判缺陷，勾选标记无法辨认时待核实。"
+const filingDatesRule = "备案表表三同一定级对象的定级时间和填表日期必须是同一公历日期。" +
+	"忽略空格和日期书写格式差异，分别引用两栏实填原文，缺一栏或读不清时待核实。"
+const affiliationOptionCount = 5
+
+var filingFormFieldLabel = regexp.MustCompile(
+	`^(?:[Cc]?0?[45]\s*)?(行政区划代码|行政区划码|定级时间|定级日期|填表日期|填表时间)(?:[：:\s　]+|$)`)
+var fourDigitDistrictCode = regexp.MustCompile(`^[0-9０-９]{4}$`)
+var filingCodeNextHeading = regexp.MustCompile(`^(?:[Cc]?0?6\s*)?单位负责人(?:[：:\s　]+|$)`)
+var filingDateSection = regexp.MustCompile(`^表三\s*(?:[（(][^）)]*[）)]\s*)?定级对象定级情况`)
+
+var filingAffiliationLabel = regexp.MustCompile(`^(?:11\s*)?(?:单位)?隶属关系(?:[：:\s　]+|$)`)
+var filingAffiliationOption = regexp.MustCompile(`([☑☒✓✔√□☐(（]?)\s*0?(1\s*中央|2\s*省|3\s*地|4\s*县|9\s*其他)`)
+
+// filingAffiliationAt 用途 读取表一隶属关系栏及其跨段选项。
+// 参数 lines、i 为原件及标签行，heading、inline 为原文标题行及可能同行的选项。
+// 返回值 供计数的选项文字和包含标签的原件引文。
+func filingAffiliationAt(lines []Line, i int, heading, inline string) (string, string) {
+	if before, suffix, found := strings.Cut(inline, "单位类型"); found {
+		return strings.TrimSpace(before), strings.TrimSuffix(heading, "单位类型"+suffix)
+	}
+	options, quote := inline, heading
+	for _, line := range lines[i+1 : min(len(lines), i+1+affiliationOptionCount)] {
+		text := fieldText(line.Text)
+		text, _, nextField := strings.Cut(text, "单位类型")
+		if match := filingAffiliationOption.FindStringIndex(text); match == nil || match[0] != 0 {
+			break
+		}
+		options += " " + text
+		quote += " " + text
+		if nextField {
+			break
+		}
+	}
+	return strings.TrimSpace(options), quote
+}
+
+// districtCodeCheck 用途 核对备案表代码的位数和字符，保留其原始书写。
+// 参数 out 为本规则结论，values 为备案表行政区划代码字段。
+// 返回值 无。
+func districtCodeCheck(out *evaluation, values []value) {
+	if len(values) == 0 {
+		out.Manual = append(out.Manual, "未提取到表一 05 行政区划代码")
+	}
+	for _, item := range values {
+		out.addEvidence(item.source)
+		if !fourDigitDistrictCode.MatchString(strings.TrimSpace(item.text)) {
+			out.Failed = append(out.Failed, "备案表行政区划代码必须是四位数字")
+			break
+		}
+	}
+}
+
+// affiliationCheck 用途 根据表一可读取的五个方框确认实际勾选数量。
+// 参数 out 为本规则结论，values 为各备案表的隶属关系原件。
+// 返回值 无。
+func affiliationCheck(out *evaluation, values []value) {
+	group := out.read(values, strings.TrimSpace)
+	if len(group) == 0 {
+		out.Manual = append(out.Manual, "无法确认备案表隶属关系的勾选状态")
+	}
+	for _, options := range group {
+		known, checked := affiliationBoxCount(options)
+		switch {
+		case checked > 1:
+			out.Failed = append(out.Failed, "备案表隶属关系勾选多项，应只勾选一项")
+		case known < affiliationOptionCount:
+			out.Manual = append(out.Manual, "无法确认备案表隶属关系的勾选状态")
+		case checked == 0:
+			out.Failed = append(out.Failed, "备案表隶属关系未勾选，应勾选一项")
+		}
+	}
+}
+
+// affiliationBoxCount 用途 统计可辨认的方框和其中已勾选的选项。
+// 参数 text 为同一备案表隶属关系栏的可见原文。
+// 返回值 可确认状态的选项数和已勾选数。
+func affiliationBoxCount(text string) (int, int) {
+	boxes := make(map[byte]string, affiliationOptionCount)
+	for _, match := range filingAffiliationOption.FindAllStringSubmatch(text, -1) {
+		option, mark := match[2][0], match[1]
+		if previous, repeated := boxes[option]; repeated && previous != mark {
+			mark = ""
+		}
+		boxes[option] = mark
+	}
+	known, checked := 0, 0
+	for _, mark := range boxes {
+		switch mark {
+		case "☑", "☒", "✓", "✔", "√":
+			known++
+			checked++
+		case "□", "☐":
+			known++
+		}
+	}
+	return known, checked
+}
+
+// evaluateFilingFormDates 用途 按备案表原件顺序配对每个定级对象的两个日期栏。
+// 参数 out 为本规则结论，docs 为本批材料。
+// 返回值 无。
+func evaluateFilingFormDates(out *evaluation, docs []Document) {
+	for _, doc := range docs {
+		if doc.Kind == form {
+			evaluateFilingDateFields(out, doc)
+		}
+	}
+}
+
+// evaluateFilingDateFields 用途 在同一份备案表内按表三边界核对两栏日期。
+// 参数 out 为审核结论，doc 为带原件定位的单份备案表。
+// 返回值 无。
+func evaluateFilingDateFields(out *evaluation, doc Document) {
+	var classification *value
+	started, pending := false, true
+	for index, line := range doc.Lines {
+		if filingDateSection.MatchString(fieldText(line.Text)) {
+			if started && pending {
+				checkFilingDatePair(out, classification, nil)
+			}
+			started, pending, classification = true, true, nil
+			continue
+		}
+		key, field := filingDateFieldAt(doc, index)
+		switch key {
+		case "classification_date":
+			if classification != nil {
+				checkFilingDatePair(out, classification, nil)
+			}
+			started, pending, classification = true, true, field
+		case "form_filled_date":
+			checkFilingDatePair(out, classification, field)
+			started, pending, classification = true, false, nil
+		}
+	}
+	if pending {
+		checkFilingDatePair(out, classification, nil)
+	}
+}
+
+// filingDateFieldAt 用途 保留表三实填日期及空白日期栏的边界。
+// 参数 doc 和 index 为备案表原件及当前行。
+// 返回值 日期字段标识和原件值；其他行返回空。
+func filingDateFieldAt(doc Document, index int) (string, *value) {
+	line := doc.Lines[index]
+	heading := headingPrefix.ReplaceAllString(fieldText(line.Text), "")
+	match := filingFormFieldLabel.FindStringSubmatch(heading)
+	if match == nil {
+		return "", nil
+	}
+	key := auditFieldLabels[match[1]]
+	if key != "classification_date" && key != "form_filled_date" {
+		return "", nil
+	}
+	_, raw, quote := fieldAt(doc.Lines, index, auditFieldLabels)
+	return key, &value{raw, Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
+		Location: line.Location, Quote: evidenceQuote(quote)}}
+}
+
+// checkFilingDatePair 用途 按日比较同一对象的定级时间和填表日期。
+// 参数 out 为本规则结论，classification 和 filledDate 为同一表三记录的两栏。
+// 返回值 无。
+func checkFilingDatePair(out *evaluation, classification, filledDate *value) {
+	var dates [2]string
+	for i, field := range []*value{classification, filledDate} {
+		if field != nil {
+			out.read([]value{*field}, strings.TrimSpace)
+			dates[i] = dateValue(field.text)
+		}
+	}
+	start, end := dates[0], dates[1]
+	switch {
+	case start == "" || end == "":
+		out.Manual = append(out.Manual, "备案表定级时间或填表日期缺少可核对的完整日期")
+	case start != end:
+		out.Failed = append(out.Failed, "备案表定级时间与填表日期不一致（"+start+" 与 "+end+"）")
+	}
+}

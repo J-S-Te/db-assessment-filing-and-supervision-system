@@ -100,6 +100,35 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	hit(area, "GET", "/api/v1/knowledge", nil, 200)
 	hit(area, "GET", "/api/v1/archives/units", nil, 403)
 	hit(sys, "GET", "/api/v1/filings/"+other, nil, 200)
+	t.Run("结束本辖区预审", func(t *testing.T) {
+		otherPath := "/api/v1/filings/" + other + "/prechecks"
+		var unrelated, owned precheck.Job
+		if err := json.NewDecoder(hit(sys, "POST", otherPath, nil, 202).Body).Decode(&unrelated); err != nil {
+			t.Fatal(err)
+		}
+		hit(area, "POST", otherPath+"/"+unrelated.ID+"/cancel", nil, 404)
+		ownPath := "/api/v1/filings/" + own + "/prechecks"
+		if err := json.NewDecoder(hit(area, "POST", ownPath, nil, 202).Body).Decode(&owned); err != nil {
+			t.Fatal(err)
+		}
+		endpoint := ownPath + "/" + owned.ID + "/cancel"
+		hit(nil, "POST", endpoint, nil, 401)
+		for _, actor := range []*http.Cookie{org, unit} {
+			hit(actor, "POST", endpoint, nil, 403)
+		}
+		if err := json.NewDecoder(hit(area, "POST", endpoint, nil, 200).Body).Decode(&owned); err != nil {
+			t.Fatal(err)
+		}
+		if owned.Status != "cancelled" {
+			t.Fatalf("辖区预审未结束：%s", owned.Status)
+		}
+		if err := json.NewDecoder(hit(sys, "GET", otherPath+"/"+unrelated.ID, nil, 200).Body).Decode(&unrelated); err != nil {
+			t.Fatal(err)
+		}
+		if unrelated.Status != "queued" {
+			t.Fatalf("另一辖区的预审状态发生变化：%s", unrelated.Status)
+		}
+	})
 	for _, path := range []string{"/api/v1/reports/import-matches", "/api/v1/reports/import-drafts"} {
 		hit(nil, "POST", path, nil, 401)
 		for _, actor := range []*http.Cookie{area, org, unit} {

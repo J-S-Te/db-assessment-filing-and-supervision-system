@@ -39,7 +39,7 @@ func TestPrecheckStoresFilingIndustry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.runOne(t.Context()); err != nil {
+	if err := service.runOne(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
 	assertIndustry := func(jobID, expected string) {

@@ -95,21 +95,22 @@ func checkDeepSeekConfigPath(path string) error {
 	return nil
 }
 
-// defaultDeepSeekConfig 提供仅设置运行时密钥时使用的预审参数。
+// defaultDeepSeekConfig 用途 提供仅设置运行时密钥时使用的预审参数。
 // 参数 无。
 // 返回值 DeepSeek 模型、思考档位、超时和输出长度的默认值。
 func defaultDeepSeekConfig() DeepSeekConfig {
 	return DeepSeekConfig{
-		Model: "deepseek-flash", ReasoningEffort: "low", DocumentReasoningEffort: "low",
-		TimeoutSeconds: 180, SummaryTimeoutSeconds: 150, MaxTokens: 16384,
+		Model: "deepseek-flash", ReasoningEffort: "high", DocumentReasoningEffort: "high",
+		TimeoutSeconds: 180, MaxTokens: 16384,
 	}
 }
 
-// readDeepSeekConfig 校验可在官方请求中生效的模型和思考档位。
+// readDeepSeekConfig 用途 校验可在官方请求中生效的模型和思考档位。
 // 参数 source 为 JSON 配置文件内容。
 // 返回值 补齐默认值的配置，或静态配置错误。
 func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	config := deepSeekFile{DeepSeekConfig: defaultDeepSeekConfig()}
+	config.DocumentReasoningEffort = ""
 	const maxConfigBytes = 64 << 10
 	data, err := io.ReadAll(io.LimitReader(source, maxConfigBytes+1))
 	if err != nil || len(data) > maxConfigBytes {
@@ -129,6 +130,9 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	}
 	config.ReasoningEffort = strings.ToLower(strings.TrimSpace(config.ReasoningEffort))
 	config.DocumentReasoningEffort = strings.ToLower(strings.TrimSpace(config.DocumentReasoningEffort))
+	if config.DocumentReasoningEffort == "" {
+		config.DocumentReasoningEffort = config.ReasoningEffort
+	}
 	if !validReasoningEffort(config.ReasoningEffort) || !validReasoningEffort(config.DocumentReasoningEffort) {
 		return config, errors.New("DeepSeek reasoning_effort 和 document_reasoning_effort 只接受 none、low、high 或 max")
 	}
@@ -136,8 +140,8 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 		config.MaxTokens > 393216 {
 		return config, errors.New("DeepSeek timeout_seconds 须为 5–900，max_tokens 须为 2048–393216")
 	}
-	if config.SummaryTimeoutSeconds < 15 || config.SummaryTimeoutSeconds > 900 {
-		return config, errors.New("DeepSeek summary_timeout_seconds 须为 15–900")
+	if config.SummaryTimeoutSeconds != 0 && (config.SummaryTimeoutSeconds < 15 || config.SummaryTimeoutSeconds > 900) {
+		return config, errors.New("DeepSeek summary_timeout_seconds 须为 0 或 15–900")
 	}
 	for _, budget := range []int{config.ReportMaxTokens, config.SummaryMaxTokens, config.RetryMaxTokens} {
 		if budget != 0 && (budget < 2048 || budget > 393216) {
@@ -165,7 +169,7 @@ func validReasoningEffort(effort string) bool {
 func (d *DeepSeek) Profile() string {
 	raw, _ := json.Marshal(d.config)
 	digest := sha256.Sum256(raw)
-	return "deepseek-v23-" + hex.EncodeToString(digest[:])
+	return "deepseek-v26-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。

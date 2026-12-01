@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// TestDeepSeekAssessment 检查真实 HTTP 契约及单项结论的原件依据。
+// TestDeepSeekAssessment 用途 检查真实 HTTP 契约及单项结论的原件依据。
 // 参数 t 提供本地模型替身和合成材料。
 // 返回值 无。
 func TestDeepSeekAssessment(t *testing.T) {
@@ -22,19 +22,27 @@ func TestDeepSeekAssessment(t *testing.T) {
 			Messages        []struct{ Content json.RawMessage }
 		}
 		if r.URL.Path != "/chat/completions" || r.Header.Get("Authorization") != "Bearer fixture-key" ||
-			json.NewDecoder(r.Body).Decode(&input) != nil {
+			json.NewDecoder(r.Body).Decode(&input) != nil || len(input.Messages) != 2 {
 			t.Error("请求没有通过 chat completions 发往模型")
+			return
 		}
+		wire, err := json.Marshal(input)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		request, grouped := readGroupFixture(t, wire)
 		expectedEffort := "low"
-		if len(input.Messages) == 2 && strings.Contains(string(input.Messages[1].Content), "fileReviews") {
+		payload := string(input.Messages[1].Content)
+		if strings.Contains(payload, "fileReviews") {
 			expectedEffort = "max"
 		}
 		if input.Model != "deepseek-flash" || input.ReasoningEffort != expectedEffort ||
-			len(input.Messages) != 2 || !strings.Contains(string(input.Messages[1].Content), "盖章状态：未盖章") {
-			t.Error("请求未携带配置的模型、思考程度和原文")
+			(!grouped && !strings.Contains(payload, "盖章状态：未盖章")) {
+			t.Error("请求未携带配置的模型、思考程度和该轮必要原文")
 		}
-		rows := make([]map[string]any, 0, 11)
-		for _, rule := range Rules() {
+		rows := make([]map[string]any, 0, len(request.Rules))
+		for _, rule := range request.Rules {
 			row := map[string]any{"ruleId": rule.ID, "status": "manual", "message": "缺少可核实证据"}
 			switch rule.ID {
 			case "seals":
@@ -44,8 +52,10 @@ func TestDeepSeekAssessment(t *testing.T) {
 				row["status"], row["message"] = "pass", "报告已填写主管人员"
 				row["evidence"] = []map[string]string{{"sourceId": "S2", "quote": "主管人员：合成主管"}}
 			case "object_number":
-				row["status"], row["message"] = "pass", "编号一致"
-				row["evidence"] = []map[string]string{{"sourceId": "S1", "quote": "不存在的原文"}}
+				if !grouped {
+					row["status"], row["message"] = "pass", "编号一致"
+					row["evidence"] = []map[string]string{{"sourceId": "S1", "quote": "不存在的原文"}}
+				}
 			}
 			rows = append(rows, row)
 		}
@@ -57,7 +67,10 @@ func TestDeepSeekAssessment(t *testing.T) {
 		}}})
 	}))
 	defer server.Close()
-	model := newDeepSeek(DeepSeekConfig{Model: "deepseek-flash", ReasoningEffort: "max", MaxTokens: 16384, TimeoutSeconds: 15}, "fixture-key")
+	model := newDeepSeek(DeepSeekConfig{
+		Model: "deepseek-flash", ReasoningEffort: "max", DocumentReasoningEffort: "low",
+		MaxTokens: 16384, TimeoutSeconds: 15,
+	}, "fixture-key")
 	model.endpoint = server.URL + "/chat/completions"
 	result, err := model.Assess(t.Context(), []Document{
 		auditFixture("classification_report", "定级报告.docx", "盖章状态：未盖章", "主管人员：合成主管"),
@@ -65,7 +78,7 @@ func TestDeepSeekAssessment(t *testing.T) {
 	if err != nil || len(result) != 11 {
 		t.Fatalf("逐项结论未返回: %v", err)
 	}
-	if result[0].Status != "manual" || result[3].Status != "fail" ||
+	if result[0].Status != "manual" || len(result[0].Evidence) != 0 || result[3].Status != "fail" ||
 		len(result[3].Evidence) != 1 || result[3].Evidence[0].FileName != "定级报告.docx" {
 		t.Fatalf("未正确区分虚构证据和原文引用: %+v %+v", result[0], result[3])
 	}
@@ -118,14 +131,14 @@ func TestDeepSeekRedactsIdentityBeforeSending(t *testing.T) {
 	}
 }
 
-// TestDeepSeekConfigEffort 验证文件可设置官方四档思考程度并拒绝拼写错误。
+// TestDeepSeekConfigEffort 用途 验证文件可设置官方四档思考程度并拒绝拼写错误。
 // 参数 t 提供合成配置文本。
 // 返回值 无。
 func TestDeepSeekConfigEffort(t *testing.T) {
 	for _, effort := range []string{"none", "low", "high", "max"} {
 		config := `{"model":"deepseek-flash","reasoning_effort":"` + effort + `"}`
 		value, err := readDeepSeekConfig(strings.NewReader(config))
-		if err != nil || value.ReasoningEffort != effort {
+		if err != nil || value.ReasoningEffort != effort || value.DocumentReasoningEffort != effort {
 			t.Fatalf("合法参数 %s 被拒绝: %v", effort, err)
 		}
 	}
@@ -135,6 +148,14 @@ func TestDeepSeekConfigEffort(t *testing.T) {
 	config, err := readDeepSeekConfig(strings.NewReader(`{"reasoning_effort":" Max "}`))
 	if err != nil || config.ReasoningEffort != "max" {
 		t.Fatalf("未兼容配置文件中的 Max 写法: %v", err)
+	}
+	if config.SummaryTimeoutSeconds != 0 {
+		t.Fatalf("本地格式未指定终审单独时限，应沿用批次期限：%d", config.SummaryTimeoutSeconds)
+	}
+	config, err = readDeepSeekConfig(strings.NewReader(
+		`{"reasoning_effort":"max","document_reasoning_effort":"low","summary_timeout_seconds":150}`))
+	if err != nil || config.DocumentReasoningEffort != "low" || config.SummaryTimeoutSeconds != 150 {
+		t.Fatalf("部署方显式指定的逐件档位及终审上限应保留：%+v，%v", config.DeepSeekConfig, err)
 	}
 }
 

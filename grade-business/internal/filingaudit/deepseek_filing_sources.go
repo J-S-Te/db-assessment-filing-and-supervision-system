@@ -1,0 +1,81 @@
+package filingaudit
+
+import (
+	"strconv"
+	"strings"
+)
+
+type filingSourceReference struct {
+	rule string
+	ref  Evidence
+}
+
+// filingSourceReferences 用途 预留备案表实填字段、R05 姓名与证明栏结构证据的请求空间。
+// 参数 doc 为本次审核的实际原件及本地解析字段。
+// 返回值 各规则范围内有实际位置的证据，文件名及正文不额外扩展。
+func filingSourceReferences(doc Document) []filingSourceReference {
+	var refs []filingSourceReference
+	if doc.Kind == form {
+		fields := collect([]Document{doc})[form]
+		for _, field := range []struct{ key, rule string }{
+			{"district_code", "system_and_unit"}, {"relation", "system_and_unit"},
+			{"classification_date", "classification_date"}, {"form_filled_date", "classification_date"},
+			{"cloud", "filing_certificate"}, {"bigdata", "filing_certificate"},
+		} {
+			_, evidence := valuesFor(fields[field.key], strings.TrimSpace)
+			refs = appendFilingReferences(refs, field.rule, evidence)
+		}
+		refs = appendFilingReferences(refs, "business_description", serviceAudienceEvidence(doc))
+		refs = appendFilingReferences(refs, "filing_certificate", certificateImageEvidence(doc, ""))
+	}
+	if doc.Kind == form || doc.Kind == report {
+		refs = appendFilingReferences(refs, "responsible_person", responsibilityContactEvidence(doc))
+	}
+	return refs
+}
+
+// appendFilingReferences 用途 有界保留每字段的有效原件位置。
+// 参数 refs 为已有字段，rule 与 evidence 为当前规则及原文。
+// 返回值 增补相应字段后的出处列表。
+func appendFilingReferences(refs []filingSourceReference, rule string, evidence []Evidence) []filingSourceReference {
+	for _, ref := range evidence[:min(len(evidence), 4)] {
+		if ref.Quote != "" {
+			refs = append(refs, filingSourceReference{rule: rule, ref: ref})
+		}
+	}
+	return refs
+}
+
+// filingReferenceSource 用途 将定位明确的实填值或附图存在事实加入可引用来源。
+// 参数 doc 为来源附件，reference 为已核实原文或同栏结构事实。
+// 返回值 仅含脱敏文字的模型出处和本地核验数据。
+func filingReferenceSource(doc Document, reference filingSourceReference) preparedSource {
+	ref := reference.ref
+	source := aiSource(0, doc, ref.Location)
+	source.Prompt.Text, source.Prompt.RuleID = maskPersonalData(ref.Quote), reference.rule
+	source.Ref = ref
+	if technology, found := strings.CutPrefix(ref.Kind, certificateImageKind); found {
+		source.Prompt.CertificateTechnology = technology
+		source.Prompt.Kind = ref.Kind
+		source.CertificateSlot = certificateSlotLocation(doc, ref.Location, technology)
+	}
+	return source
+}
+
+// appendFilingSources 用途 为对照及终审保留单件模型可能未引用的实填证据。
+// 参数 files、sources、index 为本次核验的原件、已有来源和引用编号。
+// 返回值 含附图存在事实且不包含图片字节的来源表。
+func appendFilingSources(files []reviewedDocument, sources []preparedSource, index map[Evidence]string) []preparedSource {
+	for _, file := range files {
+		for _, ref := range filingSourceReferences(file.doc) {
+			entry := filingReferenceSource(file.doc, ref)
+			if _, exists := index[entry.Ref]; exists || len(sources) >= 200 {
+				continue
+			}
+			entry.Prompt.ID = "S" + strconv.Itoa(len(sources)+1)
+			sources = append(sources, entry)
+			index[entry.Ref] = entry.Prompt.ID
+		}
+	}
+	return sources
+}

@@ -52,7 +52,7 @@ func TestSummaryReusesVerifiedFindings(t *testing.T) {
 					return
 				}
 				person := slices.ContainsFunc(input.Rules, func(rule Rule) bool { return rule.ID == "responsible_person" })
-				if person != scenario.needsAI || !strings.Contains(input.ConfirmedFindings["classification_date"], "早于") {
+				if person != scenario.needsAI || !strings.Contains(input.ConfirmedFindings["classification_date"], "不一致") {
 					t.Errorf("终审范围或已确认日期不正确，主管人员 %v，已确认 %v", person, input.ConfirmedFindings)
 				}
 				items := make([]aiItem, 0, len(input.Rules))
