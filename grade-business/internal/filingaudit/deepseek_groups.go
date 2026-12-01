@@ -17,7 +17,7 @@ type ruleGroup struct {
 
 var auditRuleGroups = []ruleGroup{
 	{"identity", "对象与责任", []string{"object_number", "system_and_unit", "classification_date", "responsible_person", "responsible_entity"},
-		[]string{"定级对象", "单位", "编号", "数量", "机构", "主管", "人员", "姓名", "职务", "部门", "责任", "区划", "运维", "日期", "时间", "信用代码", "行政"}},
+		[]string{"定级对象", "单位", "编号", "数量", "机构", "主管", "人员", "姓名", "职务", "部门", "责任", "区划", "隶属关系", "运维", "日期", "时间", "信用代码", "行政"}},
 	{"business", "业务描述", []string{"business_description"},
 		[]string{"业务描述", "承载业务", "系统服务描述", "子系统名称", "业务功能", "服务范围", "服务对象", "业务独立", "支撑对象", "承载对象"}},
 	{"protection", "安全保护等级", []string{"protection_level"},
@@ -236,15 +236,25 @@ func validateScopedItems(raw []byte, sources []preparedSource, rules []Rule) ([]
 		if !expected[item.RuleID] || items[item.RuleID].RuleID != "" {
 			return nil, modelInvalid
 		}
-		for i, citation := range item.Evidence {
-			source, found := index[citation.SourceID]
-			if citation.Quote == "" && found && utf8.RuneCountInString(source.Prompt.Text) <= 240 {
-				item.Evidence[i].Quote = source.Prompt.Text
-			}
+		fillGroupShortQuotes(item.Evidence, index)
+		for i := range item.Findings {
+			fillGroupShortQuotes(item.Findings[i].Evidence, index)
 		}
 		items[item.RuleID] = verifiedAIItem(item, index)
 	}
 	return orderedRules(items, rules), nil
+}
+
+// fillGroupShortQuotes 用途 恢复分组完整短句证据的原件引用。
+// 参数 citations 为本项引用，index 为该组已发送的原文。
+// 返回值 无，已知短句补入其原文。
+func fillGroupShortQuotes(citations []aiCitation, index map[string]preparedSource) {
+	for i, citation := range citations {
+		source, found := index[citation.SourceID]
+		if citation.Quote == "" && found && utf8.RuneCountInString(source.Prompt.Text) <= 240 {
+			citations[i].Quote = source.Prompt.Text
+		}
+	}
 }
 
 // groupedSystemPrompt 用途为统一说明本次仅要求规则子集及紧凑 JSON。

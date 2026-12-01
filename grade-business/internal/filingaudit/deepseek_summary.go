@@ -185,7 +185,7 @@ func resolvedSummaryDates(files []reviewedDocument) (Result, bool) {
 		return Result{}, false
 	}
 	result := Result{RuleID: "classification_date", Status: "pass", Evidence: outcome.Evidence,
-		Message: "同一对象两份材料的定级和投入运行日期一致，备案表填表日期符合时序。"}
+		Message: "同一对象两份材料的定级和投入运行日期一致，备案表定级时间与填表日期为同一天。"}
 	if len(outcome.Failed) > 0 {
 		result.Status = "fail"
 		result.Message = strings.Join(outcome.Failed, "。") + "。"

@@ -3,15 +3,18 @@ package wordtext
 import (
 	"archive/zip"
 	"encoding/xml"
+	"image"
+	_ "image/gif"
 	"io"
 	"path"
 	"strings"
 )
 
-// Picture 指明正文段落所引用的实际内嵌媒体成员。
+// Picture 指明正文段落所引用的内嵌媒体成员及本地核验状态。
 type Picture struct {
-	Paragraph int
-	Name      string
+	Paragraph     int
+	Name          string
+	VerifiedImage bool
 }
 
 type pictureRelationship struct {
@@ -41,11 +44,81 @@ func DOCXWithTablesAndPictures(source io.ReaderAt, size int64) ([]string, []Tabl
 		if element, ok := token.(xml.StartElement); ok && state.paragraph > 0 && len(pictures) < maxParagraphs {
 			recordParagraphStructure(structure, element, state)
 			if name := relations[pictureRelationshipID(element)]; name != "" {
-				pictures = append(pictures, Picture{len(state.paragraphs), name})
+				pictures = append(pictures, Picture{
+					Paragraph: len(state.paragraphs), Name: name, VerifiedImage: pictureInBodyDrawing(state, element.Name),
+				})
 			}
 		}
 	})
+	verifyDOCXPicturePayloads(archive.File, pictures)
 	return paragraphs, tables.tables, pictures, structure, err
+}
+
+// pictureInBodyDrawing 用途 核对已引用的媒体是否显示在正文绘图中。
+// 参数 state、node 为正文解析位置和图片元素。
+// 返回值 可作为正文附图证据候选时为真。
+func pictureInBodyDrawing(state *paragraphReader, node xml.Name) bool {
+	if state.checkboxes.hidesSavedValue() || insideRemovedDOCXRun(state.stack) {
+		return false
+	}
+	var picture bool
+	for i := len(state.stack) - 2; i >= state.body; i-- {
+		parent := state.stack[i]
+		if !isWordName(parent) {
+			continue
+		}
+		if parent.Local == "object" {
+			return false
+		}
+		if node.Local == "blip" && parent.Local == "drawing" ||
+			node.Local == "imagedata" && parent.Local == "pict" {
+			picture = true
+		}
+	}
+	return picture
+}
+
+// verifyDOCXPicturePayloads 用途 对正文绘图引用做有界的本地图像头校验。
+// 参数 entries 为同一归档的成员，pictures 为已定位的正文图像引用。
+// 返回值 无，只标记已核实是媒体文件的引用，原有拓扑定位仍使用关系信息。
+func verifyDOCXPicturePayloads(entries []*zip.File, pictures []Picture) {
+	const maxCheckedImages = 64
+	names := make(map[string]*zip.File)
+	for _, entry := range entries {
+		dir, name := path.Split(entry.Name)
+		if dir == "word/media/" && name != "" {
+			names[name] = entry
+		}
+	}
+	checked := make(map[string]bool)
+	for i := range pictures {
+		if !pictures[i].VerifiedImage {
+			continue
+		}
+		name := pictures[i].Name
+		verified, seen := checked[name]
+		if !seen && len(checked) < maxCheckedImages {
+			verified = hasDOCXImageHeader(names[name])
+			checked[name] = verified
+		}
+		pictures[i].VerifiedImage = verified
+	}
+}
+
+// hasDOCXImageHeader 用途 通过有界媒体头确认成员是可识别的栅格图像。
+// 参数 file 为关系指向的同一归档成员。
+// 返回值 原件图片尺寸及媒体头有效时为真。
+func hasDOCXImageHeader(file *zip.File) bool {
+	if file == nil || file.UncompressedSize64 == 0 || file.FileInfo().IsDir() {
+		return false
+	}
+	reader, err := file.Open()
+	if err != nil {
+		return false
+	}
+	defer reader.Close()
+	config, _, err := image.DecodeConfig(io.LimitReader(reader, 256<<10))
+	return err == nil && config.Width > 0 && config.Height > 0
 }
 
 // pictureRelationshipID 用途为识别原件中的内嵌绘图和旧式 VML 图像。

@@ -28,9 +28,10 @@ const auditSystemPrompt = `审核范围仅限定级报告和备案表，以及�
 缺少对比材料时，先审核现有证据，核对语意是否通顺、是否回应填报要求、前后表述是否对应。按主体、对象、时间和范围判断关联是否成立。
 认可有证据的等义表述。已证实的独立缺陷判 fail，说明原文及位置。没有已证实缺陷时，仅将证据不足的部分列为待复核，标 manual，写明须核对的材料、字段和关系。
 缺少对比材料不能证明矛盾，单件自洽也不能证明跨材料一致。
-备案表表一 05 行政区划代码仅核对实际填写值是否为 6 位数字，保留前导零，忽略分格空白。
-不得验证代码是否存在，不得与地名、单位地址、系统名录、报告或其他来源比对。位数有误时只指出填写位数和要求，无法读取时只说明该栏待核。
-仅引用 05 实际填报值，填表说明不能作为填报证据。定级报告无需复述该代码。
+仅引用实填值或原件结构证据，填表说明不得作为实填值。
+` + filingDistrictCodeRule + filingAffiliationRule + filingDatesRule + filingServiceAudienceRule +
+	filingCheckboxRule + filingCertificateRule + `
+` + filingResponsibilityContactRule + `
 
 【云场景分流】
 仅核对本轮 rules 内的事项。先根据本次对象名称、提供的服务、本次定级范围和实际责任识别场景，再核对该场景适用的字段。
@@ -52,22 +53,25 @@ type DeepSeek struct {
 }
 
 type promptSource struct {
-	BusinessSection string        `json:"businessSection,omitempty"`
-	Kind            string        `json:"kind,omitempty"`
-	RuleID          string        `json:"ruleId,omitempty"`
-	ID              string        `json:"sourceId"`
-	Category        string        `json:"category"`
-	File            string        `json:"fileName"`
-	Location        string        `json:"location"`
-	Text            string        `json:"text,omitempty"`
-	Matrix          *matrixCell   `json:"matrixCell,omitempty"`
-	Structure       *wordLocation `json:"wordStructure,omitempty"`
+	BusinessSection       string        `json:"businessSection,omitempty"`
+	Kind                  string        `json:"kind,omitempty"`
+	RuleID                string        `json:"ruleId,omitempty"`
+	ID                    string        `json:"sourceId"`
+	Category              string        `json:"category"`
+	File                  string        `json:"fileName"`
+	Location              string        `json:"location"`
+	Text                  string        `json:"text,omitempty"`
+	Matrix                *matrixCell   `json:"matrixCell,omitempty"`
+	CertificateTechnology string        `json:"certificateImageFor,omitempty"`
+	Structure             *wordLocation `json:"wordStructure,omitempty"`
 }
 
 type preparedSource struct {
-	Prompt       promptSource
-	Ref          Evidence
-	VisualStatus string
+	Prompt          promptSource
+	Ref             Evidence
+	VisualStatus    string
+	OriginalText    []Line `json:"-"`
+	CertificateSlot string `json:"-"`
 }
 
 type aiContent struct {
@@ -385,12 +389,22 @@ func validateAIItems(raw []byte, sources []preparedSource) ([]Result, error) {
 // 返回值 保留或降级为待人工核实的结果。
 func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
 	result := verifyBaseAIItem(item, index)
+	var changes []filingAdjustment
 	for _, raw := range item.Findings[:min(64, len(item.Findings))] {
 		if finding, ok := verifiedFinding(item.RuleID, raw, index); ok {
-			result.findings = mergeReviewFindings(result.findings, []reviewFinding{finding})
+			if finding.Source == "local_rules" {
+				changes = append(changes, filingAdjustment{raw.Text, finding})
+			}
+			if finding.Kind != "checked" {
+				result.findings = mergeReviewFindings(result.findings, []reviewFinding{finding})
+			}
 		}
 	}
-	return result
+	if len(item.Findings) == 0 {
+		changes = unstructuredFilingAdjustments(result, index)
+	}
+	result = reconcileFilingResult(result, changes)
+	return guardFilingCertificateStatus(result, index)
 }
 
 // verifyBaseAIItem 用途 通过主线证据门禁核验审核项或单条发现中的原文。

@@ -23,7 +23,7 @@ const documentReviewPrompt = `
 const summaryReviewPrompt = `
 本轮终审汇总定级报告、备案表及本批检出的专家意见和委托书，按 rules 输出列明的结论。fileReviews 是单件和跨材料核对结果，sources 是本轮可引用的已脱敏摘录及结构证据。
 kind=image 是经过批准的图像区域的可见观察，只能用于其 ruleId 对应的核对，图像真实性继续交人工确认。
-fileReviews 的 topologyStatus 是系统记录的图像核验状态。image_location 仅说明本地发现了内嵌图。OCR补读标签只证明可见文字。连线、边界和定级范围依据实际图像观察核对。
+fileReviews 的 topologyStatus 是系统记录的图像核验状态。image_location 仅说明本地发现了内嵌图。certificateImageFor 标记原件证明栏内已附图片，只用于证明提供情况，图片内容另按经过批准的图像观察或对应独立证明核对。OCR补读标签只证明可见文字。连线、边界和定级范围依据实际图像观察核对。
 已发现图像时依据实际状态写待送检、部分可读、未读清或请求失败。已取得观察时使用实际观察，原件存在时不要建议重新上传拓扑图。保留未验证的具体图文关系。
 先用 sources 核对单件摘要中的事实，再判断跨材料是否一致。摘要、模板说明、选项标签和文件名不能替代实际填报值。
 只引用本轮 sources 的标识。unit 是系统名录，可用于已知值对照，在 message 说明其来源，不当作材料原文引用。
@@ -54,12 +54,12 @@ object_number。先分别核对表一 14、15，再核对编号。由“级别�
 system_and_unit。先按表二 01 与报告对象名称关联同一定级对象，再比较备案表封面备案单位、表一 01、报告 R01 定级责任单位及系统绑定单位 unit.Name。简称、曾用名、下属部门只有在可证明指向同一法人时视为一致。
 分别判断表一 12 单位类型、13 行业类别的实际勾选和内容是否正确。只有可靠的勾选及同一法人的登记性质、行业证据才能认定错选或正确；单位名称关键词、系统名称和系统用途不能单独证明单位类型或行业。
 表一 02 信用代码逐一比较填报值、unit.Code 及本轮实际提供且能核实同一主体的登记查询值。缺查询结果仍做名录比对；三方不一致时写明差异来源，不猜测正确值。
-按名称、类型、行业、信用代码、表一 05 代码位数分别说明结论，保留已证实差异和准确原文位置，单列待核的值或依据。系统名录、查询值与材料原文须标明各自来源，只把实际原文放入 evidence。
-classification_date。按同一对象分别核对表三 04 定级时间、表二 08 实际投入运行日期及填表日期。系统可以先投入运行、后定级。填表日期在定级当天或之后均符合时序。填表早于定级时判 fail，首先写明错误位置和两个日期，引用备案表表三 04 及填表日期的原文。
-只有报告明确记载同口径的定级或实际投运日期时才比对。仍须独立核对备案表内日期关系。报告只写建设时间或落款、缺少模板未要求重复填报的日期时，不据此判不一致或要求补写。若备案表某日期不可读，明确指出该字段及无法核验的关系。
+表一 05 只核对四位数字（如 0576），表一 11 只核对五项中恰好勾选一项。按名称、类型、行业、信用代码、代码位数及实际勾选分别说明结论，保留已证实差异和准确原文位置，单列待核的值或依据。系统名录、查询值与材料原文须标明各自来源，只把实际原文放入 evidence。
+classification_date。按同一对象分别核对表三 04 定级时间、表二 08 实际投入运行日期及填表日期。系统可以先投入运行、后定级。同一表三 04 定级时间与填表日期必须为同一公历日期。不同日期判 fail，首先写明错误位置和两个实填日期。书写格式和空格差异不影响比对。
+只有报告明确记载同口径的定级或实际投运日期时才比对。备案表两个日期独立核对，报告缺失只影响跨材料比较。报告只写建设时间或落款、缺少模板未要求重复填报的日期时，不据此判不一致或要求补写。若备案表某日期不可读，明确指出该字段及无法核验的关系。
 seals。检查主材料与已检出的专家意见、委托书的适用签章。按文件性质、阶段及明确等级条件判断，缺少适用依据或仅有占位时列人工复核，真实性由人工判断。
-responsible_person。以定级报告 R05 直接负责的主管人员与备案表表一 08“网络安全责任部门联系人”为对应人员，优先比对两处姓名。标题表述不同但能从报告安全责任段确认人员实质承担网络安全日常落实职责时，认可该角色。
-两处姓名明确且一致时，确认人员一致；双方均写了部门或职务时再核对归属及含义。像“信息化中心负责人”和“信息化中心主任”可结合上下文认定相符，不凭字面差异判错。报告无需复述 08 的联系方式。
+responsible_person。以定级报告 R05 直接负责的主管人员与备案表表一 08“网络安全责任部门联系人”为对应人员，仅比对两处姓名。直接负责的主管人员姓名写在 R05 叙述句中时，引用关联该角色的实际原文。
+两处姓名明确且一致时，本项姓名比对通过。部门、职务、身份证号码和联系方式与本项姓名比对无关。
 姓名明确不一致时判 fail，引用 R05 和表一 08 的真实位置并分别写明姓名。仅在对应人员无法识别或真实归属有疑问时标明具体待核点。
 表一 06 单位负责人、表一 10 数据安全管理部门联系人及表六数据安全负责人按各自字段独立审核。其他岗位在 R05 未出现或与 08 姓名不同，不影响本项人员一致性结论。
 responsible_entity。对 R01 保留各责任主体子项及定级责任单位与 unit.Name 的核对结果。报告写下属部门时，先证实上级法人全称再比较。
@@ -75,7 +75,7 @@ business_description。对 R03 保留业务独立性的判断依据、正文与�
 按 R10 区分平台提供的云服务和具体业务系统提供的业务服务。仅平台或基础支撑对象核对实际或预期承载的其他定级对象，不因使用云平台要求业务系统填报云平台的全部租户和等级。
 重点把表二 04 的业务描述当作可能较简短的摘要，按同一定级对象逐项对照报告 R03 承载业务。再核对报告 R10 系统服务描述和表二 05 中明确的服务对象、用途和覆盖范围。
 摘要概括、同义表述和例举详略可视为一致。报告写了更多功能、服务对象或支撑细节时，不因表二少列举就判不一致。R10 用服务场景解释主要用途即可，不要求重复 R03 的功能清单。
-明确不同的业务用途、已声明的排除项、同口径服务对象或范围矛盾才判 fail。区分内部人员、外单位业务人员、直接公众用户与经其他系统间接受影响的人。找不到支持时用 manual，指出缺少哪条实际访问或服务路径，优先引用 businessSection 标记的出处。
+表二 05 服务对象勾选 03「两者均包括」时已表明覆盖单位内部人员和社会公众。R03 与 R10 分别描述内部人员、公众或各自功能的内容可以互补。只有同口径的明确排除才判服务对象矛盾，地理服务范围另核。区分内部人员、外单位业务人员、直接公众用户与经其他系统间接受影响的人。找不到支持时用 manual，指出缺少哪条实际访问或服务路径，优先引用 businessSection 标记的出处。
 carried_data。对 R04 保留数据类别、存储位置、数据责任、级别及使用和流转范围的核对结果，并结合 R06 核对规模。
 以同一对象及数据类别比对表六的个人信息标记、级别、存储和职责。“重要及以上”可对应报告中的重要或核心数据，不能借此推断具体级别。
 分别关联同一数据的主库存储、备份及其他用途。公有云和本单位机房可以同时存储不同数据，也可以承担同一数据的不同用途。仅在同口径的明确原文互相排斥时列出冲突，并引用双方实际位置。
@@ -94,7 +94,7 @@ protection_level。按表三 01、02、03 对照报告 R07 至 R09、R11 至 R14
 两分项可核实时核对最终等级是否取较高者，同时保留单件中已证实的分项矛盾和待复核事项。
 检出同一对象专家意见时，另比对其中实际记载的等级、评审结论和定级时间。侵害客体论证以本对象的实际数据、服务和因果关系判断。有可用对照语料时文本相似度仅作复核线索，单件不生成虚构百分比。
 filing_certificate。按表二 03、表四和报告所述技术核对适用场景，检查表内平台名称、等级、编号和证明填写。仅当云计算与大数据均明确未采用时可选 not_applicable。
-按实际角色核对表四。云服务商核对平台侧信息。云服务客户核对所用平台证明字段，平台编号和等级不能代替本系统的编号和等级。私有云仅自用按模板核对两侧，角色不清时列明待核依据。
+表四勾选以与本栏选项直接对应的原件标记为准。两类技术及证明分别核对，已定位到同一证明栏的内嵌图片认定已提供；附件名称空白无需补填，另核对内容和平台归属。按实际角色核对表四。云服务商核对平台侧信息。云服务客户核对所用平台证明字段，平台编号和等级不能代替本系统的编号和等级。私有云仅自用按模板核对两侧，角色不清时列明待核依据。
 表五各行保留有／无状态和附件名称问题的实际位置。上级部门存在、是否审核及有无指导文件各自核对。不判断单独上传的附件内容。
 
 【结论与修改建议】
@@ -772,6 +772,11 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 					if ref.Kind == "image" || ref.Kind == "image_location" {
 						entry.Prompt.Kind, entry.Prompt.RuleID = ref.Kind, check.RuleID
 					}
+					if strings.HasPrefix(ref.Kind, certificateImageKind) {
+						certificate := filingReferenceSource(owner, filingSourceReference{"filing_certificate", ref})
+						certificate.Prompt.ID = entry.Prompt.ID
+						entry = certificate
+					}
 					entry.Ref = ref
 					sources = append(sources, entry)
 					id = entry.Prompt.ID
@@ -784,6 +789,7 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 		}
 		reports = append(reports, report)
 	}
+	sources = appendFilingSources(files, sources, index)
 	sources = appendBusinessSources(files, sources, index)
 	sources = appendDateSources(files, sources, index)
 	return reports, appendReportGradeSources(files, sources, index)
@@ -938,7 +944,7 @@ func preserveVerifiedComparisons(results []Result, files []reviewedDocument) {
 	}
 }
 
-// preserveFilingDateConflicts 保留备案表明确的填表日期倒序问题。
+// preserveFilingDateConflicts 用途 保留备案表定级时间与填表日期的明确差异。
 // 参数 results 为终审结论，files 为本次审核所依据的原件。
 // 返回值 无。
 func preserveFilingDateConflicts(results []Result, files []reviewedDocument) {
@@ -951,12 +957,12 @@ func preserveFilingDateConflicts(results []Result, files []reviewedDocument) {
 			continue
 		}
 		var outcome evaluation
-		checkFilingDateOrder(&outcome, collect([]Document{file.doc})[form])
+		evaluateFilingFormDates(&outcome, []Document{file.doc})
 		if len(outcome.Failed) == 0 {
 			continue
 		}
 		confirmed := Result{RuleID: "classification_date", Status: "fail",
-			Message: outcome.Failed[0] + "。", Evidence: outcome.Evidence}
+			Message: strings.Join(outcome.Failed, "。") + "。", Evidence: outcome.Evidence}
 		if existing := results[index]; existing.Status == "fail" {
 			confirmed = mergeProvenIssues(confirmed, existing)
 			confirmed.CrossMaterial = existing.CrossMaterial
