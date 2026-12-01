@@ -191,7 +191,7 @@ func (d *DeepSeek) requestBodyWithWindow(sources []preparedSource, unit Unit, ki
 		return nil, err
 	}
 	parts := []aiContent{{Type: "text", Text: string(text)}}
-	return json.Marshal(completionInput{d.config.Model, d.config.DocumentReasoningEffort, d.outputBudget(kind),
+	return json.Marshal(completionInput{d.config.Model, d.reasoningForRules(ReviewingMaterials, documentRules(kind)), d.outputBudget(kind),
 		[]aiMessage{{"system", instructions}, {"user", parts}}, map[string]string{"type": "json_object"}})
 }
 
@@ -244,9 +244,13 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 	request.Header.Set("Content-Type", "application/json")
 	stage, _ := ctx.Value(usageStageKey).(string)
 	usage := Usage{Model: d.config.Model, Stage: stage, Outcome: "transport_error"}
-	usage.ReasoningEffort = d.config.DocumentReasoningEffort
-	if stage == SummarizingReview {
-		usage.ReasoningEffort = d.config.ReasoningEffort
+	var requestSettings struct {
+		ReasoningEffort string `json:"reasoning_effort"`
+	}
+	_ = json.Unmarshal(body, &requestSettings)
+	usage.ReasoningEffort = requestSettings.ReasoningEffort
+	if usage.ReasoningEffort == "" {
+		usage.ReasoningEffort = "high" // 未指定档位的请求使用 DeepSeek 的默认思考强度。
 	}
 	started := time.Now()
 	if observe, _ := ctx.Value(usageObserverKey).(func(context.Context, Usage)); observe != nil {

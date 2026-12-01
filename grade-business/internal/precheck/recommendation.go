@@ -51,7 +51,11 @@ func recommendReview(job Job) *Recommendation {
 	issues := summarizeAuditIssues(job)
 	recommendation.ConfirmedIssueCount = len(issues.defects)
 	recommendation.PendingIssueCount = len(issues.pending)
-	otherDefects, otherPending := recommendation.countRules(job.Checks, issues)
+	var executions []filingaudit.RuleExecution
+	if job.Coverage != nil {
+		executions = job.Coverage.RuleExecutions
+	}
+	otherDefects, otherPending := recommendation.countRules(job.Checks, executions, issues)
 	switch {
 	case len(recommendation.MissingMaterials) > 0 || len(recommendation.FailedChecks) > 0 ||
 		recommendation.ConfirmedIssueCount > 0:
@@ -67,9 +71,11 @@ func recommendReview(job Job) *Recommendation {
 }
 
 // countRules 用途 按规则目录统计结论并补充仅有规则级信息的旧结果。
-// 参数 results 为批次规则结果，issues 为已按状态展开的逐条发现。
+// 参数 results 为批次规则结果，executions 为服务端核验后的执行状态，issues 为已按状态展开的逐条发现。
 // 返回值 两类缺少独立问题明细的规则说明，按补正、待核顺序返回。
-func (recommendation *Recommendation) countRules(results []filingaudit.Result, issues auditIssueSummary) ([]string, []string) {
+func (recommendation *Recommendation) countRules(results []filingaudit.Result, executions []filingaudit.RuleExecution,
+	issues auditIssueSummary,
+) ([]string, []string) {
 	checks := make(map[string]filingaudit.Result, len(results))
 	for _, check := range results {
 		if previous, exists := checks[check.RuleID]; exists {
@@ -80,11 +86,24 @@ func (recommendation *Recommendation) countRules(results []filingaudit.Result, i
 		}
 		checks[check.RuleID] = check
 	}
+	states := make(map[string]string, len(executions))
+	for _, execution := range executions {
+		states[execution.RuleID] = execution.Status
+	}
 	var otherDefects, otherPending []string
 	for _, rule := range filingaudit.Rules() {
 		check := checks[rule.ID]
-		if check.Status == "manual" && filingaudit.IsIncompleteRuleMessage(check.Message) {
+		switch states[rule.ID] {
+		case "execution_failed":
 			check.Status = ""
+		case "insufficient_evidence":
+			if check.Status != "manual" {
+				check.Status, check.Message = "manual", ""
+			}
+		case "":
+			if check.Status == "manual" && filingaudit.IsIncompleteRuleMessage(check.Message) {
+				check.Status = ""
+			}
 		}
 		switch check.Status {
 		case "pass":

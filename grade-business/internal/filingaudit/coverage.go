@@ -7,8 +7,49 @@ import (
 
 // Coverage 记录实际审核的覆盖状态及未完成的核验范围。
 type Coverage struct {
-	Status string        `json:"status"`
-	Gaps   []CoverageGap `json:"gaps,omitempty"`
+	Status         string          `json:"status"`
+	Gaps           []CoverageGap   `json:"gaps,omitempty"`
+	RuleExecutions []RuleExecution `json:"ruleExecutions,omitempty"`
+}
+
+// RuleExecution 保存规则的实际执行结果，和模型返回成功、业务结论分别计量。
+type RuleExecution struct {
+	RuleID string `json:"ruleId"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
+}
+
+// ruleExecutions 用途 从通过校验的结果和明确缺项生成稳定的规则执行记录。
+// 参数 rules 为本次应审规则，checks 为已返回的规则结果。
+// 返回值 按规则目录排列的状态，缺结果或流程中断时记录执行失败。
+func ruleExecutions(rules []Rule, checks []Result) []RuleExecution {
+	byRule := make(map[string]Result, len(checks))
+	for _, check := range checks {
+		byRule[check.RuleID] = check
+	}
+	result := make([]RuleExecution, 0, len(rules))
+	for _, rule := range rules {
+		check := byRule[rule.ID]
+		state := "execution_failed"
+		hasProof := slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
+			return strings.TrimSpace(ref.Quote) != "" && ref.Kind != "image_location"
+		})
+		switch {
+		case check.Status == "manual" &&
+			(!IsIncompleteRuleMessage(check.Message) || strings.HasPrefix(check.Message, invalidEvidenceMessage)):
+			state = "insufficient_evidence"
+		case check.Status == "pass" && hasProof:
+			state = "checked"
+		case check.Status == "fail" && hasProof:
+			state = "issue_found"
+		case check.Status == "not_applicable" && hasProof:
+			state = "not_applicable"
+		case check.Status == "pass" || check.Status == "fail" || check.Status == "not_applicable":
+			state = "insufficient_evidence"
+		}
+		result = append(result, RuleExecution{RuleID: rule.ID, Title: rule.Title, Status: state})
+	}
+	return result
 }
 
 // CoverageGap 指向未完成核验的原件、区域和原因。
@@ -35,7 +76,7 @@ func (coverage *Coverage) Add(doc Document, location, reason string) {
 // 参数 docs、batch、checks 为原件、模型处理结果与最终核验结果，finished 表示模型完成终审。
 // 返回值 可供人工定位未覆盖范围的批次覆盖记录。
 func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished bool) *Coverage {
-	coverage := &Coverage{Status: "complete"}
+	coverage := &Coverage{Status: "complete", RuleExecutions: ruleExecutions(catalog, checks)}
 	if batch.Coverage != nil {
 		coverage.Status, coverage.Gaps = batch.Coverage.Status, slices.Clone(batch.Coverage.Gaps)
 	}

@@ -144,7 +144,7 @@ func recoverableGroupError(err error) bool {
 func assessOneGroup(ctx context.Context, store ReviewCheckpoints, scope string, group ruleGroup, done int,
 	progress groupProgress, assess groupedAssessment,
 ) ([]Result, error) {
-	key, err := fingerprint(checkpointProtocol, "rule-results", scope, group.id, group.rules, group.keywords)
+	key, err := ruleGroupCheckpointKey(scope, group)
 	if err != nil {
 		return nil, err
 	}
@@ -174,10 +174,16 @@ func assessOneGroup(ctx context.Context, store ReviewCheckpoints, scope string, 
 			}
 		}
 		items, err := assess(ctx, group, missing)
-		previous := len(accepted)
 		putRuleResults(accepted, items)
-		if store != nil && len(accepted) > previous {
-			if err := store.Save(ctx, key, BatchResult{Checks: orderedRules(accepted, rules)}); err != nil {
+		if store != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrReviewCheckpoint) {
+			verified := orderedRules(accepted, rules)
+			outcomes := ruleExecutions(rules, append(slices.Clone(items), verified...))
+			coverage := &Coverage{Status: "partial", RuleExecutions: outcomes}
+			if len(verified) == len(rules) {
+				coverage.Status = "complete"
+			}
+			checkpoint := BatchResult{Checks: verified, Coverage: coverage}
+			if err := store.Save(ctx, key, checkpoint); err != nil {
 				return nil, err
 			}
 		}
@@ -189,6 +195,13 @@ func assessOneGroup(ctx context.Context, store ReviewCheckpoints, scope string, 
 		return orderedRules(accepted, rules), modelIncomplete
 	}
 	return orderedRules(accepted, rules), nil
+}
+
+// ruleGroupCheckpointKey 用途 统一生成规则组的持久化检查点标识。
+// 参数 scope 为材料与阶段指纹，group 为参与本组的规则及取证范围。
+// 返回值 稳定的检查点指纹或编码错误。
+func ruleGroupCheckpointKey(scope string, group ruleGroup) (string, error) {
+	return fingerprint(checkpointProtocol, "rule-results", scope, group.id, group.rules, group.keywords)
 }
 
 // selectedRules 用途为从正式目录获取当前组的检查说明。

@@ -25,6 +25,10 @@ const reviewStates = {
   pending: '等待审核', reviewing: '独立审核中', retrying: '正在续审',
   reviewed: '已审核', unreadable: '未读取到可审核内容', failed: 'AI 审核失败',
 }
+const ruleExecutionLabels = {
+  checked: '已检查', issue_found: '发现问题', insufficient_evidence: '证据不足',
+  execution_failed: '执行失败', not_applicable: '不适用',
+}
 const isActive = computed(() => !latest.value?.stale && hasActiveJob.value)
 const activeMaterialCount = computed(() => latest.value?.materialReviews?.filter(item =>
   item.status === 'reviewing' || item.status === 'retrying').length ?? 0)
@@ -274,6 +278,14 @@ onBeforeUnmount(() => {
             </ul>
           </details>
           <p v-else-if="latest.coverage?.status === 'unknown'" class="hint-row">审核覆盖情况待核实，请查看原件。</p>
+          <details v-if="latest.coverage?.ruleExecutions?.length" class="material-checklist">
+            <summary>逐项审核状态</summary>
+            <ul class="finding-list">
+              <li v-for="rule in latest.coverage.ruleExecutions" :key="rule.ruleId">
+                {{ rule.title }} · {{ ruleExecutionLabels[rule.status] }}
+              </li>
+            </ul>
+          </details>
           <details v-if="latest.findings?.length" class="material-checklist">
             <summary>必传材料检查</summary>
             <ul class="finding-list">

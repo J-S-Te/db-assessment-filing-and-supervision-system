@@ -90,6 +90,11 @@ export interface Precheck {
   coverage?: {
     status: 'complete' | 'partial' | 'unknown'
     gaps?: { attachmentId?: string; fileName?: string; location?: string; reason: string }[]
+    ruleExecutions?: {
+      ruleId: string
+      title: string
+      status: 'checked' | 'issue_found' | 'insufficient_evidence' | 'execution_failed' | 'not_applicable'
+    }[]
   }
   fallbackReason?: string
   failure?: string

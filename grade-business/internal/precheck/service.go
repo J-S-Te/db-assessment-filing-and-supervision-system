@@ -387,16 +387,20 @@ func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findin
 	})
 }
 
-// scheduleTimedOutReview 用途 保留超时批次的进度，释放当前领取并安排自动续审。
+// scheduleTimedOutReview 用途 保留超时批次进度，连续无新增结果时延长等待再续审。
 // 参数 ctx、run、durations 为后台生命周期、当前领取凭据及阶段耗时。
 // 返回值 更新失败时返回数据库错误。
 func (s *Service) scheduleTimedOutReview(ctx context.Context, run *aiExecution, durations map[string]int64) error {
 	// 主动续审已经安全移交进度，只有未能移交的领取才消耗队列尝试次数。
 	_, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET attempt=GREATEST(0,attempt-1),
 		claim_token=NULL,progress_stage='',progress_started_at=NULL,
-		progress_observed_at=NULL,stage_durations_ms=$4,lease_until=clock_timestamp()+$3::integer*interval '1 second',fallback_reason=$5
+		progress_observed_at=NULL,stage_durations_ms=$4,fallback_reason=$5,
+		lease_until=clock_timestamp()+$3::integer*
+			(1 << CASE WHEN $6::boolean THEN 0 ELSE LEAST(timeout_retry_streak,3) END)*interval '1 second',
+		timeout_retry_streak=CASE WHEN $6::boolean THEN 1 ELSE LEAST(timeout_retry_streak+1,4) END
 		`+currentPrecheckClaim,
-		run.job, run.claim, int(modelTimeoutRetryDelay.Seconds()), durations, errResumeTimedOutReview.Error())
+		run.job, run.claim, int(modelTimeoutRetryDelay.Seconds()), durations, errResumeTimedOutReview.Error(),
+		run.savedRuleProgress)
 	return err
 }
 

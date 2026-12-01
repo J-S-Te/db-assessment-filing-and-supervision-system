@@ -18639,6 +18639,19 @@ components:
           required: [status]
           properties:
             status: {type: string, enum: [complete, partial, unknown]}
+            ruleExecutions:
+              type: array
+              description: 已发布批次的逐项核验状态，由服务端根据证据和流程结果生成。
+              items:
+                type: object
+                additionalProperties: false
+                required: [ruleId, title, status]
+                properties:
+                  ruleId: {type: string}
+                  title: {type: string}
+                  status:
+                    type: string
+                    enum: [checked, issue_found, insufficient_evidence, execution_failed, not_applicable]
             gaps:
               type: array
               items:

@@ -228,7 +228,7 @@ func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
 	sources []preparedSource, rules []Rule, store ReviewCheckpoints,
 ) ([]Result, error) {
 	instructions := groupedSystemPrompt(auditSystemPrompt + summaryPromptForRules(rules))
-	wire, err := json.Marshal(completionInput{d.config.Model, d.config.ReasoningEffort,
+	wire, err := json.Marshal(completionInput{d.config.Model, d.reasoningForRules(SummarizingReview, rules),
 		d.outputBudget(SummarizingReview), []aiMessage{{"system", instructions}, {"user", string(input)}},
 		map[string]string{"type": "json_object"}})
 	if err != nil {

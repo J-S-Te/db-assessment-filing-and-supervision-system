@@ -674,22 +674,21 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 	if err != nil {
 		return nil, err
 	}
-	request, err := json.Marshal(completionInput{d.config.Model, d.config.ReasoningEffort, d.outputBudget(SummarizingReview),
-		[]aiMessage{{"system", instructions + summaryPromptForRules(rules)}, {"user", string(payload)}},
-		map[string]string{"type": "json_object"}})
+	inputSpec := completionInput{d.config.Model, d.config.ReasoningEffort, d.outputBudget(SummarizingReview),
+		[]aiMessage{{"system", instructions + summaryPromptForRules(rules)}, {"user", string(original)}},
+		map[string]string{"type": "json_object"}}
+	// 按原配置计算指纹，让新档位继续复用同一证据的历史终审检查点。
+	scopeWire, err := json.Marshal(inputSpec)
+	if err != nil {
+		return nil, err
+	}
+	inputSpec.ReasoningEffort = d.reasoningForRules(SummarizingReview, rules)
+	inputSpec.Messages[1].Content = string(payload)
+	request, err := json.Marshal(inputSpec)
 	if err != nil {
 		return nil, err
 	}
 	var results []Result
-	scopeWire := request
-	if !slices.Equal(original, payload) {
-		scopeWire, err = json.Marshal(completionInput{d.config.Model, d.config.ReasoningEffort, d.outputBudget(SummarizingReview),
-			[]aiMessage{{"system", instructions + summaryPromptForRules(rules)}, {"user", string(original)}},
-			map[string]string{"type": "json_object"}})
-		if err != nil {
-			return nil, err
-		}
-	}
 	scope, err := fingerprint(checkpointProtocol, "summary", d.Profile(), scopeWire)
 	if err != nil {
 		return nil, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -163,40 +164,58 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	if err := progress(stage); err != nil {
 		return nil, err
 	}
-	scope, err := fingerprint(checkpointProtocol, "continuation", key, observations)
+	legacyScope, err := fingerprint(checkpointProtocol, "continuation", key, observations)
 	if err != nil {
 		return nil, err
 	}
-	useGroups, err := useGroupedReview(ctx, store, scope, groupInitialReview(file.doc))
+	scope := legacyScope
+	if len(forms) > 0 {
+		// 原件和规则决定是否可复用。另一个规则新增批注不应使整份跨材料检查点失效。
+		formDocs := make([]Document, 0, len(forms))
+		for _, upstream := range forms {
+			formDocs = append(formDocs, upstream.doc)
+		}
+		scope, err = fingerprint(checkpointProtocol, "cross-material", d.Profile(), followupPrompt,
+			Rules(), file.doc, formDocs, unit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var partial BatchResult
+	var resumed bool
+	if len(forms) > 0 && store != nil {
+		partial, resumed, err = store.Load(ctx, scope)
+		if err != nil {
+			return nil, err
+		}
+		if !resumed {
+			partial, resumed, err = restoreLegacyComparison(ctx, legacyScope, scope, store)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	legacyComparison := len(forms) > 0 && (strings.EqualFold(path.Ext(file.doc.FileName), ".doc") ||
+		slices.ContainsFunc(forms, func(form reviewedDocument) bool {
+			return strings.EqualFold(path.Ext(form.doc.FileName), ".doc")
+		}))
+	useGroups, err := useGroupedReview(ctx, store, scope, resumed || legacyComparison || groupInitialReview(file.doc))
 	if err != nil {
 		return nil, err
 	}
 	if useGroups {
-		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store)
+		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, partial.Checks)
 	}
 	own, truncated := prepareAISources(file.doc)
-	initial, err := d.requestBody(own, unit, file.doc.Kind, truncated)
-	if err != nil {
-		return nil, err
-	}
-	var request completionInput
-	if err := json.Unmarshal(initial, &request); err != nil {
-		return nil, err
-	}
-	previous, err := json.Marshal(struct {
-		Items []aiItem `json:"items"`
-	}{historyItems(file.checks, own)})
-	if err != nil {
-		return nil, err
-	}
 	inputs, sources := comparisonInput(own, observations, forms)
 	body, err := json.Marshal(inputs)
 	if err != nil {
 		return nil, err
 	}
-	request.Messages[0].Content = auditSystemPrompt + documentReviewPrompt + documentSpecialtyPrompt(file.doc.Kind) + followupPrompt
-	request.Messages = append(request.Messages, aiMessage{"assistant", string(previous)}, aiMessage{"user", string(body)})
-	wire, err := json.Marshal(request)
+	if len(forms) > 0 && len(body) > 24<<10 {
+		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, nil)
+	}
+	wire, err := d.followupWire(file, nil, catalog, unit, own, truncated, body, stage)
 	if err != nil {
 		return nil, err
 	}
@@ -206,13 +225,58 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		checks, validationErr = validateFollowup(raw, sources, len(forms) > 0)
 		return hasInvalidReviewEvidence(checks), validationErr
 	})
-	if ctx.Err() == nil && (errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout)) {
-		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store)
+	if len(forms) > 0 && (err == nil || recoverableGroupError(err) || IsReviewTimeout(err)) {
+		accepted := make(map[string]Result, len(checks))
+		putRuleResults(accepted, checks)
+		partial.Checks = orderedRules(accepted, catalog)
+		partial.Coverage = &Coverage{Status: "partial", RuleExecutions: ruleExecutions(catalog, checks)}
+		if len(accepted) == len(catalog) {
+			partial.Coverage.Status = "complete"
+		}
+		if store != nil {
+			if saveErr := store.Save(ctx, scope, partial); saveErr != nil {
+				return nil, saveErr
+			}
+		}
+		if ctx.Err() == nil && (err != nil || len(accepted) != len(catalog)) {
+			return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, partial.Checks)
+		}
+	}
+	if len(forms) == 0 && ctx.Err() == nil && (errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout)) {
+		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, nil)
 	}
 	if err != nil {
 		return nil, err
 	}
 	return preserveInitialChecks(file.checks, checks), nil
+}
+
+// restoreLegacyComparison 用途 旧版按完整续审输入保存的规则组在同一证据范围下继续复用。
+// 参数 ctx 为任务上下文，legacyScope、scope 为新旧比对指纹，store 为当前备案批次的检查点。
+// 返回值 已核验的规则组结果、是否曾执行分组及读取或持久化错误。
+func restoreLegacyComparison(ctx context.Context, legacyScope, scope string,
+	store ReviewCheckpoints,
+) (BatchResult, bool, error) {
+	grouped, err := useGroupedReview(ctx, store, legacyScope, false)
+	if err != nil || !grouped {
+		return BatchResult{}, false, err
+	}
+	accepted := make(map[string]Result, len(catalog))
+	for _, group := range auditRuleGroups {
+		key, err := ruleGroupCheckpointKey(legacyScope, group)
+		if err != nil {
+			return BatchResult{}, false, err
+		}
+		cached, hit, err := store.Load(ctx, key)
+		if err != nil {
+			return BatchResult{}, false, err
+		}
+		if hit {
+			putRuleResults(accepted, cached.Checks)
+		}
+	}
+	partial := BatchResult{Checks: orderedRules(accepted, catalog)}
+	return partial, true, store.Save(ctx, scope, partial)
 }
 
 // comparisonInput 用途为设定续审输入，并为备案表来源分配与报告互不冲突的编号。
@@ -402,7 +466,11 @@ func checkedComparison(item aiItem, index map[string]preparedSource) (Result, er
 // 参数 initial、updated 为同一材料的前后两轮结果，顺序均来自规则目录。
 // 返回值 合并后的已核验结果。
 func preserveInitialChecks(initial, updated []Result) []Result {
-	for index, check := range initial {
+	for _, check := range initial {
+		index := slices.IndexFunc(updated, func(item Result) bool { return item.RuleID == check.RuleID })
+		if index < 0 {
+			continue
+		}
 		updated[index].findings = mergeReviewFindings(updated[index].findings, check.findings)
 		next := updated[index]
 		if check.Status != "fail" {
