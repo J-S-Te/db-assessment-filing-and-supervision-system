@@ -79,7 +79,7 @@ func (d *DeepSeek) reviewDocumentGroups(ctx context.Context, doc Document, unit 
 ) (BatchResult, error) {
 	checks, err := assessGroups(ctx, store, scope, documentRules(doc.Kind), progress,
 		func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
-			return assessSplittableGroup(callCtx, group, rules, scope, store,
+			return assessSplittableGroup(callCtx, group, rules, scope, store, false,
 				func(ctx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
 					return d.requestDocumentGroup(ctx, doc, unit, group, rules, store)
 				})
@@ -94,11 +94,12 @@ func (d *DeepSeek) reviewDocumentGroups(ctx context.Context, doc Document, unit 
 	return review, err
 }
 
-// assessSplittableGroup 用途 当单件或跨材料规则组超时或截断时，缩小到未完成的单条规则。
-// 参数 ctx、group、rules、scope、store、assess 为任务、组、待审规则、阶段指纹、检查点和模型调用。
+// assessSplittableGroup 用途 为可恢复错误、无效证据和跨材料漏项补审未完成规则。
+// 参数 ctx、group、rules、scope、store 为任务、规则组、待审规则、阶段指纹和检查点。
+// 参数 splitMissing 控制是否拆分合法但缺项的回包，assess 执行模型核验。
 // 返回值 已核验的规则结果及未完成的原因。
 func assessSplittableGroup(ctx context.Context, group ruleGroup, rules []Rule, scope string,
-	store ReviewCheckpoints, assess groupedAssessment,
+	store ReviewCheckpoints, splitMissing bool, assess groupedAssessment,
 ) ([]Result, error) {
 	if len(rules) == 1 {
 		return assess(ctx, group, rules)
@@ -117,12 +118,23 @@ func assessSplittableGroup(ctx context.Context, group ruleGroup, rules []Rule, s
 	}
 	if !split {
 		partial.Checks, err = assess(ctx, group, rules)
-		if !IsReviewTimeout(err) && !errors.Is(err, modelOutputLimit) {
+		if ctx.Err() != nil {
+			return partial.Checks, ctx.Err()
+		}
+		needsSplit := recoverableGroupError(err) || IsReviewTimeout(err)
+		if err == nil {
+			needsSplit = hasInvalidReviewEvidence(partial.Checks) ||
+				splitMissing && !reusableRuleChecks(partial.Checks, rules)
+		}
+		if !needsSplit {
 			return partial.Checks, err
 		}
 		if store != nil {
-			if err := store.Save(ctx, splitKey, partial); err != nil {
-				return partial.Checks, err
+			accepted := make(map[string]Result, len(rules))
+			putRuleResults(accepted, partial.Checks)
+			checkpoint := BatchResult{Checks: orderedRules(accepted, rules)}
+			if err := store.Save(ctx, splitKey, checkpoint); err != nil {
+				return checkpoint.Checks, err
 			}
 		}
 	}
@@ -399,7 +411,7 @@ func (d *DeepSeek) continueGroups(ctx context.Context, file reviewedDocument, fo
 	}
 	checks, err := assessGroups(ctx, store, scope, remaining, nil,
 		func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
-			return assessSplittableGroup(callCtx, group, rules, scope, store,
+			return assessSplittableGroup(callCtx, group, rules, scope, store, len(forms) > 0,
 				func(ctx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
 					return d.requestFollowupGroup(ctx, file, forms, unit, observations, stage, store, group, rules)
 				})
