@@ -288,7 +288,13 @@ func (model *checkpointTimeoutProbe) AssessWithCheckpoints(ctx context.Context,
 // 返回值 无。
 func TestCheckpointTimeoutRetriesUntilSuccess(t *testing.T) {
 	pool := isolatedPool(t)
-	const filing = "00000000-0000-4000-8000-100000000003"
+	var filing string
+	if err := pool.QueryRow(t.Context(), `INSERT INTO business_cases
+		(kind,number,system_name,organization_name,assessment_org,level)
+		VALUES ('filing','AI-TIMEOUT','测试系统','测试单位','测试机构','2')
+		RETURNING id::text`).Scan(&filing); err != nil {
+		t.Fatal(err)
+	}
 	service := New(pool, func(ctx context.Context, _ string) (Snapshot, error) {
 		return Snapshot{Revision: 1}, ctx.Err()
 	}, func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error) {

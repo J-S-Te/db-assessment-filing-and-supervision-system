@@ -213,7 +213,7 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	}
 }
 
-// assertOperatorFilingWithoutInstitution 验证无机构首报、补正及后续变更和注销。
+// assertOperatorFilingWithoutInstitution 用途 验证无机构首报、补正及后续变更和注销。
 // 参数 t、handler 为隔离测试与实际路由，四个 Cookie 为已完成登录的业务角色。
 // 返回值 无，任一步未进入预期状态或发生机构串读时测试失败。
 func assertOperatorFilingWithoutInstitution(t *testing.T, handler http.Handler,
@@ -247,14 +247,16 @@ func assertOperatorFilingWithoutInstitution(t *testing.T, handler http.Handler,
 	decision["decision"], decision["expectedVersion"] = "approve", draft.Version+6
 	delete(decision, "comment")
 	hit(regulator, "POST", review, decision, 200)
-	decision["filingNumber"], decision["expectedVersion"] = "BA-ACCESS-OPTIONAL", draft.Version+7
+	decision["expectedVersion"] = draft.Version + 7
+	decision["filingIndustry"] = "其他"
 	hit(regulator, "POST", review, decision, 200)
 	var detail struct {
 		Number, Status, AssessmentOrg string
 		AssessmentOrgOptional         bool
 	}
 	body = hit(operator, "GET", local, nil, 200).Body.Bytes()
-	if err := json.Unmarshal(body, &detail); err != nil || detail.Number != "BA-ACCESS-OPTIONAL" ||
+	if err := json.Unmarshal(body, &detail); err != nil || len(detail.Number) != 17 ||
+		!strings.HasPrefix(detail.Number, "33080099") ||
 		detail.Status != "approved" || detail.AssessmentOrg != "" || !detail.AssessmentOrgOptional {
 		t.Fatalf("无测评机构的首报终审结果错误：%s", body)
 	}
@@ -384,10 +386,10 @@ func assertOperatorFilingNotice(t *testing.T, hit requestAccess, operator *http.
 
 // assertOperatorFilingWorkflow 用途 通过三端会话验证首报、核实行业和正式回执。
 // 参数 t、handler 为隔离测试会话和真实路由，admin、regulator、institution、operator 为四种角色会话。
-// 返回值 无。
+// 返回值 终审通过的同一备案标识，供后续跨角色办理。
 func assertOperatorFilingWorkflow(t *testing.T, handler http.Handler,
 	admin, regulator, institution, operator *http.Cookie,
-) {
+) string {
 	t.Helper()
 	hit := accessRequest(t, handler)
 	const collection = "/api/v1/operator/filings"
@@ -418,6 +420,7 @@ func assertOperatorFilingWorkflow(t *testing.T, handler http.Handler,
 	if !strings.Contains(receipt, "审核通过回执") || !strings.Contains(receipt, "当前备案编号："+number) {
 		t.Fatalf("最终回执未显示已分配编号: %s", receipt)
 	}
+	return draft.ID
 }
 
 // checkFilingNumberReview 用途 核对管理端行业核实、正式发号和审批后的运营者可见状态。
