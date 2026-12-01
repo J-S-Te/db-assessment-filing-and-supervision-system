@@ -105,11 +105,14 @@ func (h endpoint) listRecords(w http.ResponseWriter, r *http.Request, scoped boo
 	respond(w, http.StatusOK, result, err)
 }
 
-// detail 处理现有记录详情读取。
+// detail 用途 读取监管业务详情及待发号备案可确认的行业。
 // 参数 w 为响应对象，r 为携带业务记录标识的请求。
 // 返回值 无。
 func (h endpoint) detail(w http.ResponseWriter, r *http.Request) {
 	result, err := h.service.detail(r.Context(), h.kind, r.PathValue("id"))
+	if err == nil && h.kind == filing && result.Status == pendingFinal && result.Number == "" {
+		result.FilingIndustryOptions = filingIndustryOptions()
+	}
 	respond(w, http.StatusOK, result, err)
 }
 
@@ -139,7 +142,7 @@ func (h endpoint) update(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, result, err)
 }
 
-// decodeForm 使用对应操作的结构解码，并只允许该表单所需的请求字段。
+// decodeForm 用途 使用对应业务表单的白名单解码和校验。
 // 参数 w 为响应对象，r 为业务表单请求，updating 表示是否需要已有版本。
 // 返回值 数据库写入字段、预期版本，或无效参数错误。
 func (h endpoint) decodeForm(w http.ResponseWriter, r *http.Request, updating bool) (saveFields, int64, error) {
@@ -151,7 +154,7 @@ func (h endpoint) decodeForm(w http.ResponseWriter, r *http.Request, updating bo
 		if httpx.Decode(w, r, &input) != nil {
 			return saveFields{}, 0, ErrInvalid
 		}
-		result, err := filingFields(input)
+		result, err := parseFilingFields(input, false, true)
 		return result, 0, err
 	}
 	var input reportInput
@@ -202,11 +205,11 @@ func (h endpoint) submit(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, result, err)
 }
 
-// review 应用初审、终审或退回补正决定。
-// 参数 w 为响应对象，r 为携带决定、已读版本和可选意见的请求。
+// review 用途 应用初审、终审或退回补正决定，受理待发号备案的行业确认。
+// 参数 w 为响应对象，r 携带决定、已读版本及可选意见或行业确认。
 // 返回值 无。
 func (h endpoint) review(w http.ResponseWriter, r *http.Request) {
-	input, err := decodeReviewAction(w, r, false)
+	input, err := parseReviewAction(w, r, false, h.kind == filing)
 	if err != nil {
 		respondError(w, err)
 		return
@@ -243,11 +246,16 @@ func respond(w http.ResponseWriter, status int, result any, err error) {
 // 返回值 无。
 func respondError(w http.ResponseWriter, err error) {
 	var missing policyMaterialMissing
+	var industry filingIndustryUnverified
 	switch {
 	case errors.Is(err, ErrNotFound):
 		httpx.Error(w, http.StatusNotFound, "not_found", "未找到对应的业务记录或材料。")
-	case errors.Is(err, errFilingNumberRequired):
-		httpx.Error(w, http.StatusBadRequest, "filing_number_required", "请填写正式备案编号后确认终审通过。")
+	case errors.As(err, &industry):
+		httpx.Error(w, http.StatusBadRequest, "filing_industry_unverified", industry.Error())
+	case errors.Is(err, errFilingNumberAutomatic):
+		httpx.Error(w, http.StatusBadRequest, "filing_number_automatic", err.Error())
+	case errors.Is(err, errFilingSerialExhausted):
+		httpx.Error(w, http.StatusConflict, "filing_serial_exhausted", err.Error())
 	case errors.Is(err, ErrDuplicate):
 		httpx.Error(w, http.StatusConflict, "duplicate_number", "该编号已存在，可核对并修改。")
 	case errors.Is(err, errWithdrawalPending):

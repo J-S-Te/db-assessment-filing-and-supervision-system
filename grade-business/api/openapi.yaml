@@ -1182,7 +1182,10 @@ paths:
         format: uuid
     post:
       operationId: reviewFiling
-      description: 有权办理该备案的监管账号可依次完成初审和终审，系统分别记录两次办理。
+      description: >-
+        有权办理该备案的监管账号可依次完成初审和终审，系统分别记录两次办理。
+        待分配编号的备案终审时使用已保存的行业类型自动发号。
+        行业为空、待核实或无对应行业码时返回 filing_industry_unverified，监管可核实后再提交。
       responses:
         '200':
           description: 业务操作结果
@@ -18004,7 +18007,10 @@ components:
         filingNumber:
           type: string
           maxLength: 80
-          description: 终审可确认或替换预填编号。没有预填编号的待分配备案终审时必填。
+          description: 用于终审确认或替换已有预填编号。待分配编号由终审自动生成。
+        filingIndustry:
+          type: string
+          description: 仅用于待发号备案的监管终审。原行业无法发号时提交人工核实的行业名称。
         expectedVersion:
           type: integer
           format: int64
@@ -18246,7 +18252,6 @@ components:
       type: object
       additionalProperties: false
       required:
-      - number
       - systemName
       - organizationName
       - assessmentOrg
@@ -18255,6 +18260,7 @@ components:
         classificationAssessment: {$ref: "#/components/schemas/ClassificationInput"}
         number:
           type: string
+          description: 备案编号可留空，由终审自动生成。
         systemName:
           type: string
         organizationName:
@@ -18282,7 +18288,7 @@ components:
         classificationAssessment: {$ref: "#/components/schemas/ClassificationInput"}
         number:
           type: string
-          description: 通常必填。预填编号可清空，运营者首报待分配编号时省略。
+          description: 预填编号可清空，待分配编号时可省略。已占用正式编号时保留原有编辑约束。
         systemName:
           type: string
         organizationName:
@@ -18319,11 +18325,11 @@ components:
           description: 监管端备案列表中当前材料和规则版本的预审任务状态，未发起时省略
         industryType:
           type: string
-          description: 监管端备案列表中当前材料和规则版本的完成批次所核实的行业类别，未确认时省略。
+          description: 监管端备案列表中已保存的行业类别，由已核实的 AI 预审结果写入，后续预审保持该值。未确认时省略。
         industryStatus:
           type: string
           enum: [verified, manual]
-          description: 当前行业的核验状态，没有结构化结论时省略。
+          description: 已保存行业标为已核实。尚未保存行业时，采用当前批次的待核实状态。
         version:
           type: integer
           minimum: 1
@@ -18370,6 +18376,10 @@ components:
       - allowedActions
       properties:
         filingNumberProvisional: {type: boolean, description: 当前编号为预填且尚未占用正式编号。}
+        filingIndustryOptions:
+          type: array
+          items: {type: string}
+          description: 监管终审待发号时可供人工核实的行业名称。
         classificationAssessment: {$ref: "#/components/schemas/ClassificationAssessment"}
         policyMaterials: {type: array, items: {$ref: "#/components/schemas/FilingMaterialRule"}}
         cancelledAt:
@@ -18642,10 +18652,10 @@ components:
                   reason: {type: string}
         fallbackReason:
           type: string
-          description: 部分终审结果已保留或本次已执行本地规则时的说明
+          description: 等待自动续审、保留部分审核结果或执行本地规则时的说明
         progressStage:
           type: string
-          description: 预审执行中的当前阶段
+          description: 预审执行中的当前阶段，等待自动续审时省略
           enum: [materials, deepseek, deepseek_compare, deepseek_vision, deepseek_summary, local_rules, fallback]
         stageStartedAt:
           type: string

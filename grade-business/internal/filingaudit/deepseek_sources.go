@@ -20,6 +20,8 @@ type Image struct {
 	Data     []byte
 }
 
+const groupedSourceTextBudget = 12 << 10
+
 var personalPhone = regexp.MustCompile(`\b1[3-9][0-9]{9}\b`)
 
 // maskPersonalData 替换文本中的身份证号码并隐去手机号中间字段。
@@ -46,7 +48,7 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 	var sources, derived []preparedSource
 	remaining := 24 << 10
 	if group != nil {
-		remaining = 12 << 10
+		remaining = groupedSourceTextBudget
 	}
 	refs := filingSourceReferences(doc)
 	for _, ref := range refs {
@@ -98,6 +100,9 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 		if group != nil {
 			entry.Prompt.ID = "G" + strconv.Itoa(index+1)
 			related := grades[index] && group.id == "protection"
+			if doc.Kind == form && slices.Contains(group.rules, "system_and_unit") {
+				related = related || strings.Contains(text, "行业") || selectedIndustry.MatchString(text)
+			}
 			if index > 0 && group.id != "business" && line.Matrix == nil && business[index] == "" {
 				related = related || containsOne(comparable(lines[index-1]), group.keywords)
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -34,27 +35,34 @@ const groupedReviewPrompt = `
 evidence 最多 4 条。来源本身是短句时仅返回 sourceId。长段落补充可定位的连续原文 quote。跨材料矛盾的 comparisons 始终附双方原文短句。避免重复引用同一原文。
 已知不同出处时分别保留。资料不足时指出待补的原文或字段。以完整 JSON 结束。`
 
-const longReportBytes = 16 << 10
+const longReviewTextBytes = 16 << 10
 
 type groupProgress func(label string, done, total int) error
 
 type groupedAssessment func(context.Context, ruleGroup, []Rule) ([]Result, error)
 
-// isLongReport 用途为判断定级报告是否直接按规则发送，避免长报告整卷消耗输出预算。
-// 参数 doc 为解析后的原件。
-// 返回值 达到分组阈值的定级报告返回真。
-func isLongReport(doc Document) bool {
-	if doc.Kind != report {
-		return false
-	}
+// isLongReviewText 用途 识别正文较长、需要控制单次审核范围的材料。
+// 参数 doc 为已经解析的原件。
+// 返回值 原文大小达到阈值时为真。
+func isLongReviewText(doc Document) bool {
 	size := 0
 	for _, line := range doc.Lines {
 		size += len(line.Text)
-		if size >= longReportBytes {
+		if size >= longReviewTextBytes {
 			return true
 		}
 	}
 	return false
+}
+
+// groupInitialReview 用途 避免长主材料和旧版 Word 备案表直接发起整份审核。
+// 参数 doc 为已经解析的原件。
+// 返回值 单件首轮应按规则分组时为真。
+func groupInitialReview(doc Document) bool {
+	if doc.Kind == form && len(doc.Lines) != 0 && strings.EqualFold(path.Ext(doc.FileName), ".doc") {
+		return true
+	}
+	return (doc.Kind == form || doc.Kind == report) && isLongReviewText(doc)
 }
 
 // groupedRouteKey 用途为标识某份材料或某个阶段已经进入分组路径。
@@ -64,7 +72,7 @@ func groupedRouteKey(scope string) (string, error) {
 	return fingerprint(checkpointProtocol, "grouped-route", scope)
 }
 
-// useGroupedReview 用途为让长报告直接分组，已进入分组的任务续跑时走原分组路径。
+// useGroupedReview 用途 让适合分组的材料直接分组，续跑时沿用已保存的分组路径。
 // 参数 ctx、store、scope、planned 为上下文、检查点、阶段指纹和本次预先确定的分组条件。
 // 返回值 是否启用分组，及检查点读取错误。
 func useGroupedReview(ctx context.Context, store ReviewCheckpoints, scope string, planned bool) (bool, error) {
@@ -80,11 +88,10 @@ func useGroupedReview(ctx context.Context, store ReviewCheckpoints, scope string
 }
 
 // assessGroups 用途为执行固定规则组并按正式目录合并，只补跑尚无有效结果的规则。
-// 参数 ctx、store、scope、rules、progress、assess 为上下文、检查点、阶段指纹、目标规则、可选进度和分组审核器，
-// continueOnTimeout 表示终审的独立分组可在单组请求超时后继续。
+// 参数 ctx、store、scope、rules、progress、assess 为上下文、检查点、阶段指纹、目标规则、可选进度和分组审核器。
 // 返回值 按目录排序的有效规则结果，覆盖不完整时附带错误。
 func assessGroups(ctx context.Context, store ReviewCheckpoints, scope string, rules []Rule,
-	progress groupProgress, continueOnTimeout bool, assess groupedAssessment,
+	progress groupProgress, assess groupedAssessment,
 ) ([]Result, error) {
 	if store != nil {
 		key, err := groupedRouteKey(scope)
@@ -113,7 +120,7 @@ func assessGroups(ctx context.Context, store ReviewCheckpoints, scope string, ru
 		items, err := assessOneGroup(ctx, store, scope, group, len(out), progress, assess)
 		putRuleResults(out, items)
 		if err != nil {
-			if !recoverableGroupError(err, continueOnTimeout) {
+			if !recoverableGroupError(err) {
 				deferred = err
 				break
 			}
@@ -124,11 +131,11 @@ func assessGroups(ctx context.Context, store ReviewCheckpoints, scope string, ru
 }
 
 // recoverableGroupError 用途为判断当前错误是否允许继续核对独立分组。
-// 参数 err 为本组执行错误，continueOnTimeout 表示单次模型超时后是否继续。
+// 参数 err 为本组执行错误。
 // 返回值 可以继续其他组时为真。
-func recoverableGroupError(err error, continueOnTimeout bool) bool {
+func recoverableGroupError(err error) bool {
 	return errors.Is(err, modelOutputLimit) || errors.Is(err, modelInvalid) ||
-		errors.Is(err, modelIncomplete) || continueOnTimeout && errors.Is(err, modelTimeout)
+		errors.Is(err, modelIncomplete) || errors.Is(err, modelTimeout)
 }
 
 // assessOneGroup 用途为复用本组的已核验项，并将 JSON 缺项限定到下一次请求。

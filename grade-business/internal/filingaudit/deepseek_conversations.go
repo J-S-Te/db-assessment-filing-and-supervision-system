@@ -164,7 +164,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	if err != nil {
 		return nil, err
 	}
-	useGroups, err := useGroupedReview(ctx, store, scope, isLongReport(file.doc))
+	useGroups, err := useGroupedReview(ctx, store, scope, groupInitialReview(file.doc))
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +203,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		checks, validationErr = validateFollowup(raw, sources, len(forms) > 0)
 		return hasInvalidReviewEvidence(checks), validationErr
 	})
-	if errors.Is(err, modelOutputLimit) {
+	if ctx.Err() == nil && (errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout)) {
 		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store)
 	}
 	if err != nil {

@@ -53,8 +53,9 @@ func TestOperatorFilingDirectSubmission(t *testing.T) {
 	resubmitted := readResponse[mutation](t,
 		requestJSON(handler, "POST", operatorPath+"/submit"+own, versionInput{returnedItem.Version + 1}), 200)
 	initial := readResponse[mutation](t, reviewRequest(regulator, admin, approve, "", resubmitted.Version), 200)
+	setFilingNumberIndustry(t, service.db, item.ID, "其他")
 	final := readResponse[mutation](t, requestJSON(regulator, "POST", admin+"/review-actions", reviewInput{
-		versionInput: versionInput{initial.Version}, Decision: approve, FilingNumber: "DIRECT-001",
+		versionInput: versionInput{initial.Version}, Decision: approve,
 	}), 200)
 	if final.Status != approved {
 		t.Fatalf("单份文档应能完成终审：%+v", final)

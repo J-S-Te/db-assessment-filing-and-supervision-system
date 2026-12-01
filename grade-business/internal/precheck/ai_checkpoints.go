@@ -25,7 +25,6 @@ type aiExecution struct {
 	service            *Service
 	job, filing, claim string
 	revision, policy   int64
-	attempt            int
 	unit               filingaudit.Unit
 	unitKey            string
 	force              bool

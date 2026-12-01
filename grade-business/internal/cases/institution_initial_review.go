@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"grade-business/internal/access"
 	"grade-business/internal/httpx"
@@ -66,14 +67,25 @@ func initialReviewActions(status string, institution bool) []string {
 	return []string{}
 }
 
-// decodeReviewAction 校验监管端和机构端共用的审核决定请求。
+// decodeReviewAction 用途 校验备案申请和机构入口的审核决定请求。
 // 参数 w、r 为审核请求与响应，allowWithdraw 表示该入口是否支持已有撤回命令。
 // 返回值 已校验的请求对象及无效输入错误。
 func decodeReviewAction(w http.ResponseWriter, r *http.Request, allowWithdraw bool) (reviewInput, error) {
+	return parseReviewAction(w, r, allowWithdraw, false)
+}
+
+// parseReviewAction 用途 按办理入口校验动作、版本及允许的行业确认字段。
+// 参数 w、r 为审核响应与请求，allowWithdraw 和 allowFilingIndustry 指定入口支持的选项。
+// 返回值 已校验的审核请求或参数错误。
+func parseReviewAction(w http.ResponseWriter, r *http.Request, allowWithdraw, allowFilingIndustry bool) (reviewInput, error) {
 	var input reviewInput
 	if httpx.Decode(w, r, &input) != nil || input.ExpectedVersion < 1 {
 		return reviewInput{}, ErrInvalid
 	}
+	if input.FilingIndustry != "" && !allowFilingIndustry {
+		return reviewInput{}, ErrInvalid
+	}
+	input.FilingIndustry = strings.TrimSpace(input.FilingIndustry)
 	if input.Decision != approve && input.Decision != returnForFix &&
 		!(allowWithdraw && input.Decision == withdrawApplication) {
 		return reviewInput{}, ErrInvalid

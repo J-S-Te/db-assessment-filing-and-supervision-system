@@ -22,10 +22,12 @@ let request: AbortController | undefined
 const now = ref(Date.now())
 let elapsedTimer: ReturnType<typeof setInterval> | undefined
 const reviewStates = {
-  pending: '等待审核', reviewing: '独立审核中', retrying: '达到输出上限，正在重试',
+  pending: '等待审核', reviewing: '独立审核中', retrying: '正在续审',
   reviewed: '已审核', unreadable: '未读取到可审核内容', failed: 'AI 审核失败',
 }
 const isActive = computed(() => !latest.value?.stale && hasActiveJob.value)
+const activeMaterialCount = computed(() => latest.value?.materialReviews?.filter(item =>
+  item.status === 'reviewing' || item.status === 'retrying').length ?? 0)
 const progress = computed(() => precheckProgress(latest.value, now.value))
 const timingLabels = {
   queued: '排队', materials: '读取材料', deepseek: '主材料及适用附件独立审核',
@@ -208,6 +210,9 @@ onBeforeUnmount(() => {
               已返回 {{ latest.checks.length }} 条规则结果
             </span>
             <span v-else-if="progress.count" class="precheck-progress-count">
+              <template v-if="latest.progressStage === 'deepseek' && activeMaterialCount">
+                审核中 {{ activeMaterialCount }} 份 ·
+              </template>
               已处理 {{ progress.count.processed }} / {{ progress.count.total }} 份
             </span>
           </div>

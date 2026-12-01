@@ -193,6 +193,7 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	batchModel := *d
 	batchModel.slots = make(chan struct{}, maxConcurrentModelRequests)
 	d = &batchModel
+	store = serializeReviewCheckpoints(store)
 	if progress == nil {
 		progress = func(string, []MaterialReview, int) error { return nil }
 	}
@@ -271,7 +272,17 @@ type documentReviewResult struct {
 	index        int
 	checks       []Result
 	industryType string
+	totalRules   int
 	err          error
+}
+
+type documentReviewEvent struct {
+	index          int
+	status         string
+	activeGroup    string
+	completedRules int
+	totalRules     int
+	result         *documentReviewResult
 }
 
 // reviewDocuments 用途 并行发出单件模型请求，由当前执行者按输入顺序记录状态、缓存和终审输入。
@@ -284,6 +295,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	defer func() { cancel(); workers.Wait() }()
+	store = serializeReviewCheckpoints(store)
 	if observe, ok := ctx.Value(usageObserverKey).(func(context.Context, Usage)); ok && observe != nil {
 		var observeLock sync.Mutex
 		ctx = WithUsageObserver(ctx, func(callCtx context.Context, usage Usage) {
@@ -292,30 +304,37 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 			observe(callCtx, usage)
 		})
 	}
-	completed := make(chan documentReviewResult, maxConcurrentModelRequests)
+	events := make(chan documentReviewEvent, maxConcurrentModelRequests*2)
 	states := make([]MaterialReview, len(docs))
 	verified := make([]reviewedDocument, len(docs))
-	queue := make([]int, len(docs))
-	attempts := make([]int, len(docs))
-	grouped := make([]int, 0, len(docs))
+	queue := make([]int, 0, len(docs))
+	prioritized := make([]bool, len(docs))
 	for i, doc := range docs {
-		queue[i] = i
 		states[i] = materialOutcome(doc, nil, nil)
 		states[i].Status = "pending"
+	}
+	for _, kind := range []string{form, report} {
+		for index, doc := range docs {
+			if doc.Kind == kind {
+				queue = append(queue, index)
+				prioritized[index] = true
+				break
+			}
+		}
+	}
+	for index := range docs {
+		if !prioritized[index] {
+			queue = append(queue, index)
+		}
 	}
 	if err := progress(ReviewingMaterials, states, len(docs)); err != nil {
 		return nil, err
 	}
 	var reviewErr error
 	for next, active := 0, 0; next < len(queue) || active > 0; {
-		var slot chan struct{}
-		if next < len(queue) && active < maxConcurrentModelRequests {
+		for next < len(queue) && active < maxConcurrentModelRequests {
 			index := queue[next]
-			var cache ReviewCheckpoints
-			if attempts[index] == 0 {
-				cache = store
-			}
-			cached, hit, err := loadDocumentReview(ctx, cache, keys, index, docs[index].Kind)
+			cached, hit, err := loadDocumentReview(ctx, store, keys, index, docs[index].Kind)
 			if err != nil {
 				return nil, err
 			}
@@ -327,62 +346,59 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 				next++
 				continue
 			}
-			if attempts[index] == 0 {
-				useGroups, err := useGroupedReview(ctx, store, documentScope(keys, index), isLongReport(docs[index]))
-				if err != nil {
-					return nil, err
-				}
-				if useGroups {
-					grouped = append(grouped, index)
-					next++
-					continue
-				}
+			grouped, err := useGroupedReview(ctx, store, documentScope(keys, index), groupInitialReview(docs[index]))
+			if err != nil {
+				return nil, err
 			}
-			slot = d.slots
+			states[index].Status = "reviewing"
+			batch.Materials = slices.Clone(states)
+			if err := progress(ReviewingMaterials, batch.Materials, len(docs)); err != nil {
+				return nil, err
+			}
+			next++
+			active++
+			workers.Go(func() {
+				result := d.reviewOneDocument(ctx, index, docs[index], unit, grouped,
+					documentScope(keys, index), store, events)
+				select {
+				case events <- documentReviewEvent{index: index, result: &result}:
+				case <-ctx.Done():
+				}
+			})
+		}
+		if active == 0 {
+			continue
 		}
 		select {
 		case <-ctx.Done():
 			return verified, ctx.Err()
-		case slot <- struct{}{}:
-			if store != nil {
-				if err := store.BeforeRequest(ctx); err != nil {
-					<-slot
+		case event := <-events:
+			if event.result == nil {
+				state := &states[event.index]
+				if event.status != "" {
+					state.Status = event.status
+				}
+				state.ActiveGroup = event.activeGroup
+				state.CompletedRules = event.completedRules
+				state.TotalRules = event.totalRules
+				batch.Materials = slices.Clone(states)
+				if err := progress(ReviewingMaterials, batch.Materials, len(docs)); err != nil {
+					cancel()
 					return nil, err
 				}
+				continue
 			}
-			index := queue[next]
-			retry := attempts[index] > 0
-			if !retry {
-				states[index].Status = "reviewing"
-				if err := progress(ReviewingMaterials, states, len(docs)); err != nil {
-					<-slot
-					return nil, err
-				}
-			}
-			attempts[index]++
-			next++
-			active++
-			workers.Go(func() {
-				defer func() { <-slot }()
-				review, err := d.reviewDocument(ctx, docs[index], unit, retry)
-				completed <- documentReviewResult{index: index, checks: review.Checks,
-					industryType: review.IndustryType, err: err}
-			})
-		case result := <-completed:
 			active--
-			if errors.Is(result.err, modelOutputLimit) && attempts[result.index] == 1 {
-				queue = append(queue, result.index)
-				states[result.index].Status = "retrying"
-				if err := progress(ReviewingMaterials, states, len(docs)); err != nil {
-					return nil, err
-				}
-				continue
+			result := *event.result
+			if errors.Is(result.err, ErrReviewCheckpoint) {
+				cancel()
+				return verified, result.err
 			}
-			if errors.Is(result.err, modelOutputLimit) && docs[result.index].Kind == report {
-				grouped = append(grouped, result.index)
-				continue
+			if result.totalRules != 0 {
+				states[result.index].TotalRules = result.totalRules
 			}
 			if err := recordDocumentReview(ctx, result, docs, verified, states, batch, store, keys, progress); err != nil {
+				cancel()
 				return nil, err
 			}
 			if IsReviewTimeout(result.err) || result.err != nil && !IsReviewTimeout(reviewErr) &&
@@ -391,26 +407,88 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 			}
 		}
 	}
-	for _, index := range grouped {
-		checks, err := d.reviewDocumentGroups(ctx, docs[index], unit, documentScope(keys, index), store,
-			func(label string, done, total int) error {
-				state := &states[index]
-				if state.Status == "pending" {
-					state.Status = "reviewing"
-				}
-				state.ActiveGroup, state.CompletedRules, state.TotalRules = label, done, total
-				return progress(ReviewingMaterials, slices.Clone(states), len(docs))
-			})
-		states[index].TotalRules = len(catalog)
-		result := documentReviewResult{index: index, checks: checks, err: err}
-		if err := recordDocumentReview(ctx, result, docs, verified, states, batch, store, keys, progress); err != nil {
-			return nil, err
-		}
-		if err != nil && (IsReviewTimeout(err) || !IsReviewTimeout(reviewErr)) {
-			reviewErr = err
+	return verified, reviewErr
+}
+
+// reviewOneDocument 用途为独立推进一份材料，并按现有策略重试或转入分组续审。
+// 参数 ctx、index、doc、unit、grouped、store、events 为任务、材料位置、原件、名录、分组路径、检查点和进度事件通道。
+// 返回值 当前材料的完整单件结论或无法完成的原因。
+func (d *DeepSeek) reviewOneDocument(ctx context.Context, index int, doc Document, unit Unit,
+	grouped bool, scope string, store ReviewCheckpoints, events chan<- documentReviewEvent,
+) documentReviewResult {
+	notify := func(event documentReviewEvent) bool {
+		select {
+		case events <- event:
+			return true
+		case <-ctx.Done():
+			return false
 		}
 	}
-	return verified, reviewErr
+	result := BatchResult{}
+	var err error
+	groupedReview := grouped
+	if grouped {
+		result, err = d.reviewDocumentGroups(ctx, doc, unit, scope, store,
+			groupProgressEvent(index, ctx, notify))
+	} else {
+		result, err = d.reviewDocumentWithSlot(ctx, doc, unit, false, store)
+		if errors.Is(err, modelOutputLimit) && doc.Kind != form {
+			if !notify(documentReviewEvent{index: index, status: "retrying"}) {
+				return documentReviewResult{index: index, err: ctx.Err()}
+			}
+			result, err = d.reviewDocumentWithSlot(ctx, doc, unit, true, store)
+		}
+		if (doc.Kind == form || doc.Kind == report) &&
+			(errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout)) {
+			groupedReview = true
+			if !notify(documentReviewEvent{index: index, status: "retrying"}) {
+				return documentReviewResult{index: index, err: ctx.Err()}
+			}
+			result, err = d.reviewDocumentGroups(ctx, doc, unit, scope, store,
+				groupProgressEvent(index, ctx, notify))
+		}
+	}
+	var totalRules int
+	if groupedReview {
+		totalRules = len(catalog)
+	}
+	return documentReviewResult{index: index, checks: result.Checks, industryType: result.IndustryType,
+		totalRules: totalRules, err: err}
+}
+
+// groupProgressEvent 用途为把分组续审状态发送给批次协调者。
+// 参数 index、ctx、notify 为材料位置、任务上下文和进度事件发送器。
+// 返回值 更新当前规则组时可调用的进度回调。
+func groupProgressEvent(index int, ctx context.Context,
+	notify func(documentReviewEvent) bool,
+) groupProgress {
+	return func(label string, done, total int) error {
+		if !notify(documentReviewEvent{index: index, status: "reviewing", activeGroup: label,
+			completedRules: done, totalRules: total}) {
+			return ctx.Err()
+		}
+		return nil
+	}
+}
+
+// reviewDocumentWithSlot 用途为在每批并发上限内执行一份材料的模型请求。
+// 参数 ctx、doc、unit、retry、store 为任务、原件、名录、是否增加输出预算和检查点。
+// 返回值 经原文证据校验的单件结果或请求错误。
+func (d *DeepSeek) reviewDocumentWithSlot(ctx context.Context, doc Document, unit Unit,
+	retry bool, store ReviewCheckpoints,
+) (BatchResult, error) {
+	select {
+	case d.slots <- struct{}{}:
+		defer func() { <-d.slots }()
+	case <-ctx.Done():
+		return BatchResult{}, ctx.Err()
+	}
+	if store != nil {
+		if err := store.BeforeRequest(ctx); err != nil {
+			return BatchResult{}, err
+		}
+	}
+	return d.reviewDocument(ctx, doc, unit, retry)
 }
 
 // documentScope 用途为获取当前材料分组所使用的业务检查点范围。

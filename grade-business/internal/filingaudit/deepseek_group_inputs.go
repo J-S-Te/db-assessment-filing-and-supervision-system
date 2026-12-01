@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -72,36 +73,122 @@ func sourcePrompts(sources []preparedSource) []promptSource {
 
 // reviewDocumentGroups 用途为按固定规则范围检查单份材料，完成组写入原有检查点。
 // 参数 ctx、doc、unit、scope、store、progress 为任务上下文、原件、名录、阶段指纹、存储和进度。
-// 返回值 已完成的组内规则，覆盖不完整时附带错误。
+// 返回值 已完成的组内规则、备案表行业核验及覆盖不完整时的错误。
 func (d *DeepSeek) reviewDocumentGroups(ctx context.Context, doc Document, unit Unit, scope string,
 	store ReviewCheckpoints, progress groupProgress,
+) (BatchResult, error) {
+	checks, err := assessGroups(ctx, store, scope, documentRules(doc.Kind), progress,
+		func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
+			return d.assessDocumentGroup(callCtx, doc, unit, group, rules, scope, store)
+		})
+	review := BatchResult{Checks: checks}
+	for i := range review.Checks {
+		if industry := review.Checks[i].Industry; industry != nil {
+			review.IndustryType = industry.Label
+			review.Checks[i].Industry = nil
+		}
+	}
+	return review, err
+}
+
+// assessDocumentGroup 用途 当备案表的规则组仍超时时，缩小到未完成的单条规则。
+// 参数 ctx、doc、unit、group、rules、scope、store 为任务、原件、名录、范围、规则、指纹和检查点。
+// 返回值 已核验的规则结果及未完成的原因。
+func (d *DeepSeek) assessDocumentGroup(ctx context.Context, doc Document, unit Unit,
+	group ruleGroup, rules []Rule, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
-	return assessGroups(ctx, store, scope, nil, progress, false, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
-		sources, truncated := prepareDocumentSources(doc, &group)
-		payload := struct {
-			Group     string         `json:"ruleGroup"`
-			Rules     []Rule         `json:"rules"`
-			Unit      Unit           `json:"unit"`
-			Sources   []promptSource `json:"sources"`
-			Truncated bool           `json:"textExcerptTruncated,omitempty"`
-		}{group.id, rules, maskedUnit(unit), sourcePrompts(sources), truncated}
-		specialty := documentSpecialtyPrompt(doc.Kind)
-		if doc.Kind == report {
-			specialty = reportPromptForGroup(group)
-		}
-		instructions := groupedSystemPrompt(auditSystemPrompt + documentReviewPrompt + specialty)
-		input, err := json.Marshal(payload)
+	if doc.Kind != form || len(rules) == 1 {
+		return d.requestDocumentGroup(ctx, doc, unit, group, rules, store)
+	}
+	splitKey, err := fingerprint(checkpointProtocol, "document-group-split", scope, group.id)
+	if err != nil {
+		return nil, err
+	}
+	var partial BatchResult
+	var split bool
+	if store != nil {
+		partial, split, err = store.Load(ctx, splitKey)
 		if err != nil {
 			return nil, err
 		}
-		wire, err := json.Marshal(completionInput{d.config.Model, d.config.DocumentReasoningEffort,
-			d.outputBudget(doc.Kind), []aiMessage{{"system", instructions}, {"user", string(input)}},
-			map[string]string{"type": "json_object"}})
-		if err != nil {
-			return nil, err
+	}
+	if !split {
+		partial.Checks, err = d.requestDocumentGroup(ctx, doc, unit, group, rules, store)
+		if ctx.Err() != nil || (!errors.Is(err, modelTimeout) && !errors.Is(err, modelOutputLimit)) {
+			return partial.Checks, err
 		}
-		return d.completeScopedReview(callCtx, ReviewingMaterials, wire, sources, rules, store)
+		if store != nil {
+			if err := store.Save(ctx, splitKey, partial); err != nil {
+				return partial.Checks, err
+			}
+		}
+	}
+	return d.assessDocumentRules(ctx, doc, unit, group, rules, splitKey, store, partial.Checks)
+}
+
+// assessDocumentRules 用途 单独核验仍缺少结果的规则，保留已通过校验的规则检查点。
+// 参数 ctx、doc、unit、group、rules、scope、store、checks 为任务、原件、名录、组、规则、拆分指纹、存储和已有结果。
+// 返回值 当前组已核验结果及可重试或阻断原因。
+func (d *DeepSeek) assessDocumentRules(ctx context.Context, doc Document, unit Unit,
+	group ruleGroup, rules []Rule, scope string, store ReviewCheckpoints, checks []Result,
+) ([]Result, error) {
+	accepted := make(map[string]Result, len(rules))
+	putRuleResults(accepted, checks)
+	var deferred error
+	for _, rule := range rules {
+		if accepted[rule.ID].RuleID != "" {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return orderedRules(accepted, rules), err
+		}
+		group.rules = []string{rule.ID}
+		items, err := assessOneGroup(ctx, store, scope, group, 0, nil,
+			func(callCtx context.Context, single ruleGroup, missing []Rule) ([]Result, error) {
+				return d.requestDocumentGroup(callCtx, doc, unit, single, missing, store)
+			})
+		putRuleResults(accepted, items)
+		if err != nil && !recoverableGroupError(err) {
+			return orderedRules(accepted, rules), err
+		}
+		deferred = errors.Join(deferred, err)
+	}
+	return orderedRules(accepted, rules), deferred
+}
+
+// requestDocumentGroup 用途 发送限定规则和脱敏证据的单件审核请求。
+// 参数 ctx、doc、unit、group、rules、store 为执行上下文、原件、名录、当前组、待审规则和检查点。
+// 返回值 经原文校验的规则结果及请求错误。
+func (d *DeepSeek) requestDocumentGroup(ctx context.Context, doc Document, unit Unit,
+	group ruleGroup, rules []Rule, store ReviewCheckpoints,
+) ([]Result, error) {
+	group.rules = slices.DeleteFunc(slices.Clone(group.rules), func(id string) bool {
+		return !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == id })
 	})
+	sources, truncated := prepareDocumentSources(doc, &group)
+	payload := struct {
+		Group     string         `json:"ruleGroup"`
+		Rules     []Rule         `json:"rules"`
+		Unit      Unit           `json:"unit"`
+		Sources   []promptSource `json:"sources"`
+		Truncated bool           `json:"textExcerptTruncated,omitempty"`
+	}{group.id, rules, maskedUnit(unit), sourcePrompts(sources), truncated}
+	specialty := documentSpecialtyPrompt(doc.Kind)
+	if doc.Kind == report {
+		specialty = reportPromptForGroup(group)
+	}
+	instructions := groupedSystemPrompt(auditSystemPrompt + documentReviewPrompt + specialty)
+	input, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	wire, err := json.Marshal(completionInput{d.config.Model, d.config.DocumentReasoningEffort,
+		d.outputBudget(doc.Kind), []aiMessage{{"system", instructions}, {"user", string(input)}},
+		map[string]string{"type": "json_object"}})
+	if err != nil {
+		return nil, err
+	}
+	return d.completeScopedReview(ctx, ReviewingMaterials, wire, sources, rules, store)
 }
 
 // completeScopedReview 用途为发出指定规则的请求并校验结果，留待调用方判断缺项。
@@ -114,6 +201,16 @@ func (d *DeepSeek) completeScopedReview(ctx context.Context, stage string, wire 
 	err := d.runConversationRequest(ctx, stage, wire, store, func(raw []byte) (bool, error) {
 		var validationErr error
 		results, validationErr = validateScopedItems(raw, sources, rules)
+		if validationErr == nil && stage == ReviewingMaterials {
+			for i := range results {
+				if results[i].RuleID == "system_and_unit" {
+					if label := verifiedFilingIndustry(raw, sources); label != "" {
+						results[i].Industry = &FilingIndustry{Status: "verified", Label: label}
+					}
+					break
+				}
+			}
+		}
 		return hasInvalidReviewEvidence(results), validationErr
 	})
 	return results, err
@@ -179,6 +276,7 @@ func summaryPromptForRules(rules []Rule) string {
 func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, sources []preparedSource,
 	remaining []Rule, confirmed map[string]Result, unit Unit, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
+	store = serializeReviewCheckpoints(store)
 	if store != nil {
 		key, err := groupedRouteKey(scope)
 		if err != nil {
@@ -187,7 +285,6 @@ func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, s
 		if err := store.Save(ctx, key, BatchResult{}); err != nil {
 			return nil, err
 		}
-		store = &summaryCheckpointLock{store: store}
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -213,7 +310,7 @@ func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, s
 				})
 			putRuleResults(partial, items)
 			outcomes[index] = groupOutcome{orderedRules(partial, catalog), err}
-			if err != nil && !recoverableGroupError(err, true) {
+			if err != nil && !recoverableGroupError(err) {
 				cancel(err)
 			}
 		})
@@ -231,37 +328,60 @@ func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, s
 	return orderedRules(items, catalog), deferred
 }
 
-// summaryCheckpointLock 保证并发终审的检查点与领取状态按顺序读写。
-type summaryCheckpointLock struct {
+// serializedReviewCheckpoints 保证并发单件和终审请求串行访问检查点。
+type serializedReviewCheckpoints struct {
 	store ReviewCheckpoints
 	lock  sync.Mutex
 }
 
-// Load 串行读取对应终审组已经校验的结论。
-// 参数 ctx 为当前任务，key 为组输入指纹。
-// 返回值 已保存结果、命中状态和读取错误。
-func (guard *summaryCheckpointLock) Load(ctx context.Context, key string) (BatchResult, bool, error) {
-	guard.lock.Lock()
-	defer guard.lock.Unlock()
-	return guard.store.Load(ctx, key)
+// serializeReviewCheckpoints 用途为复用串行检查点访问器，保护并发调用的读写顺序。
+// 参数 store 为可选的批次检查点存储。
+// 返回值 nil、原串行访问器或被包装的存储。
+func serializeReviewCheckpoints(store ReviewCheckpoints) ReviewCheckpoints {
+	if store == nil {
+		return nil
+	}
+	if _, ok := store.(*serializedReviewCheckpoints); ok {
+		return store
+	}
+	return &serializedReviewCheckpoints{store: store}
 }
 
-// Save 串行保存已完成的终审组或子项。
-// 参数 ctx、key 和 result 为当前任务、组输入指纹和已验证结论。
+// Load 用途串行读取已校验的检查点，避免并发请求同时访问存储。
+// 参数 ctx、key 为当前任务上下文和检查点指纹。
+// 返回值 已保存结果、命中状态及读取错误。
+func (guard *serializedReviewCheckpoints) Load(ctx context.Context, key string) (BatchResult, bool, error) {
+	guard.lock.Lock()
+	defer guard.lock.Unlock()
+	result, hit, err := guard.store.Load(ctx, key)
+	if err != nil {
+		return BatchResult{}, false, fmt.Errorf("%w: %w", ErrReviewCheckpoint, err)
+	}
+	return result, hit, nil
+}
+
+// Save 用途串行保存已验证的单件、规则组或终审结论。
+// 参数 ctx、key、result 为当前任务上下文、检查点指纹和已验证结论。
 // 返回值 保存或租约错误。
-func (guard *summaryCheckpointLock) Save(ctx context.Context, key string, result BatchResult) error {
+func (guard *serializedReviewCheckpoints) Save(ctx context.Context, key string, result BatchResult) error {
 	guard.lock.Lock()
 	defer guard.lock.Unlock()
-	return guard.store.Save(ctx, key, result)
+	if err := guard.store.Save(ctx, key, result); err != nil {
+		return fmt.Errorf("%w: %w", ErrReviewCheckpoint, err)
+	}
+	return nil
 }
 
-// BeforeRequest 串行校验本组付费请求前的版本和领取状态。
-// 参数 ctx 为本组的任务上下文。
-// 返回值 只有任务仍有效才返回空错误。
-func (guard *summaryCheckpointLock) BeforeRequest(ctx context.Context) error {
+// BeforeRequest 用途串行校验模型请求前的规则版本和任务领取状态。
+// 参数 ctx 为当前请求所属的任务上下文。
+// 返回值 任务有效时为空，否则返回输入或租约错误。
+func (guard *serializedReviewCheckpoints) BeforeRequest(ctx context.Context) error {
 	guard.lock.Lock()
 	defer guard.lock.Unlock()
-	return guard.store.BeforeRequest(ctx)
+	if err := guard.store.BeforeRequest(ctx); err != nil {
+		return fmt.Errorf("%w: %w", ErrReviewCheckpoint, err)
+	}
+	return nil
 }
 
 // continueGroups 用途为用当前规则的首轮结论及双方必要依据分组续审。
@@ -270,7 +390,7 @@ func (guard *summaryCheckpointLock) BeforeRequest(ctx context.Context) error {
 func (d *DeepSeek) continueGroups(ctx context.Context, file reviewedDocument, forms []reviewedDocument,
 	unit Unit, observations []preparedSource, stage, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
-	checks, err := assessGroups(ctx, store, scope, nil, nil, false, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
+	checks, err := assessGroups(ctx, store, scope, nil, nil, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
 		own, truncated := prepareDocumentSources(file.doc, &group)
 		observed := selectGroupSources(observations, group, nil)
 		last, allSources := comparisonInput(own, observed, forms)

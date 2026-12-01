@@ -158,7 +158,7 @@ func (d *DeepSeek) summarizeSeparateRules(ctx context.Context, review boundedSum
 			})
 		checks = append(checks, items...)
 		if err != nil {
-			if !recoverableGroupError(err, true) {
+			if !recoverableGroupError(err) {
 				return checks, err
 			}
 			deferred = errors.Join(deferred, err)
@@ -189,7 +189,7 @@ func (d *DeepSeek) summarizeMaterialParts(ctx context.Context, review boundedSum
 		items, err := d.summarizeMaterialPart(ctx, part, rules)
 		checks = append(checks, items...)
 		if err != nil {
-			if !recoverableGroupError(err, true) {
+			if !recoverableGroupError(err) {
 				return checks, err
 			}
 			deferred = errors.Join(deferred, err)

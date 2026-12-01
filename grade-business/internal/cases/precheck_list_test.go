@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestFilingListPrecheckStatus 核对监管备案列表只显示当前预审的状态和已完成的行业结果。
+// TestFilingListPrecheckStatus 核对当前预审状态和已保存行业的独立显示及检索。
 // 参数 t 为隔离数据库和真实 HTTP 路由的测试上下文。
 // 返回值 无。
 func TestFilingListPrecheckStatus(t *testing.T) {
@@ -21,12 +21,13 @@ func TestFilingListPrecheckStatus(t *testing.T) {
 	}
 	assertListPrecheck := func(listPath, wantStatus, wantIndustry string) {
 		t.Helper()
-		type listItem struct {
-			PrecheckStatus string `json:"precheckStatus"`
-			IndustryType   string `json:"industryType"`
+		wantIndustryStatus := ""
+		if wantIndustry != "" {
+			wantIndustryStatus = "verified"
 		}
-		items := readResponse[itemResponse[listItem]](t, requestJSON(handler, "GET", listPath, nil), 200).Items
-		if len(items) != 1 || items[0].PrecheckStatus != wantStatus || items[0].IndustryType != wantIndustry {
+		items := readResponse[itemResponse[recordRow]](t, requestJSON(handler, "GET", listPath, nil), 200).Items
+		if len(items) != 1 || items[0].PrecheckStatus != wantStatus || items[0].IndustryType != wantIndustry ||
+			items[0].IndustryStatus != wantIndustryStatus {
 			t.Fatalf("预审状态和行业应为 %q/%q，实际列表为 %+v", wantStatus, wantIndustry, items)
 		}
 	}
@@ -36,7 +37,7 @@ func TestFilingListPrecheckStatus(t *testing.T) {
 		t.Helper()
 		items := readResponse[itemResponse[recordRow]](t, requestJSON(handler, "GET", industryPath, nil), 200).Items
 		if len(items) != 0 {
-			t.Fatalf("行业未通过当前预审时应排除在搜索结果外，实际列表为 %+v", items)
+			t.Fatalf("行业尚未保存时应排除在行业搜索结果外，实际列表为 %+v", items)
 		}
 	}
 	assertNoIndustrySearchResults()
@@ -46,20 +47,24 @@ func TestFilingListPrecheckStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertListPrecheck(path, "queued", "")
+	if _, err := service.db.Exec(t.Context(), `UPDATE business_cases
+		SET industry_type='银行' WHERE id=$1`, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertListPrecheck(path, "queued", "银行")
+	assertListPrecheck(industryPath, "queued", "银行")
 	for _, status := range []string{"running", "succeeded", "failed"} {
-		_, err := service.db.Exec(t.Context(), `UPDATE filing_prechecks
-			SET status=$2, industry_type='银行' WHERE filing_id=$1 AND revision=1`, item.ID, status)
+		_, err := service.db.Exec(t.Context(), `UPDATE filing_prechecks SET status=$2,
+			check_source='deepseek', check_results='[{"ruleId":"system_and_unit","industry":{"status":"manual"}}]'
+			WHERE filing_id=$1 AND revision=1`, item.ID, status)
 		if err != nil {
 			t.Fatal(err)
 		}
+		assertListPrecheck(path, status, "银行")
+		assertListPrecheck(industryPath, status, "银行")
 		if status == "succeeded" {
-			assertListPrecheck(path, status, "银行")
-			assertListPrecheck(industryPath, status, "银行")
 			institutionPath := "/api/v1/institution/filings?q=QA-PRECHECK-LIST&institution=" + url.QueryEscape("测评中心")
 			assertListPrecheck(institutionPath, "", "")
-		} else {
-			assertListPrecheck(path, status, "")
-			assertNoIndustrySearchResults()
 		}
 	}
 	if _, err := service.db.Exec(t.Context(), `UPDATE filing_prechecks
@@ -69,8 +74,8 @@ func TestFilingListPrecheckStatus(t *testing.T) {
 	if _, err := service.db.Exec(t.Context(), `UPDATE filing_material_policy SET version=version+1`); err != nil {
 		t.Fatal(err)
 	}
-	assertListPrecheck(path, "", "")
-	assertNoIndustrySearchResults()
+	assertListPrecheck(path, "", "银行")
+	assertListPrecheck(industryPath, "", "银行")
 }
 
 // TestFilingListShowsManualIndustryOnlyForCurrentReview 用途为核对待核行业随当前审核结果显示。

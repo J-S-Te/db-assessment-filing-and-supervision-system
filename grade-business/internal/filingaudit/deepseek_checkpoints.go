@@ -5,7 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 )
+
+var ErrReviewCheckpoint = errors.New("审核检查点访问失败")
 
 // ReviewCheckpoints 用途 在同一备案与规则快照内重用经过当前证据校验的审核结果。
 type ReviewCheckpoints interface {

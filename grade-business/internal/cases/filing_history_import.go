@@ -131,7 +131,7 @@ func readHistoryImportRows(reader *csv.Reader, files map[string]*zip.File) ([]hi
 	return rows, nil
 }
 
-// historyImportCandidateFrom 检查单条备案字段并验证两件独立材料的真实内容。
+// historyImportCandidateFrom 用途 校验带正式编号的历史备案及两件独立材料。
 // 参数 line、record 为 CSV 行号及字段，archive 为索引和缓存材料的归档。
 // 返回值 带有准确失败原因或可进一步核对的业务记录。
 func historyImportCandidateFrom(line int, record []string, archive historyImportArchive) historyImportCandidate {
@@ -146,7 +146,7 @@ func historyImportCandidateFrom(line int, record []string, archive historyImport
 		Number: record[0], SystemName: record[1], OrganizationName: record[2],
 		AssessmentOrg: record[3], Level: strings.TrimSpace(record[4]),
 	}
-	fields, err := filingFields(input)
+	fields, err := parseFilingFields(input, true, true)
 	if err != nil || strings.ContainsFunc(strings.Join(record[:4], ""), unicode.IsControl) {
 		item.Reason = "备案编号、系统、单位、机构或等级不符合规则。"
 		return item

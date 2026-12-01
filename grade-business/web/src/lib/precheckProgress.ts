@@ -2,7 +2,7 @@ import type { Precheck } from './domain'
 
 const checkingMessages = {
   materials: '正在读取材料',
-  deepseek: 'AI 正在独立审核备案表和定级报告',
+  deepseek: 'AI 正在独立审核材料',
   deepseek_compare: 'AI 正在续审和核对主材料',
   deepseek_vision: 'AI 正在核验已批准的图像区域',
   deepseek_summary: 'AI 正在汇总审核结论',
@@ -12,7 +12,7 @@ const checkingMessages = {
 
 const checkingDetails = {
   materials: '正在读取附件和提取可核对的原文，识别备案表、定级报告和可用证据。',
-  deepseek: '独立核对备案表填报要求和定级报告正文，保留各自的原文依据。',
+  deepseek: '分别核对备案表填报要求和定级报告正文，并保留各自的原文依据。',
   deepseek_compare: '用双方原文对照同一定级对象的字段、业务和服务含义。',
   deepseek_vision: '正在读取已批准的局部图像或将观察结果补入材料审核。',
   deepseek_summary: '汇集单件审核和跨材料证据，生成并核验全部 11 项结论。',
@@ -71,12 +71,17 @@ export function precheckProgress(job?: Precheck, now = Date.now()) {
       elapsedSeconds, max: 1, value: 0 }
   }
 
+  const waitingToResume = job.status === 'running' && !job.stageStartedAt && Boolean(job.fallbackReason)
   const total = job.materialReviewTotal ?? 0
   const processed = job.materialReviews?.filter(material =>
-    material.status === 'reviewed' || material.status === 'unreadable' || material.status === 'failed').length ?? 0
+    material.status === 'reviewed' || material.status === 'unreadable' ||
+    (!waitingToResume && material.status === 'failed')).length ?? 0
   const count = total > 0 ? { total, processed: Math.min(processed, total) } : undefined
   if (job.status === 'succeeded') {
     return { ...completedPrecheck(job), count, max: 1, value: 1 }
+  }
+  if (waitingToResume) {
+    return { message: '等待自动续审', detail: '后台将继续审核尚未完成的项目。', count, max: 1 }
   }
 
   const stage = job.progressStage
@@ -97,7 +102,7 @@ function completedPrecheck(job: Precheck) {
   const ai = job.checkSource === 'deepseek'
   const label = ai ? 'AI 审核' : '规则检查'
   if (ai && job.fallbackReason) {
-    return { message: 'AI 已保留部分终审结果，仍有待核验范围', complete: false }
+    return { message: 'AI 已保留部分审核结果，仍有待核验范围', complete: false }
   }
   if (ai && job.materialReviews?.some(material => material.status === 'unreadable' || material.status === 'failed')) {
     return { message: 'AI 已汇总可读材料，部分材料需人工复核', complete: false }
