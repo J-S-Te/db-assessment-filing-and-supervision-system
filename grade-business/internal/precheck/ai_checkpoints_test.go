@@ -109,7 +109,7 @@ func TestPrecheckAIStoreIntegration(t *testing.T) {
 		}
 		job, err = service.Get(t.Context(), id, job.ID)
 		if err != nil || job.Stale || job.Status != "succeeded" || job.Source != "deepseek" ||
-			len(job.Checks) != 1 || job.Checks[0].Message != id {
+			len(job.Checks) != len(filingaudit.Rules()) || job.Checks[0].Message != id {
 			t.Fatalf("工作进程写入的结论不正确：%+v，%v", job, err)
 		}
 		return job

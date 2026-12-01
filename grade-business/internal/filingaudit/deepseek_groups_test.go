@@ -3,6 +3,7 @@ package filingaudit
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,6 +60,10 @@ func TestLongReportResumesOnlyMissingRules(t *testing.T) {
 			writeScopedFixture(w, rules, request.Stage == "cross_check")
 			return
 		}
+		if bytes.Contains(raw, []byte(`\"window\"`)) {
+			writeScopedFixture(w, request.Rules, false)
+			return
+		}
 		if !bytes.Contains(raw, []byte("fileReviews")) && !bytes.Contains(raw, []byte("cross_check")) {
 			if bytes.Contains(raw, []byte("合成定级报告.docx")) {
 				fullReport.Add(1)
@@ -86,7 +91,8 @@ func TestLongReportResumesOnlyMissingRules(t *testing.T) {
 	}
 	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
 	failed, err := model.AssessWithCheckpoints(t.Context(), docs, Unit{}, nil, store)
-	if err == nil || len(failed.Checks) != 0 || firstGroup.Load() != 1 || missingCalls.Load() != 1 {
+	if !errors.Is(err, modelUnavailable) || len(failed.Checks) != len(Rules()) ||
+		firstGroup.Load() != 1 || missingCalls.Load() != 1 {
 		t.Fatalf("预期仅缺项补跑遇到上游故障，首组 %d，缺项 %d，终审 %d，错误 %v",
 			firstGroup.Load(), missingCalls.Load(), len(failed.Checks), err)
 	}

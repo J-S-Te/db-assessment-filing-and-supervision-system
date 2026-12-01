@@ -22,19 +22,27 @@ func TestDeepSeekAssessment(t *testing.T) {
 			Messages        []struct{ Content json.RawMessage }
 		}
 		if r.URL.Path != "/chat/completions" || r.Header.Get("Authorization") != "Bearer fixture-key" ||
-			json.NewDecoder(r.Body).Decode(&input) != nil {
+			json.NewDecoder(r.Body).Decode(&input) != nil || len(input.Messages) != 2 {
 			t.Error("请求没有通过 chat completions 发往模型")
+			return
 		}
+		wire, err := json.Marshal(input)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		request, grouped := readGroupFixture(t, wire)
 		expectedEffort := "low"
-		if len(input.Messages) == 2 && strings.Contains(string(input.Messages[1].Content), "fileReviews") {
+		payload := string(input.Messages[1].Content)
+		if strings.Contains(payload, "fileReviews") {
 			expectedEffort = "max"
 		}
 		if input.Model != "deepseek-flash" || input.ReasoningEffort != expectedEffort ||
-			len(input.Messages) != 2 || !strings.Contains(string(input.Messages[1].Content), "盖章状态：未盖章") {
-			t.Error("请求未携带配置的模型、思考程度和原文")
+			(!grouped && !strings.Contains(payload, "盖章状态：未盖章")) {
+			t.Error("请求未携带配置的模型、思考程度和该轮必要原文")
 		}
-		rows := make([]map[string]any, 0, 11)
-		for _, rule := range Rules() {
+		rows := make([]map[string]any, 0, len(request.Rules))
+		for _, rule := range request.Rules {
 			row := map[string]any{"ruleId": rule.ID, "status": "manual", "message": "缺少可核实证据"}
 			switch rule.ID {
 			case "seals":
@@ -44,8 +52,10 @@ func TestDeepSeekAssessment(t *testing.T) {
 				row["status"], row["message"] = "pass", "报告已填写主管人员"
 				row["evidence"] = []map[string]string{{"sourceId": "S2", "quote": "主管人员：合成主管"}}
 			case "object_number":
-				row["status"], row["message"] = "pass", "编号一致"
-				row["evidence"] = []map[string]string{{"sourceId": "S1", "quote": "不存在的原文"}}
+				if !grouped {
+					row["status"], row["message"] = "pass", "编号一致"
+					row["evidence"] = []map[string]string{{"sourceId": "S1", "quote": "不存在的原文"}}
+				}
 			}
 			rows = append(rows, row)
 		}
@@ -65,7 +75,7 @@ func TestDeepSeekAssessment(t *testing.T) {
 	if err != nil || len(result) != 11 {
 		t.Fatalf("逐项结论未返回: %v", err)
 	}
-	if result[0].Status != "manual" || result[3].Status != "fail" ||
+	if result[0].Status != "manual" || len(result[0].Evidence) != 0 || result[3].Status != "fail" ||
 		len(result[3].Evidence) != 1 || result[3].Evidence[0].FileName != "定级报告.docx" {
 		t.Fatalf("未正确区分虚构证据和原文引用: %+v %+v", result[0], result[3])
 	}
