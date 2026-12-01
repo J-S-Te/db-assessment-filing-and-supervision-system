@@ -9,7 +9,6 @@ import type { Attachment, FilingMaterialReview, FilingReviewItem, FilingReviewSt
 import { canPreviewWord, reviewRows, wordEvidenceTarget, wordParagraphKey,
   type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { filingReviewCSV, filingReviewCSVName } from '../lib/filingReviewExport'
-import FilingIssueReview from './FilingIssueReview.vue'
 import FilingReviewDocument from './FilingReviewDocument.vue'
 import FilingReviewMessage from './FilingReviewMessage.vue'
 
@@ -17,7 +16,6 @@ const props = defineProps<{
   path: string; revision: string; attachments: Attachment[]
   record: { number: string; systemName: string; organizationName: string }
   checks?: FilingRuleCheck[]; source?: 'deepseek' | 'local_rules'
-  jobId?: string
 }>()
 const emit = defineEmits<{ refresh: [] }>()
 type Draft = { status: FilingReviewStatus; remark: string; baseVersion: number; saving: boolean; failure: string }
@@ -46,7 +44,6 @@ const checkLabels = { pass: '通过', fail: '不通过', manual: '待人工核�
 const reviewLabels = { pending: '未审核', pass: '通过', fail: '不通过' }
 const reviewedCount = computed(() => form.value?.items.filter(item => item.review && item.review.status !== 'pending').length ?? 0)
 const selection = shallowRef<{ rule: string; index: number; evidence: FilingRuleEvidence }>()
-let issueCitation: HTMLElement | undefined
 const workspace = ref<HTMLElement>()
 const commentPane = ref<HTMLElement>()
 const commentList = ref<HTMLOListElement>()
@@ -61,7 +58,6 @@ let resize: ResizeObserver | undefined
  * 返回值 无。
  */
 async function selectEvidence(rule: string, index: number, evidence: FilingRuleEvidence) {
-  issueCitation = undefined
   selection.value = { rule, index, evidence }
   target.value = wordEvidenceTarget(evidence, props.attachments)
   if (target.value) attachmentId.value = target.value.attachment.id
@@ -71,27 +67,11 @@ async function selectEvidence(rule: string, index: number, evidence: FilingRuleE
 }
 
 /**
- * 用途 将逐条问题的原件和段落交给共用预览并记录返回位置。
- * 参数 evidence 为问题证据，control 为右栏的证据按钮。
- * 返回值 无。
- */
-function selectIssueEvidence(evidence: FilingRuleEvidence, control: HTMLElement) {
-  const source = wordEvidenceTarget(evidence, props.attachments)
-  if (!source) return
-  clearCitation()
-  issueCitation = control
-  target.value = source
-  attachmentId.value = source.attachment.id
-  queueHighlights()
-}
-
-/**
  * 用途 清除此前的原文锚点和批注激活态。
  * 参数 无。
  * 返回值 无。
  */
 function clearCitation() {
-  issueCitation = undefined
   selection.value = target.value = undefined
   linkedAnchors.value = new Set()
 }
@@ -180,13 +160,12 @@ function restorePosition(preferred?: ReviewPosition, fallback?: ReviewPosition) 
 }
 
 /**
- * 用途 在窄屏上从文档回到正在核对的批注或逐条问题。
+ * 用途 在窄屏上从文档回到正在核对的审核项依据。
  * 参数 无。
  * 返回值 无。
  */
 function returnToCitation() {
-  const button = issueCitation?.isConnected ? issueCitation
-    : workspace.value?.querySelector<HTMLElement>('[data-current-citation]')
+  const button = workspace.value?.querySelector<HTMLElement>('[data-current-citation]')
   button?.focus({ preventScroll: true })
   button?.scrollIntoView({ block: 'center' })
 }
@@ -530,8 +509,6 @@ onBeforeUnmount(() => {
           </div>
         </header>
         <div ref="commentPane" class="review-scroll" data-review-scroll tabindex="0" aria-label="逐项审核批注">
-          <FilingIssueReview v-if="jobId" :path="path" :job-id="jobId" :attachments="attachments"
-            :rules="form?.items ?? []" @evidence="selectIssueEvidence" />
           <p v-if="form && !rows.length" class="review-empty muted" role="status">当前附件暂无关联的审核批注。</p>
           <ol v-if="rows.length" ref="commentList" class="review-items">
             <li v-for="{ item, check, citations } in rows" :key="item.ruleId" class="review-item"
