@@ -5,7 +5,8 @@ import AsyncState from './AsyncState.vue'
 import FilingWordPreview from './FilingWordPreview.vue'
 import { api, ApiError, attachmentURL, errorText } from '../lib/api'
 import { formatSize, formatTime, materials, reportSubmissionMaterials, type Attachment, type CaseKind } from '../lib/domain'
-import { canPreviewFilingWord, filingPackageKind, isFilingWordKind, materialRecoveryErrors, missingCaseMaterials } from '../lib/materialIssues'
+import { canPreviewFilingWord, filingDocumentKind, filingDocumentLabel, filingPackageKind,
+  isFilingWordKind, materialRecoveryErrors, missingCaseMaterials } from '../lib/materialIssues'
 
 const props = defineProps<{
   path: string
@@ -29,8 +30,13 @@ const showRecovery = ref(false)
 const notice = ref('')
 const recoveryScope = computed(() => new URLSearchParams(props.query).get('institution'))
 const requiredKinds = computed(() => props.required ?? (props.kind === 'reports' ? ['report_file'] : []))
-const materialLabels = computed(() => props.kind === 'reports' && (props.reportOnly || (props.required?.length ?? 0) > 1)
-  ? reportSubmissionMaterials : materials[props.kind])
+const materialLabels = computed<Record<string, string>>(() => {
+  if (props.kind === 'filings' && requiredKinds.value.includes(filingDocumentKind)) {
+    return { [filingDocumentKind]: filingDocumentLabel }
+  }
+  return props.kind === 'reports' && (props.reportOnly || (props.required?.length ?? 0) > 1)
+    ? reportSubmissionMaterials : materials[props.kind]
+})
 const categoryOptions = computed(() => Object.entries(materialLabels.value)
   .filter(([material]) => material !== filingPackageKind))
 const missingKinds = computed(() => missingCaseMaterials(requiredKinds.value, props.attachments))

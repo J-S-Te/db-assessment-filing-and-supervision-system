@@ -37,6 +37,11 @@ const recordSearchFields = `c.number,f.number,COALESCE(f.system_name,c.system_na
 	COALESCE(f.organization_name,c.organization_name),c.assessment_org`
 const recordSearch = ` AND ($3='' OR strpos(lower(concat_ws(' ',` + recordSearchFields + `)),lower($3))>0)`
 const filingListIndustry = `CASE WHEN p.status='succeeded' THEN p.industry_type ELSE '' END`
+const filingListIndustryStatus = `CASE
+    WHEN p.status='succeeded' AND p.industry_type<>'' THEN 'verified'
+    WHEN p.status='succeeded' AND p.check_source='deepseek'
+      AND jsonb_path_exists(p.check_results, '$[*] ? (@.ruleId == "system_and_unit" && @.industry.status == "manual")')
+    THEN 'manual' ELSE '' END`
 const listSearch = ` AND ($3='' OR strpos(lower(concat_ws(' ',` + recordSearchFields + `,
 	NULLIF(` + filingListIndustry + `,''))),lower($3))>0)`
 
@@ -140,7 +145,7 @@ func scanFields(row *recordRow) []any {
 	}
 }
 
-// list 查询指定业务记录，使用稳定游标和最小列表投影。
+// list 用途为使用稳定游标查询业务记录及当前预审摘要。
 // 参数 ctx 携带可选运营单位，kind 为业务类型，input 为筛选与分页条件。
 // 返回值 一页业务字段、监管备案预审摘要及可选下一页游标。
 func (s *Service) list(ctx context.Context, kind string, input listQuery) (listResponse, error) {
@@ -150,8 +155,9 @@ func (s *Service) list(ctx context.Context, kind string, input listQuery) (listR
 		created, id = &input.cursor.CreatedAt, &input.cursor.ID
 	}
 	query := "SELECT " + recordColumns + `,c.created_at,
-	    COALESCE(p.status,''),
+	    CASE WHEN p.cancelled_at IS NOT NULL THEN 'cancelled' ELSE COALESCE(p.status,'') END,
 	    ` + filingListIndustry + `,
+	    ` + filingListIndustryStatus + `,
 	    CASE WHEN $9<>'' AND c.kind='filing' AND NOT c.operator_origin
 	         AND c.cancelled_at IS NULL AND c.status<>'withdrawn' THEN c.version END` + recordJoin + `
 	  LEFT JOIN filing_prechecks p ON $13::bool AND p.filing_id=c.id AND p.revision=c.material_revision
@@ -175,7 +181,7 @@ func (s *Service) list(ctx context.Context, kind string, input listQuery) (listR
 	return collectList(rows, input.limit)
 }
 
-// collectList 将查询记录转换为列表响应并摘取下一页位置。
+// collectList 用途为扫描业务列表及预审摘要并计算下一页位置。
 // 参数 rows 为已排序查询游标，limit 为最多返回的条数。
 // 返回值 含当前预审摘要的列表响应或数据库迭代错误。
 func collectList(rows pgx.Rows, limit int) (listResponse, error) {
@@ -187,7 +193,8 @@ func collectList(rows pgx.Rows, limit int) (listResponse, error) {
 			break
 		}
 		var item recordRow
-		fields := append(scanFields(&item), &last.CreatedAt, &item.PrecheckStatus, &item.IndustryType, &item.BatchVersion)
+		fields := append(scanFields(&item), &last.CreatedAt, &item.PrecheckStatus,
+			&item.IndustryType, &item.IndustryStatus, &item.BatchVersion)
 		if err := rows.Scan(fields...); err != nil {
 			return listResponse{}, err
 		}
@@ -214,6 +221,7 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 	var item recordDetail
 	var profile string
 	var filingSubmittedAt *time.Time
+	var directDocument bool
 	row := s.db.QueryRow(ctx, "SELECT "+recordColumns+
 		`, COALESCE(c.filing_id::text,''),c.version,c.submission_profile,c.operator_origin,
 		   CASE WHEN $4<>'' THEN c.submitted_at END,
@@ -223,7 +231,9 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 		   ) END,c.directory_person_id::text,c.directory_snapshot,
 		   c.classification_assessment,(c.operator_origin AND EXISTS(SELECT 1 FROM filing_withdrawal_requests w
 		      WHERE w.resource='filings' AND w.resource_id=c.id AND w.status='pending')),
-		   c.filing_number_provisional,c.report_implementation_id::text`+recordJoin+`
+		   c.filing_number_provisional,c.report_implementation_id::text,
+		   c.operator_origin AND EXISTS (SELECT 1 FROM case_attachments a WHERE a.case_id=c.id
+		     AND `+currentFilingDocumentSQL+`)`+recordJoin+`
 		 WHERE c.kind=$1 AND c.id=$2 AND c.discarded_at IS NULL
 		   AND ($3='' OR c.assessment_org=$3)
 		   AND ($4='' OR (c.kind='filing' AND c.organization_name=$4 AND`+operatorFilingBinding("$6")+`))`+
@@ -231,7 +241,7 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 	err := row.Scan(append(scanFields(&item.recordRow),
 		&item.FilingID, &item.Version, &profile, &item.operatorOrigin, &filingSubmittedAt, &item.ReceiptAvailable,
 		&item.AssessmentPersonID, &item.DirectorySnapshot, &item.Classification, &item.withdrawalPending,
-		&item.FilingNumberProvisional, &item.ImplementationID)...)
+		&item.FilingNumberProvisional, &item.ImplementationID, &directDocument)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return recordDetail{}, ErrNotFound
 	}
@@ -251,7 +261,9 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 	if filingSubmittedAt != nil {
 		item.SubmittedAt = filingSubmittedAt
 	}
-	if kind == filing {
+	if directDocument {
+		item.RequiredMaterials = []string{filingpolicy.DirectDocumentKind}
+	} else if kind == filing {
 		policy, policyErr := filingpolicy.Load(ctx, s.db, false)
 		if policyErr != nil {
 			return recordDetail{}, policyErr

@@ -34,6 +34,8 @@ export interface MaterialIssueFilters {
 export type MaterialIssueAudience = BusinessAudience | undefined
 
 export const filingPackageKind = 'filing_package'
+export const filingDocumentKind = 'filing_document'
+export const filingDocumentLabel = '备案文档'
 export const materialRecoveryErrors: ReadonlySet<string> = new Set([
   'attachment_type', 'attachment_size', 'attachment_interrupted', 'filing_package', 'material_issues_open',
 ])
@@ -51,10 +53,10 @@ export const materialIssueResolutions = {
 /**
  * 用途 判断当前类别是否允许上传旧版 Word 备案材料。
  * 参数 kind 为表单材料类别。
- * 返回值 备案表和定级报告类别为真。
+ * 返回值 备案表、定级报告和直传备案文档类别为真。
  */
 export function isFilingWordKind(kind: string) {
-  return kind === 'filing_form' || kind === 'classification_report'
+  return kind === 'filing_form' || kind === 'classification_report' || kind === filingDocumentKind
 }
 
 /**

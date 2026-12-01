@@ -40,6 +40,7 @@ type recordRow struct {
 	InitialReviewAudience string     `json:"initialReviewAudience,omitempty"`
 	PrecheckStatus        string     `json:"precheckStatus,omitempty"`
 	IndustryType          string     `json:"industryType,omitempty"`
+	IndustryStatus        string     `json:"industryStatus,omitempty"`
 	BatchVersion          *int64     `json:"version,omitempty"`
 }
 

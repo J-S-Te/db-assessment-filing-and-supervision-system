@@ -64,7 +64,12 @@ func summaryMessageExcerpt(message string) string {
 // 返回值 输入、可用于本轮校验的原文和编码错误。
 func (review boundedSummaryGroup) body(rules []Rule) ([]byte, []preparedSource, error) {
 	files, needed := selectGroupReviews(review.files, rules)
-	sources := selectGroupSources(review.sources, review.group, needed)
+	group := review.group
+	group.rules = make([]string, 0, len(rules))
+	for _, rule := range rules {
+		group.rules = append(group.rules, rule.ID)
+	}
+	sources := selectGroupSources(review.sources, group, needed)
 	input, err := marshalSummaryInput(newSummaryInput(review.group.id, rules, review.unit,
 		files, sources, review.confirmed))
 	return input, sources, err
@@ -76,24 +81,62 @@ func (review boundedSummaryGroup) body(rules []Rule) ([]byte, []preparedSource, 
 func (d *DeepSeek) summarizeBoundedGroup(ctx context.Context, review boundedSummaryGroup,
 	rules []Rule, partial map[string]Result,
 ) ([]Result, error) {
-	if len(rules) == 1 && len(review.group.rules) > 1 {
-		review.group.rules = []string{rules[0].ID}
+	var splitKey string
+	if review.store != nil && len(review.group.rules) > 1 {
+		var err error
+		splitKey, err = fingerprint(checkpointProtocol, "summary-rule-split", review.scope, review.group.id)
+		if err != nil {
+			return nil, err
+		}
+		cached, split, err := review.store.Load(ctx, splitKey)
+		if err != nil {
+			return nil, err
+		}
+		if split {
+			return d.summarizeSplitGroup(ctx, review, rules, partial, cached.Checks, "")
+		}
 	}
 	input, sources, err := review.body(rules)
 	if err != nil {
 		return nil, err
 	}
+	var checks []Result
 	if len(input) <= summaryInputLimit {
-		return d.requestBoundedSummaryGroup(ctx, input, sources, rules, review.store)
-	}
-	if len(rules) == 1 {
+		checks, err = d.requestBoundedSummaryGroup(ctx, input, sources, rules, review.store)
+		if !errors.Is(err, modelOutputLimit) || len(rules) == 1 {
+			return checks, err
+		}
+	} else if len(rules) == 1 {
 		checks, err := d.summarizeMaterialParts(ctx, review, rules)
 		if len(checks) != 0 {
 			partial[rules[0].ID] = mergeSummaryMaterialChecks(checks)
 		}
 		return nil, err
 	}
-	return d.summarizeSeparateRules(ctx, review, rules, partial)
+	return d.summarizeSplitGroup(ctx, review, rules, partial, checks, splitKey)
+}
+
+// summarizeSplitGroup 用途为保存拆分路径和已核验条目，仅重试缺项规则。
+// 参数 ctx、review、rules 为任务及当前规则组，partial 收集材料分批结果，
+// checks 为已取得的条目，splitKey 是首次拆分应写入的键，续跑时为空。
+// 返回值 合并后的完整规则结论和仍未完成的错误。
+func (d *DeepSeek) summarizeSplitGroup(ctx context.Context, review boundedSummaryGroup,
+	rules []Rule, partial map[string]Result, checks []Result, splitKey string,
+) ([]Result, error) {
+	accepted := make(map[string]Result, len(rules))
+	putRuleResults(accepted, checks)
+	if splitKey != "" {
+		verified := orderedRules(accepted, rules)
+		if err := review.store.Save(ctx, splitKey, BatchResult{Checks: verified}); err != nil {
+			return verified, err
+		}
+	}
+	missing := slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool {
+		return accepted[rule.ID].RuleID != ""
+	})
+	results, err := d.summarizeSeparateRules(ctx, review, missing, partial)
+	putRuleResults(accepted, results)
+	return orderedRules(accepted, rules), err
 }
 
 // summarizeSeparateRules 用途为让规则子项仍可各自查看全批原件，并单独续跑失败规则。
@@ -178,20 +221,32 @@ func (d *DeepSeek) summarizeMaterialPart(ctx context.Context, part boundedSummar
 		})
 }
 
-// requestBoundedSummaryGroup 用途为发送一次组内终审并按当前规则和原文核验结果。
+// requestBoundedSummaryGroup 用途为提交组内终审，无法继续拆分的单项允许精简后重试一次。
 // 参数 ctx、input、sources、rules、store 为任务、已限长输入、真实原文、规则及租约存储。
-// 返回值 通过本轮校验的检查项或请求错误。
+// 返回值 通过本轮校验的检查项或请求错误，截断前全组已核验时可完成本组。
 func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
 	sources []preparedSource, rules []Rule, store ReviewCheckpoints,
 ) ([]Result, error) {
 	instructions := groupedSystemPrompt(auditSystemPrompt + summaryPromptForRules(rules))
 	wire, err := json.Marshal(completionInput{d.config.Model, d.config.ReasoningEffort,
-		min(12288, d.outputBudget(SummarizingReview)), []aiMessage{{"system", instructions}, {"user", string(input)}},
+		d.outputBudget(SummarizingReview), []aiMessage{{"system", instructions}, {"user", string(input)}},
 		map[string]string{"type": "json_object"}})
 	if err != nil {
 		return nil, err
 	}
-	return d.completeScopedReview(ctx, SummarizingReview, wire, sources, rules, store)
+	checks, err := d.completeScopedReview(ctx, SummarizingReview, wire, sources, rules, store)
+	if errors.Is(err, modelOutputLimit) && len(rules) == 1 && ctx.Err() == nil &&
+		(len(checks) == 0 || hasInvalidReviewEvidence(checks)) {
+		retry, encodeErr := d.increaseOutputBudget(wire)
+		if encodeErr != nil {
+			return checks, encodeErr
+		}
+		checks, err = d.completeScopedReview(ctx, SummarizingReview, retry, sources, rules, store)
+	}
+	if errors.Is(err, modelOutputLimit) && len(checks) == len(rules) && !hasInvalidReviewEvidence(checks) {
+		return checks, nil
+	}
+	return checks, err
 }
 
 // summaryMaterialSources 用途为保留属于材料子批的原文和已核验的跨材料引用。

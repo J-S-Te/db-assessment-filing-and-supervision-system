@@ -5,10 +5,16 @@ import (
 	"encoding/xml"
 	"image"
 	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
+	"net/url"
 	"path"
 	"strings"
 )
+
+const documentRelations = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+const strictDocumentRelations = "http://purl.oclc.org/ooxml/officeDocument/relationships"
 
 // Picture 指明正文段落所引用的内嵌媒体成员及本地核验状态。
 type Picture struct {
@@ -41,13 +47,15 @@ func DOCXWithTablesAndPictures(source io.ReaderAt, size int64) ([]string, []Tabl
 	var pictures []Picture
 	structure := make(map[int]ParagraphStructure)
 	paragraphs, err := readParagraphs(part, &tables, func(token xml.Token, state *paragraphReader, _, _ int) {
-		if element, ok := token.(xml.StartElement); ok && state.paragraph > 0 && len(pictures) < maxParagraphs {
-			recordParagraphStructure(structure, element, state)
-			if name := relations[pictureRelationshipID(element)]; name != "" {
-				pictures = append(pictures, Picture{
-					Paragraph: len(state.paragraphs), Name: name, VerifiedImage: pictureInBodyDrawing(state, element.Name),
-				})
-			}
+		element, ok := token.(xml.StartElement)
+		if !ok || state.paragraph == 0 {
+			return
+		}
+		recordParagraphStructure(structure, element, state)
+		if name := relations[pictureRelationshipID(element)]; name != "" && len(pictures) < maxParagraphs {
+			pictures = append(pictures, Picture{
+				Paragraph: len(state.paragraphs), Name: name, VerifiedImage: pictureInBodyDrawing(state, element.Name),
+			})
 		}
 	})
 	verifyDOCXPicturePayloads(archive.File, pictures)
@@ -136,8 +144,8 @@ func pictureRelationshipID(element xml.StartElement) string {
 		return ""
 	}
 	for _, attr := range element.Attr {
-		if attr.Name.Local == attribute && (attr.Name.Space == "http://schemas.openxmlformats.org/officeDocument/2006/relationships" ||
-			attr.Name.Space == "http://purl.oclc.org/ooxml/officeDocument/relationships") {
+		if attr.Name.Local == attribute &&
+			(attr.Name.Space == documentRelations || attr.Name.Space == strictDocumentRelations) {
 			return attr.Value
 		}
 	}
@@ -168,7 +176,7 @@ func pictureRelationships(archive *zip.Reader) map[string]string {
 	}
 	var list struct {
 		XMLName xml.Name              `xml:"http://schemas.openxmlformats.org/package/2006/relationships Relationships"`
-		Items   []pictureRelationship `xml:"Relationship"`
+		Items   []pictureRelationship `xml:"http://schemas.openxmlformats.org/package/2006/relationships Relationship"`
 	}
 	if xml.Unmarshal(data, &list) != nil {
 		return nil
@@ -188,14 +196,33 @@ func embeddedPictureRelationships(relations []pictureRelationship, members map[s
 			continue
 		}
 		seen[item.ID] = true
-		if item.ID == "" || item.TargetMode != "" && item.TargetMode != "Internal" || !strings.HasSuffix(item.Type, "/image") {
-			continue
-		}
-		name := path.Base(item.Target)
-		member := "word/media/" + name
-		if members[member] == 1 && (item.Target == "media/"+name || item.Target == "/"+member) {
+		if name := pictureMediaName(item); name != "" && members["word/media/"+name] == 1 {
 			result[item.ID] = name
 		}
 	}
 	return result
+}
+
+// pictureMediaName 用途 解析 OOXML 内嵌图关系中按 URI 编码的媒体名称。
+// 参数 relation 为原件声明的关系编号、类型和目标。
+// 返回值 原件 word/media 直属成员名，外链、非图像关系或越界目标返回空。
+func pictureMediaName(relation pictureRelationship) string {
+	if relation.ID == "" || relation.TargetMode != "" && relation.TargetMode != "Internal" ||
+		relation.Type != documentRelations+"/image" && relation.Type != strictDocumentRelations+"/image" {
+		return ""
+	}
+	target, err := url.Parse(relation.Target)
+	if err != nil || target.Scheme != "" || target.Host != "" || target.User != nil ||
+		target.Opaque != "" || target.ForceQuery || target.RawQuery != "" || target.Fragment != "" ||
+		strings.ContainsAny(target.Path, "\\\x00\r\n") {
+		return ""
+	}
+	name := path.Base(target.Path)
+	if name == "." || name == ".." || name == "/" {
+		return ""
+	}
+	if target.Path == "media/"+name || target.Path == "/word/media/"+name {
+		return name
+	}
+	return ""
 }

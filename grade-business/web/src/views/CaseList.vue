@@ -31,6 +31,7 @@ const precheckBadges = {
   running: { label: '进行中', detail: '进行中，正在预审' },
   succeeded: { label: '已结束', detail: '最近一次预审已结束，结果以详情页为准' },
   failed: { label: '已结束', detail: '已结束，预审失败' },
+  cancelled: { label: '已结束', detail: '本次预审已手动结束' },
 } satisfies Record<Precheck['status'], { label: string; detail: string }>
 const visibleColumns = ref(Object.keys(columns))
 const reportExportURL = computed(() => '/api/v1/reports/export' + params({
@@ -124,8 +125,9 @@ refreshBusinessOnFocus(() => { if (route.path === '/' + props.kind) void refresh
                 <template v-if="kind === 'filings'">
                   <td v-show="visibleColumns.includes('systemName')">{{ item.systemName }}</td>
                   <td v-show="visibleColumns.includes('organizationName')">{{ item.organizationName }}</td>
-                  <td v-show="visibleColumns.includes('industryType')" :class="{ muted: !item.industryType }">
-                    {{ item.industryType || '—' }}
+                  <td v-show="visibleColumns.includes('industryType')">
+                    <span v-if="item.industryType" title="AI 预审核验的备案表填报值">{{ item.industryType }}</span>
+                    <span v-else class="muted">{{ item.industryStatus === 'manual' ? '待核实' : '—' }}</span>
                   </td>
                   <td v-show="visibleColumns.includes('assessmentOrg')">{{ item.assessmentOrg }}</td>
                   <td v-show="visibleColumns.includes('number')" class="code">{{ item.number || "待分配" }}</td>

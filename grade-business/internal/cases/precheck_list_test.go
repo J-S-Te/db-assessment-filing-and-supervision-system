@@ -72,3 +72,29 @@ func TestFilingListPrecheckStatus(t *testing.T) {
 	assertListPrecheck(path, "", "")
 	assertNoIndustrySearchResults()
 }
+
+// TestFilingListShowsManualIndustryOnlyForCurrentReview 用途为核对待核行业随当前审核结果显示。
+// 参数 t 为隔离数据库和实际备案列表路由的测试上下文。
+// 返回值 无。
+func TestFilingListShowsManualIndustryOnlyForCurrentReview(t *testing.T) {
+	service, handler := fixtureService(t)
+	item := createFiling(t, handler, "QA-AI-INDUSTRY")
+	_, err := service.db.Exec(t.Context(), `INSERT INTO filing_prechecks
+		(filing_id,revision,materials,status,check_source,check_results)
+		VALUES ($1,0,'[]','succeeded','deepseek',
+		    '[{"ruleId":"system_and_unit","industry":{"status":"manual"}}]')`, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filingsURL + "?q=QA-AI-INDUSTRY"
+	rows := readResponse[itemResponse[recordRow]](t, requestJSON(handler, "GET", path, nil), 200).Items
+	if len(rows) != 1 || rows[0].IndustryStatus != "manual" || rows[0].IndustryType != "" {
+		t.Fatalf("当前预审的行业应显示待核实：%+v", rows)
+	}
+
+	postMaterial(t, handler, filingsURL+"/"+item.ID, "filing_form")
+	rows = readResponse[itemResponse[recordRow]](t, requestJSON(handler, "GET", path, nil), 200).Items
+	if len(rows) != 1 || rows[0].IndustryStatus != "" {
+		t.Fatalf("材料变更后应隐藏旧版行业状态：%+v", rows)
+	}
+}

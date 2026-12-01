@@ -100,6 +100,10 @@ func TestIndependentPrecheckBatches(t *testing.T) {
 	if err != nil || active.ID != repeat.ID || active.Status != "queued" {
 		t.Fatalf("新批次排队时应复用同一批次：%v", err)
 	}
+	if err := service.runOne(t.Context(), systemC); err != nil {
+		t.Fatal(err)
+	}
+	waitBatchCheck(t, service, systemC, repeat.ID)
 	waitBatchCheck(t, service, systemC, c.ID)
 }
 

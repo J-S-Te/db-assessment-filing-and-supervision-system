@@ -54,7 +54,7 @@ func districtCodeCheck(out *evaluation, values []value) {
 	}
 	for _, item := range values {
 		out.addEvidence(item.source)
-		if !fourDigitDistrictCode.MatchString(item.text) {
+		if !fourDigitDistrictCode.MatchString(strings.TrimSpace(item.text)) {
 			out.Failed = append(out.Failed, "备案表行政区划代码必须是四位数字")
 			break
 		}

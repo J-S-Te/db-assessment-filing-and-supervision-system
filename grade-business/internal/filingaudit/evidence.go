@@ -57,12 +57,13 @@ type Evidence struct {
 
 // Result 保存一条规则的独立结论、理由和出处。
 type Result struct {
-	RuleID         string     `json:"ruleId"`
-	Status         string     `json:"status"`
-	Message        string     `json:"message"`
-	Evidence       []Evidence `json:"evidence,omitempty"`
-	CrossMaterial  bool       `json:"crossMaterial,omitempty"`
-	TopologyStatus string     `json:"topologyStatus,omitempty"`
+	RuleID         string          `json:"ruleId"`
+	Status         string          `json:"status"`
+	Message        string          `json:"message"`
+	Evidence       []Evidence      `json:"evidence,omitempty"`
+	CrossMaterial  bool            `json:"crossMaterial,omitempty"`
+	TopologyStatus string          `json:"topologyStatus,omitempty"`
+	Industry       *FilingIndustry `json:"industry,omitempty"`
 	findings       []reviewFinding
 }
 

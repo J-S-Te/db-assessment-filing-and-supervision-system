@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"grade-business/internal/filingpolicy"
 )
 
 // listAttachments 用途为返回当前记录的公开附件及备案基础必传类别。
@@ -128,12 +130,13 @@ func scopedMaterialUpload(ctx context.Context, kind string, institutional bool) 
 	return institutional || (kind == filing && operatorFilingScope(ctx) != "")
 }
 
-// allowedUploadKind 用途为核对通用类别，并允许两个申报端上传已验证的备案 ZIP。
+// allowedUploadKind 用途为核对通用和申报端专用的备案材料类别。
 // 参数 caseKind、materialKind、profile 描述类别和配置，scoped 表示适用专用校验的上传。
 // 返回值 类别允许提交时为真。
 func allowedUploadKind(caseKind, materialKind, profile string, scoped bool) bool {
 	return validMaterialKind(caseKind, materialKind, profile) ||
-		(scoped && caseKind == filing && materialKind == "filing_package")
+		(scoped && caseKind == filing &&
+			(materialKind == filingpolicy.PackageKind || materialKind == filingpolicy.DirectDocumentKind))
 }
 
 // validUploadMetadata 约束上传文本字段以及机构重发标识的形状。
@@ -146,7 +149,7 @@ func validUploadMetadata(values map[string][]string, retry []string, scoped bool
 	return len(values) == 1
 }
 
-// stageCaseMaterial 用途为选择文件校验并为申报端上传计算摘要，以便安全重试。
+// stageCaseMaterial 用途为按类型校验文件并为申报端计算摘要，以便安全重试。
 // 参数 upload 为材料元数据，source 为文件流，scoped 表示适用专用校验的上传。
 // 返回值 已验证的材料及其内部摘要，或格式、大小和存储错误。
 func (h endpoint) stageCaseMaterial(upload attachmentRow, source io.Reader, scoped bool) (attachmentRow, error) {
@@ -165,17 +168,24 @@ func (h endpoint) stageCaseMaterial(upload attachmentRow, source io.Reader, scop
 	digest := sha256.New()
 	result, err := stageFileWithValidation(h.service.attachmentDir, upload.FileName,
 		io.TeeReader(source, digest), validator)
+	if upload.Kind == filingpolicy.DirectDocumentKind && errors.Is(err, ErrFileType) &&
+		!errors.Is(err, errLegacyFilingWord) {
+		err = errFilingDocumentType
+	}
 	result.Kind, result.issueID = upload.Kind, upload.issueID
 	result.digest = hex.EncodeToString(digest.Sum(nil))
 	return result, err
 }
 
-// caseMaterialValidator 为备案 ZIP 选择业务校验，禁止将 ZIP 当作普通必传单件。
+// caseMaterialValidator 用途为按材料类别选择原件和归档的内容校验。
 // 参数 kind 为申报端填写的材料类别。
 // 返回值 根据材料类别校验实际文件的函数。
 func (h endpoint) caseMaterialValidator(kind string) func(*os.File, string, int64) error {
 	return func(file *os.File, extension string, size int64) error {
-		if kind == "filing_package" {
+		if kind == filingpolicy.DirectDocumentKind && extension != ".pdf" && extension != ".docx" {
+			return ErrFileType
+		}
+		if kind == filingpolicy.PackageKind {
 			if extension != ".zip" {
 				return fmt.Errorf("%w，请选择 ZIP 文件。", ErrFilingPackage)
 			}

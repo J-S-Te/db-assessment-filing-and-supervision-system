@@ -24,6 +24,7 @@ export interface CaseSummary {
   initialReviewAudience?: 'institution'
   precheckStatus?: Precheck['status']
   industryType?: string
+  industryStatus?: 'verified' | 'manual'
 }
 
 export interface CaseDetail extends CaseSummary {
@@ -79,7 +80,7 @@ export interface RuleFinding {
 
 export interface Precheck {
   id: string
-  status: 'queued' | 'running' | 'succeeded' | 'failed'
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   stale: boolean
   findings?: RuleFinding[]
   checks?: FilingRuleCheck[]
@@ -133,6 +134,7 @@ export interface FilingRuleCheck {
   message: string
   crossMaterial?: boolean
   evidence?: FilingRuleEvidence[]
+  industry?: { status: 'verified' | 'manual'; code?: string; label?: string; evidence?: FilingRuleEvidence }
 }
 
 export type FilingReviewStatus = 'pending' | 'pass' | 'fail'

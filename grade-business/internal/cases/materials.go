@@ -10,6 +10,9 @@ import (
 	"grade-business/internal/filingpolicy"
 )
 
+const currentFilingDocumentSQL = "a.kind='" + filingpolicy.DirectDocumentKind +
+	"' AND a.superseded_at IS NULL AND a.merge_history_scope IS NULL"
+
 // FilingMaterials 返回在同一数据库快照中读取的备案实际材料和材料版本。
 // 参数 ctx 为请求上下文，id 为备案记录标识。
 // 返回值 备案材料快照，或记录不存在及数据库错误。
@@ -32,7 +35,8 @@ func (s *Service) materialsInScope(ctx context.Context, kind, id, institution st
 		return MaterialSnapshot{}, ErrNotFound
 	}
 	rows, err := s.db.Query(ctx, `
-		SELECT c.material_revision,a.id::text,a.kind,a.file_name,a.size_bytes,a.uploaded_at
+		SELECT c.material_revision,a.id::text,a.kind,a.file_name,a.size_bytes,a.uploaded_at,
+		  c.operator_origin AND a.id IS NOT NULL AND `+currentFilingDocumentSQL+`
 		FROM business_cases c LEFT JOIN business_cases f ON f.id=c.filing_id
 		LEFT JOIN case_attachments a ON c.id=a.case_id AND a.superseded_at IS NULL
 		  AND ($4='' OR a.merge_history_scope=$4 OR (a.merge_history_scope IS NULL
@@ -46,29 +50,27 @@ func (s *Service) materialsInScope(ctx context.Context, kind, id, institution st
 		return MaterialSnapshot{}, err
 	}
 	defer rows.Close()
-	snapshot, err := readMaterials(rows)
-	if err == nil && kind == filing {
-		snapshot.RequiredMaterials = filingpolicy.InitialKinds()
-	}
-	return snapshot, err
+	return readMaterials(rows, kind)
 }
 
-// readMaterials 用途为将可空的连接结果转成实际存在的附件快照。
-// 参数 rows 为数据库返回的记录和附件列。
+// readMaterials 用途为将可空的连接结果转成实际附件及当前必传类别快照。
+// 参数 rows 为数据库返回的记录和附件列，kind 为此次办理的业务类型。
 // 返回值 数据库读取得到的快照，或没有该记录及数据库错误。
-func readMaterials(rows pgx.Rows) (MaterialSnapshot, error) {
+func readMaterials(rows pgx.Rows, kind string) (MaterialSnapshot, error) {
 	out := MaterialSnapshot{Attachments: []Attachment{}}
-	found := false
+	found, directDocument := false, false
 	for rows.Next() {
-		var id, kind, name *string
+		var id, materialKind, name *string
 		var size *int64
 		var uploaded *time.Time
-		if err := rows.Scan(&out.Revision, &id, &kind, &name, &size, &uploaded); err != nil {
+		var currentDocument bool
+		if err := rows.Scan(&out.Revision, &id, &materialKind, &name, &size, &uploaded, &currentDocument); err != nil {
 			return MaterialSnapshot{}, err
 		}
 		found = true
+		directDocument = directDocument || currentDocument
 		if id != nil {
-			item := Attachment{ID: *id, Kind: *kind, FileName: *name, Size: *size, UploadedAt: *uploaded}
+			item := Attachment{ID: *id, Kind: *materialKind, FileName: *name, Size: *size, UploadedAt: *uploaded}
 			item.CoversKinds = packageCoverage(item.Kind)
 			out.Attachments = append(out.Attachments, item)
 		}
@@ -78,6 +80,11 @@ func readMaterials(rows pgx.Rows) (MaterialSnapshot, error) {
 	}
 	if !found {
 		return MaterialSnapshot{}, ErrNotFound
+	}
+	if directDocument {
+		out.RequiredMaterials = []string{filingpolicy.DirectDocumentKind}
+	} else if kind == filing {
+		out.RequiredMaterials = filingpolicy.InitialKinds()
 	}
 	return out, nil
 }
@@ -132,12 +139,37 @@ func validateMaterialUpload(ctx context.Context, tx pgx.Tx, current stateRow, ki
 	if !allowedUploadKind(kind, upload.Kind, current.submissionProfile, scopedMaterialUpload(ctx, kind, institution != "")) {
 		return ErrInvalid
 	}
+	if kind == filing {
+		if err := validateFilingDocumentReplacement(ctx, tx, id, upload.Kind); err != nil {
+			return err
+		}
+	}
 	if kind == report && current.requiresInitialFilingScope(institution) {
 		if err := lockReportFiling(ctx, tx, current.filingID, current.assessmentOrg); err != nil {
 			return err
 		}
 	}
 	return ensureRetryIssue(ctx, tx, id, institution, upload)
+}
+
+// validateFilingDocumentReplacement 用途为核对补传材料是否符合原有备案提交方式。
+// 参数 ctx 为办理范围，tx 为已锁定备案的事务，id 为备案标识，kind 为拟上传的类别。
+// 返回值 符合提交方式时为空，否则返回类别或数据库错误。
+func validateFilingDocumentReplacement(ctx context.Context, tx pgx.Tx, id, kind string) error {
+	directUpload := kind == filingpolicy.DirectDocumentKind
+	if operatorFilingScope(ctx) == "" {
+		if directUpload {
+			return ErrInvalid
+		}
+		return nil
+	}
+	var direct bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM case_attachments a
+		WHERE a.case_id=$1 AND `+currentFilingDocumentSQL+`)`, id).Scan(&direct)
+	if err == nil && direct != directUpload {
+		return ErrInvalid
+	}
+	return err
 }
 
 // persistMaterial 用途为复用同类最新有效文件，或登记新附件并推进版本。

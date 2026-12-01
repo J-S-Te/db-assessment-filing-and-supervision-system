@@ -104,7 +104,7 @@ func TestPrecheckAIStoreIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := service.runOne(t.Context()); err != nil {
+		if err := service.runOne(t.Context(), id); err != nil {
 			t.Fatal(err)
 		}
 		job, err = service.Get(t.Context(), id, job.ID)
@@ -166,7 +166,7 @@ func assertDirectoryChange(t *testing.T, service *Service, model *checkpointAsse
 		t.Fatal(err)
 	}
 	model.afterSave = func() { current.Name = "合成单位乙" }
-	if err := service.runOne(t.Context()); err != nil {
+	if err := service.runOne(t.Context(), filing); err != nil {
 		t.Fatal(err)
 	}
 	model.afterSave = nil
@@ -188,7 +188,7 @@ func resumeAfterWorkerStop(t *testing.T, service *Service, model *checkpointAsse
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	model.stopAfterSave = cancel
-	if err := service.runOne(ctx); !errors.Is(err, context.Canceled) {
+	if err := service.runOne(ctx, filing); !errors.Is(err, context.Canceled) {
 		t.Fatalf("第一个 worker 应在保存检查点后退出：%v", err)
 	}
 	model.stopAfterSave = nil
@@ -201,7 +201,7 @@ func resumeAfterWorkerStop(t *testing.T, service *Service, model *checkpointAsse
 		t.Fatal(err)
 	}
 	calls := model.calls
-	if err := service.runOne(t.Context()); err != nil {
+	if err := service.runOne(t.Context(), filing); err != nil {
 		t.Fatal(err)
 	}
 	result, err = service.Get(t.Context(), filing, job.ID)
@@ -289,7 +289,7 @@ func TestCheckpointTimeoutResumesBeforeFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	for attempt := 1; attempt < maxPrecheckAttempts; attempt++ {
-		if err := service.runOne(t.Context()); err != nil {
+		if err := service.runOne(t.Context(), filing); err != nil {
 			t.Fatal(err)
 		}
 		waiting, err := service.Get(t.Context(), filing, job.ID)
@@ -301,7 +301,7 @@ func TestCheckpointTimeoutResumesBeforeFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := service.runOne(t.Context()); err != nil {
+	if err := service.runOne(t.Context(), filing); err != nil {
 		t.Fatal(err)
 	}
 	result, err := service.Get(t.Context(), filing, job.ID)

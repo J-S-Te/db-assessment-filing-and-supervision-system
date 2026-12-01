@@ -24,6 +24,7 @@ const summarySQL = `id::text, filing_number, system_name, organization_name, ass
   report_type, status, submitted_at, to_char(planned_start,'YYYY-MM-DD'), to_char(planned_end,'YYYY-MM-DD'), archived_at`
 
 const implementationContactDomain = "implementation_reports.contact"
+const activeFilingSQL = "f.status='approved' AND f.cancelled_at IS NULL AND f.discarded_at IS NULL"
 
 // getRecord 用途是按标识读取报备详情和仅供规则校验的内部字段。
 // 参数 ctx 控制查询，reader 为连接池或事务，id 为公开标识，
@@ -116,12 +117,12 @@ func retestHandoffSQL(institution string) string {
 	 AND (a.after_values->>'assessmentOrg') COLLATE "C" = ` + institution + `)`
 }
 
-// filingChoices 按现有归属或换机构草稿授权读取可关联的有效备案。
+// filingChoices 用途为按现有归属或换机构草稿授权读取可关联的有效备案。
 // 参数 ctx 控制查询并携带运营者范围，institution 为可选机构归属，q、filingID 为已校验筛选。
 // 返回值 可关联备案的必要字段或数据库错误。
 func (s *Service) filingChoices(ctx context.Context, institution, q, filingID string) ([]choice, error) {
 	rows, err := s.pool.Query(ctx, `SELECT id::text, number, system_name, organization_name, assessment_org FROM business_cases f
-	 WHERE kind='filing' AND status='approved' AND cancelled_at IS NULL AND discarded_at IS NULL
+	 WHERE kind='filing' AND `+activeFilingSQL+`
 	 AND ($1::text='' OR strpos(lower(concat_ws(' ',number,system_name,organization_name)),lower($1))>0)
 	 AND ($2::text='' OR assessment_org COLLATE "C" = $2 OR `+retestHandoffSQL("$2")+`)
 	 AND ($3::text='' OR organization_name COLLATE "C" = $3)
@@ -173,7 +174,7 @@ func resubmitAvailableAt(withdrawnAt *time.Time, now time.Time) *time.Time {
 	return nil
 }
 
-// readQuota 用途为查询所属或拟换入机构的有效备案年度额度及冷却截止时间。
+// readQuota 用途为查询所属、获准换入或已有报备关联的机构可读的额度及冷却期限。
 // 参数 ctx 控制查询，filingID 为备案标识，institution 为可选机构归属。
 // 返回值 年度额度或不可关联错误。
 func (s *Service) readQuota(ctx context.Context, filingID, institution string) (quota, error) {
@@ -181,8 +182,10 @@ func (s *Service) readQuota(ctx context.Context, filingID, institution string) (
 	result := quota{Year: quotaYear(now), Limit: quotaLimit}
 	err := s.pool.QueryRow(ctx, `SELECT (`+countChangesSQL+`)
 	 FROM business_cases f
-	 WHERE id=$1 AND kind='filing' AND status='approved' AND cancelled_at IS NULL AND discarded_at IS NULL
-	 AND ($3::text='' OR assessment_org COLLATE "C" = $3 OR `+retestHandoffSQL("$3")+`)
+	 WHERE id=$1 AND kind='filing' AND `+activeFilingSQL+`
+	 AND ($3::text='' OR assessment_org COLLATE "C" = $3 OR `+retestHandoffSQL("$3")+`
+	   OR EXISTS (SELECT 1 FROM implementation_reports i
+	     WHERE i.filing_id=f.id AND i.assessment_org COLLATE "C" = $3))
 	 AND ($4::text='' OR organization_name COLLATE "C" = $4)
 	 AND `+access.FilingDistrictScope("f.id", "$5", false),
 		filingID, result.Year, institution, operatorOrganization(ctx), access.Districts(ctx)).Scan(&result.Used)

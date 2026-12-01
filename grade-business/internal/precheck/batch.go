@@ -59,7 +59,7 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 	return result, err, progressErr
 }
 
-// includeUnreadableMaterials 为因格式、体积或读取失败而缺失的附件保留处理记录。
+// includeUnreadableMaterials 用途 记录因格式、体积或读取失败而缺失的审核附件。
 // 参数 docs、materials 分别为解析结果和本次备案的原始附件快照。
 // 返回值 含未能读取附件的批次输入。
 func includeUnreadableMaterials(docs []filingaudit.Document, materials []Material) []filingaudit.Document {
@@ -69,7 +69,8 @@ func includeUnreadableMaterials(docs []filingaudit.Document, materials []Materia
 	}
 	for _, item := range materials {
 		if !seen[item.ID] && (item.Kind == "filing_form" || item.Kind == "classification_report" ||
-			item.Kind == filingpolicy.PackageKind || filingaudit.IsSupplementalMaterial(item.Kind)) {
+			item.Kind == filingpolicy.PackageKind || item.Kind == filingpolicy.DirectDocumentKind ||
+			filingaudit.IsSupplementalMaterial(item.Kind)) {
 			docs = append(docs, filingaudit.Document{
 				AttachmentID: item.ID, FileName: item.FileName, Kind: item.Kind,
 				UnreadableReason: "未取得可读取的原件正文",

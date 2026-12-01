@@ -137,7 +137,7 @@ func TestScanCoverageNamesPhysicalPages(t *testing.T) {
 	}
 }
 
-// TestTopologyLocatedWithoutExternalApproval 验证报告图片能通过正文关系定位，且不批准也能说明存在原图。
+// TestTopologyLocatedWithoutExternalApproval 用途 验证报告图片可按编码的正文关系定位，送检仍须获批。
 // 参数 t 为不含任何真实资料的内存 DOCX 和定位测试上下文。
 // 返回值 无。
 func TestTopologyLocatedWithoutExternalApproval(t *testing.T) {
@@ -148,9 +148,9 @@ func TestTopologyLocatedWithoutExternalApproval(t *testing.T) {
 xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <w:body><w:p><w:r><w:t>系统网络拓扑图如下</w:t></w:r></w:p><w:p><w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p></w:body></w:document>`,
 		"word/_rels/document.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-<Relationship Id="rId1" Target="media/image1.png" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"/>
+<Relationship Id="rId1" Target="media/image%201.png" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"/>
 </Relationships>`,
-		"word/media/image1.png": "synthetic image bytes",
+		"word/media/image 1.png": "synthetic image bytes",
 	}
 	for name, text := range parts {
 		entry, err := archive.Create(name)
@@ -165,7 +165,7 @@ xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://
 		t.Fatal(err)
 	}
 	lines, err := Parse(t.Context(), "报告.docx", bytes.NewReader(content.Bytes()), int64(content.Len()), nil)
-	if err != nil || len(lines) != 2 || len(lines[1].TopologyImages) != 1 || lines[1].TopologyImages[0] != "image1.png" {
+	if err != nil || len(lines) != 2 || len(lines[1].TopologyImages) != 1 || lines[1].TopologyImages[0] != "image 1.png" {
 		t.Fatalf("没有按报告段落定位内嵌图：%+v，%v", lines, err)
 	}
 	doc := Document{Kind: report, FileName: "报告.docx", Lines: lines}
@@ -181,7 +181,7 @@ xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://
 	check := results[0]
 	if err != nil || check.Status != "manual" || check.TopologyStatus != topologyPending ||
 		!strings.Contains(check.Message, "已定位，待送检") || len(check.Evidence) != 1 ||
-		check.Evidence[0].Location != "第 2 段 · 内嵌图像 image1.png" {
+		check.Evidence[0].Location != "第 2 段 · 内嵌图像 image 1.png" {
 		t.Fatalf("发现图像但未获批准，应保留真实位置和待送检状态：%+v，%v", check, err)
 	}
 }

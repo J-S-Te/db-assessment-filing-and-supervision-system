@@ -64,7 +64,7 @@ func TestPrecheckReportsRunningProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertProgressStage(t, service, id, "queued", "")
-	if err := service.runOne(t.Context()); err != nil {
+	if err := service.runOne(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
 	assertProgressStage(t, service, id, "succeeded", "")
@@ -145,7 +145,7 @@ func assertQueuedResult(t *testing.T, service *Service, id, source string) Job {
 	if err != nil || job.Status != "queued" {
 		t.Fatalf("应排队处理得到 %s，错误 %v", job.Status, err)
 	}
-	if err := service.runOne(t.Context()); err != nil {
+	if err := service.runOne(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
 	complete, err := service.Get(t.Context(), id, job.ID)
