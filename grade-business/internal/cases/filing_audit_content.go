@@ -299,7 +299,7 @@ func supplementalKind(title string) string {
 	return ""
 }
 
-// supplementalHeadingKind 检查材料开头的独立标题，允许通用文件名的附件进入预审。
+// supplementalHeadingKind 检查目录之前的独立标题，允许通用文件名的附件进入预审。
 // 参数 lines 为在本地解析出的实际正文。
 // 返回值 识别出的辅助材料类别，未读到明确标题时为空。
 func supplementalHeadingKind(lines []filingaudit.Line) string {
@@ -308,6 +308,9 @@ func supplementalHeadingKind(lines []filingaudit.Line) string {
 		title := strings.TrimSpace(line.Text)
 		if title == "" {
 			continue
+		}
+		if directAuditContentsTitle(strings.Join(strings.Fields(title), "")) {
+			break
 		}
 		title = supplementalTitlePrefix.ReplaceAllString(title, "")
 		if !strings.ContainsAny(title, "。；：:、") && len([]rune(title)) <= 72 {

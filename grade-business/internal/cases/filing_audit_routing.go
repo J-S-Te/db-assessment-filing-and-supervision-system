@@ -47,6 +47,12 @@ func routeDirectAuditDocument(doc filingaudit.Document, remaining int) []filinga
 	case 1:
 		return []filingaudit.Document{isolateDirectAuditDocument(doc, confirmed[0], headings, true)}
 	}
+	if len(headings) == 0 {
+		if kind := supplementalHeadingKind(doc.Lines); kind != "" {
+			doc.Kind = kind
+			return []filingaudit.Document{doc}
+		}
+	}
 	if len(confirmed) == 0 && unresolvedContents {
 		doc.UnreadableReason = "直传文档只识别到目录或待核标题，未读到能确认主材料类别的正文依据"
 		return []filingaudit.Document{doc}
@@ -63,10 +69,6 @@ func routeDirectAuditDocument(doc filingaudit.Document, remaining int) []filinga
 		return []filingaudit.Document{doc}
 	}
 	// 主件标题和目录归属优先，剩余直传附件沿用独立辅助材料的识别规则。
-	if kind := supplementalHeadingKind(doc.Lines); kind != "" {
-		doc.Kind = kind
-		return []filingaudit.Document{doc}
-	}
 	switch kind := auditMaterialKind("", doc.FileName); kind {
 	case filingaudit.ExpertOpinion, filingaudit.AuthorizationLetter:
 		doc.Kind = kind
