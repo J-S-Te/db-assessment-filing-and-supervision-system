@@ -174,8 +174,7 @@ def verify_business_history(agency, other, unit, assessor, foreign):
         assert error["code"] == "directory_in_review", error
     transition(report, "approve", "pending_final")
     transition(report, "approve", "approved")
-    for action, target in (("accept", "pending_initial"), ("approve", "pending_final"),
-                           ("approve", "pending_supervision"), ("approve", "approved")):
+    for action, target in (("accept", "pending_initial"), ("approve", "approved")):
         advance_implementation(implementation, action, target)
     changed = request("PATCH", path, {"expectedVersion": assessor["version"],
                                       "institutionId": other["id"], "name": "新归属测评师 " + RUN})

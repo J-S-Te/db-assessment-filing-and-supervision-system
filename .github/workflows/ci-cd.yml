@@ -39,11 +39,12 @@ jobs:
         with:
           go-version-file: grade-business/go.mod
           cache-dependency-path: grade-business/go.sum
-      - name: Install PDF and OCR tools
+      - name: Install document preview and OCR tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            poppler-utils poppler-data tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng
+            fonts-noto-cjk libreoffice-writer poppler-utils poppler-data \
+            tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng
       - name: Test Go with isolated PostgreSQL
         working-directory: grade-business
         env:

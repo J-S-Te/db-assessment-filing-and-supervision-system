@@ -39,8 +39,9 @@ const stale = ref(false)
 const saving = ref(false)
 const version = ref<number>()
 const isCorrection = ref(false)
+const isWithdrawn = ref(false)
 const isAmendment = ref(false)
-const lockFiling = computed(() => isCorrection.value || isAmendment.value)
+const lockFiling = computed(() => isCorrection.value || isWithdrawn.value || isAmendment.value)
 const planEditDeadline = ref<string>()
 const existingCooldown = ref<string>()
 const searchText = ref('')
@@ -126,6 +127,7 @@ function populate(record: ImplementationDetail) {
     return
   }
   isCorrection.value = record.status === 'returned'
+  isWithdrawn.value = record.status === 'withdrawn'
   isAmendment.value = record.status === 'submitted'
   planEditDeadline.value = record.planEditDeadline
   existingCooldown.value = record.resubmitAvailableAt
@@ -157,6 +159,7 @@ async function load() {
   selected.value = undefined
   version.value = undefined
   isCorrection.value = false
+  isWithdrawn.value = false
   isAmendment.value = false
   planEditDeadline.value = undefined
   existingCooldown.value = undefined
@@ -311,6 +314,7 @@ onBeforeUnmount(() => {
     <header class="page-header">
       <div><h1>{{ isAmendment ? '修改实施计划' : id ? '编辑实施报备' : '新建实施报备' }}</h1>
         <p v-if="isCorrection">按退回意见补充报备信息，保存后重新提交。</p>
+        <p v-else-if="isWithdrawn">编辑原报备，保存后可重新提交。</p>
         <p v-else-if="isAmendment">修改计划日期和范围，报备保持待受理。</p>
         <p v-else-if="enterFilingManually">填写备案信息和实施计划。</p>
         <p v-else>选择有效备案并填写实施计划。</p>
@@ -363,7 +367,7 @@ onBeforeUnmount(() => {
             {{ quota.used === quota.limit ? '当前额度已用完，可以保存草稿。' : '首次提交后占用一次额度。' }}
           </p>
           <p v-if="resubmitAvailableAt" class="wide" role="status">
-            本备案的撤销冷却期截至 {{ formatImplementationRuleTime(resubmitAvailableAt) }}。
+            {{ institutional ? '审批' : '撤销' }}冷却期截至 {{ formatImplementationRuleTime(resubmitAvailableAt) }}。
           </p>
           <p v-if="quotaError" class="form-message error-message wide" role="alert">{{ quotaError }}</p>
           <DirectoryPicker v-if="useReporterPicker" v-model="fields.reporterId" kind="person"
@@ -408,7 +412,13 @@ onBeforeUnmount(() => {
             <span>实施计划与范围</span><textarea v-model="fields.plan" rows="5" required maxlength="5000"
               placeholder="填写实施内容、影响范围及计划时间窗口" :disabled="saving" />
             <small v-if="planEditDeadline">计划修改截止于 {{ formatImplementationRuleTime(planEditDeadline) }}。</small>
-            <small v-else>测评开始前，发起人可在提交后 24 小时内且未受理时撤销。测评开始后可撤销未办结报备。撤销后，同一备案须等待 15 天才能重报。</small>
+            <small v-else-if="institutional && !isCorrection">
+              发起机构可在监管受理前或补正时撤回。撤回后可编辑原报备并重新提交。
+            </small>
+            <small v-else-if="!institutional">
+              测评开始前，发起人可在提交后 24 小时内且未受理时撤销。测评开始后可撤销未办结报备。
+              撤销后，同一备案须等待 15 天才能重报。
+            </small>
           </label>
         </div>
         <p v-if="formError" class="form-message error-message" role="alert">{{ formError }}</p>

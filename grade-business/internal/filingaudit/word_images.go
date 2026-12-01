@@ -67,3 +67,29 @@ func decodeWordImage(file *zip.File) (Image, bool) {
 	}
 	return Image{Location: "内嵌图像 " + path.Base(file.Name), MIME: "image/" + format, Data: raw}, true
 }
+
+// FilingWordImage 用途为读取已批准名称指向的单张 DOCX 内嵌图片。
+// 参数 source、size 为受控原件，name 为批准配置中的媒体文件名。
+// 返回值 匹配的有界图像，及能否定位并读取的状态。
+func FilingWordImage(source io.ReaderAt, size int64, name string) (Image, bool) {
+	if name == "" || path.Base(name) != name {
+		return Image{}, false
+	}
+	archive, err := zip.NewReader(source, size)
+	if err != nil {
+		return Image{}, false
+	}
+	var candidate *zip.File
+	for _, file := range archive.File {
+		if file.Name == "word/media/"+name {
+			if candidate != nil {
+				return Image{}, false
+			}
+			candidate = file
+		}
+	}
+	if candidate == nil {
+		return Image{}, false
+	}
+	return decodeWordImage(candidate)
+}

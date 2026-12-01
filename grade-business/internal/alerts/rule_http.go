@@ -96,8 +96,7 @@ func parseRuleRequest(w http.ResponseWriter, r *http.Request, mode string) (rule
 // 参数 w、r、input 分别为响应、请求与校验过的配置。
 // 返回值 无。
 func (s *Service) previewRuleHTTP(w http.ResponseWriter, r *http.Request, input rulePolicy) {
-	rows, err := s.db.Query(r.Context(), rulePreviewSQL, s.ruleWindows.InitialDays,
-		s.ruleWindows.FinalDays, input.Trigger, input.Audience, input.UnitID, input.District, input.Level)
+	rows, err := s.db.Query(r.Context(), rulePreviewSQL, s.ruleWindows, input.Trigger, input.Audience, input.UnitID, input.District, input.Level)
 	if err != nil {
 		respond(w, nil, err)
 		return

@@ -262,7 +262,7 @@ onScopeDispose(() => {
           <p v-else class="wide muted">终审通过后，备案将标记为已注销，关联记录仍可查询。</p>
           <p v-if="operator && type === 'change' && draft.assessmentOrg.trim() !== original.assessmentOrg"
             class="wide form-message warning-message">
-            保存草稿后，请联系拟变更的测评机构在机构端办理实施报备。报备通过监管复核后可提交备案变更。
+            保存草稿后，请联系拟变更的测评机构在机构端办理实施报备。报备通过监管审核后可提交备案变更。
           </p>
           <p v-if="operator && type === 'cancel'" class="wide muted">保存后请上传注销及数据留存或销毁说明。</p>
         </div>

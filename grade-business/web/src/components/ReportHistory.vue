@@ -3,7 +3,9 @@ import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { Download, RefreshCw } from '@lucide/vue'
 import AsyncState from './AsyncState.vue'
 import { api, attachmentURL, errorText, isAbort, params } from '../lib/api'
-import { formatTime, risks, type Attachment, type Page, type Risk } from '../lib/domain'
+import { formatReportConclusion, formatReportConclusionChange, reportConclusionLabel,
+  type ReportConclusionChange } from '../lib/assessmentHistory'
+import { formatTime, type Attachment, type Page, type Risk } from '../lib/domain'
 
 interface ArchivedReport {
   id: string
@@ -40,13 +42,12 @@ interface FieldValue {
 
 const fieldLabels = { assets: '资产清单', findings: '问题记录', risk: '报告风险描述', recommendations: '整改建议' }
 const fieldStates = { same: '一致', changed: '有变化', insufficient: '资料不足' }
-const riskChanges = { increased: '风险级别升高', decreased: '风险级别降低', same: '风险级别一致' }
 type FieldState = keyof typeof fieldStates
 
 interface Comparison {
   from: Period
   to: Period
-  riskChange: keyof typeof riskChanges
+  riskChange: ReportConclusionChange
   fields: Array<{ key: keyof typeof fieldLabels; state: FieldState; from?: FieldValue; to?: FieldValue }>
   findings?: { onlyFrom: string[]; onlyTo: string[]; common: string[] }
 }
@@ -202,7 +203,7 @@ onScopeDispose(() => {
             <section v-for="(period, index) in periods" :key="period.report.id" class="history-period">
               <p class="muted">{{ index === 0 ? '前期' : '后期' }}</p>
               <h3>{{ period.report.number }}</h3>
-              <p>{{ period.report.assessmentOrg }} · {{ risks[period.report.risk] }}</p>
+              <p>{{ period.report.assessmentOrg }} · {{ formatReportConclusion(period.report.risk) }}</p>
               <p class="muted">提交 {{ formatTime(period.report.submittedAt) }}</p>
               <p v-if="period.evidence" class="evidence-note">
                 <a class="text-action" :href="downloadReport(period.report, period.evidence.attachmentId)">
@@ -226,9 +227,11 @@ onScopeDispose(() => {
                   <td>{{ comparison.from.report.assessmentOrg === comparison.to.report.assessmentOrg ? '一致' : '机构变更' }}</td>
                 </tr>
                 <tr>
-                  <th scope="row">登记风险等级</th>
-                  <td>{{ risks[comparison.from.report.risk] }}</td><td>{{ risks[comparison.to.report.risk] }}</td>
-                  <td>{{ riskChanges[comparison.riskChange] }}</td>
+                  <th scope="row">{{ reportConclusionLabel }}</th>
+                  <td>{{ formatReportConclusion(comparison.from.report.risk) }}</td>
+                  <td>{{ formatReportConclusion(comparison.to.report.risk) }}</td>
+                  <td>{{ formatReportConclusionChange(comparison.from.report.risk, comparison.to.report.risk,
+                    comparison.riskChange) }}</td>
                 </tr>
                 <tr v-for="field in comparison.fields" :key="field.key">
                   <th scope="row">{{ fieldLabels[field.key] }}</th>
@@ -265,13 +268,14 @@ onScopeDispose(() => {
         <div class="table-wrap">
           <table class="data-table">
             <thead>
-              <tr><th>报告编号</th><th>系统</th><th>测评机构</th><th>提交时间</th><th>终审通过</th><th>风险等级</th><th>报告</th></tr>
+              <tr><th>报告编号</th><th>系统</th><th>测评机构</th><th>提交时间</th><th>终审通过</th>
+                <th>{{ reportConclusionLabel }}</th><th>报告</th></tr>
             </thead>
             <tbody>
               <tr v-for="report in archive.items" :key="report.id">
                 <td>{{ report.number }}</td><td>{{ report.systemName }}</td><td>{{ report.assessmentOrg }}</td>
                 <td>{{ formatTime(report.submittedAt) }}</td><td>{{ formatTime(report.approvedAt) }}</td>
-                <td :class="'risk-' + report.risk">{{ risks[report.risk] }}</td>
+                <td :class="'risk-' + report.risk">{{ formatReportConclusion(report.risk) }}</td>
                 <td>
                   <a v-if="report.reportFile" class="text-action" :href="downloadReport(report, report.reportFile.id)"
                     :aria-label="'下载 ' + report.number + ' · ' + report.reportFile.fileName">

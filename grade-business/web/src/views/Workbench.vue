@@ -28,7 +28,7 @@ const figures = computed(() => {
     { number: current?.filingTotal, label: '备案总数', icon: Files, to: '/filings',
       help: current && `本年新增 ${current.filingsThisYear}`, color: 'blue' },
     { number: current?.implementationOpen, label: '实施报备中', icon: ClipboardPenLine, to: '/implementations',
-      help: current && `待监管复核 ${current.implementationInReview}`, color: 'teal' },
+      help: current && `待审核 ${current.implementationInReview}`, color: 'teal' },
     { number: current && current.reportInitial + current.reportFinal, label: '测评待审核',
       icon: FileSearch, to: '/reports',
       help: current && `初审 ${current.reportInitial} / 终审 ${current.reportFinal}`, color: 'warn' },

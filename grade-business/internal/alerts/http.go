@@ -10,13 +10,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"grade-business/internal/httpx"
+	"grade-business/internal/workflowreminders"
 )
 
 // Service 管理由本地已登记隐患生成的站内预警。
 type Service struct {
 	db          *pgxpool.Pool
 	operator    string
-	ruleWindows RuleWindows
+	ruleWindows workflowreminders.Windows
 }
 
 // New 创建站内预警服务。
@@ -30,7 +31,8 @@ func New(pool *pgxpool.Pool, operator string) *Service {
 // 参数 pool、operator 为连接池和经办标签，windows 为两个备案阶段的实际期限。
 // 返回值 可挂载路由并运行预警任务的服务。
 func NewWithRuleWindows(pool *pgxpool.Pool, operator string, windows RuleWindows) *Service {
-	return &Service{db: pool, operator: operator, ruleWindows: windows}
+	deadlines := workflowreminders.Windows{FilingInitial: windows.InitialDays, FilingFinal: windows.FinalDays}
+	return &Service{db: pool, operator: operator, ruleWindows: deadlines}
 }
 
 // Register 注册站内预警列表、同步和办理路由。

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import ArchivePageLinks from './ArchivePageLinks.vue'
 import type { ArchiveRelations } from '../lib/archives'
+import { formatReportConclusion, reportConclusionLabel } from '../lib/assessmentHistory'
 import { formatTime, risks, statuses } from '../lib/domain'
 import { hazardBadge, hazardPath, hazardStatuses } from '../lib/hazards'
 import { remediationBadge, remediationRecordPath, remediationStatuses } from '../lib/remediations'
@@ -13,14 +14,15 @@ defineProps<{ profile: ArchiveRelations; showSystem?: boolean }>()
     <header class="panel-heading"><h2 id="archive-reports">测评历史</h2></header>
     <div v-if="profile.reports.items.length" class="table-wrap">
       <table class="data-table">
-        <thead><tr><th>报告编号</th><th v-if="showSystem">系统</th><th>测评机构</th><th>提交时间</th><th>风险</th><th>审核状态</th></tr></thead>
+        <thead><tr><th>报告编号</th><th v-if="showSystem">系统</th><th>测评机构</th><th>提交时间</th>
+          <th>{{ reportConclusionLabel }}</th><th>审核状态</th></tr></thead>
         <tbody>
           <tr v-for="row in profile.reports.items" :key="row.id">
             <td><RouterLink class="text-action" :to="'/reports/' + encodeURIComponent(row.id)">{{ row.number }}</RouterLink></td>
             <td v-if="showSystem">{{ row.systemName }}</td>
             <td>{{ row.assessmentOrg }}</td>
             <td>{{ formatTime(row.submittedAt) }}</td>
-            <td>{{ risks[row.risk] }}</td>
+            <td>{{ formatReportConclusion(row.risk) }}</td>
             <td><span class="status-badge" :class="'status-' + row.status">{{ statuses[row.status] }}</span></td>
           </tr>
         </tbody>

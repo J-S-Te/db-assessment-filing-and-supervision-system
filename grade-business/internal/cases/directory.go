@@ -27,7 +27,7 @@ func prepareCaseCreation(ctx context.Context, tx pgx.Tx, kind, institution strin
 	if institution != "" {
 		profile = institutionSubmissionProfile
 	}
-	snapshot, err := resolveReportDirectory(ctx, tx, *fields.filingID, fields.assessmentOrg, fields.assessmentPersonID)
+	snapshot, err := resolveReportDirectory(ctx, tx, *fields.filingID, fields.assessmentOrg, fields.assessmentPersonID, true)
 	applyAssessmentScope(fields, institution, snapshot)
 	return profile, snapshot, err
 }
@@ -47,7 +47,7 @@ func prepareCaseUpdate(ctx context.Context, tx pgx.Tx, kind, institution string,
 	if fields.assessmentPersonID == nil && strings.EqualFold(fields.assessmentOrg, current.assessmentOrg) {
 		fields.assessmentPersonID = current.assessmentPersonID
 	}
-	snapshot, err := resolveReportDirectory(ctx, tx, *fields.filingID, fields.assessmentOrg, fields.assessmentPersonID)
+	snapshot, err := resolveReportDirectory(ctx, tx, *fields.filingID, fields.assessmentOrg, fields.assessmentPersonID, true)
 	applyAssessmentScope(fields, institution, snapshot)
 	return snapshot, err
 }
@@ -86,9 +86,10 @@ func resolveFilingDirectory(ctx context.Context, tx pgx.Tx, fields *saveFields,
 
 // resolveReportDirectory 从报告关联备案取得被测单位并验证共享名录的选择。
 // 参数 ctx、tx 为业务事务，filingID、assessmentOrg、personID 为报告已核对的关联选择。
+// requirePerson 指定名录已登记的机构是否必须选择测评人员。
 // 返回值 真实名录快照或读取、停用或资质校验错误。
 func resolveReportDirectory(ctx context.Context, tx pgx.Tx, filingID, assessmentOrg string,
-	personID *string,
+	personID *string, requirePerson bool,
 ) (*directoryref.Snapshot, error) {
 	var organization string
 	if err := tx.QueryRow(ctx, `SELECT organization_name FROM business_cases
@@ -99,7 +100,7 @@ func resolveReportDirectory(ctx context.Context, tx pgx.Tx, filingID, assessment
 	if personID != nil {
 		person = *personID
 	}
-	return directoryref.Resolve(ctx, tx, organization, assessmentOrg, person, true)
+	return directoryref.Resolve(ctx, tx, organization, assessmentOrg, person, requirePerson)
 }
 
 // applyAssessmentScope 将监管表单的显示名称规范为名录稳定的业务范围。
@@ -115,7 +116,8 @@ func applyAssessmentScope(fields *saveFields, institution string, snapshot *dire
 // 参数 ctx、tx 为送审事务，id 为报告标识，current 为加锁后的报告数据。
 // 返回值 校验或写入错误，失败时审核状态保持原值。
 func refreshReportDirectory(ctx context.Context, tx pgx.Tx, id string, current stateRow) error {
-	snapshot, err := resolveReportDirectory(ctx, tx, current.filingID, current.assessmentOrg, current.assessmentPersonID)
+	snapshot, err := resolveReportDirectory(ctx, tx, current.filingID, current.assessmentOrg,
+		current.assessmentPersonID, current.implementationID == nil)
 	if err != nil {
 		return err
 	}

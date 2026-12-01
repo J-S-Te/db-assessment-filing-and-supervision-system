@@ -16,6 +16,7 @@ const props = defineProps<{
   error?: string
   query?: string
   required?: string[]
+  reportOnly?: boolean
 }>()
 const emit = defineEmits<{ uploaded: []; retry: []; busy: [value: boolean] }>()
 const category = ref('')
@@ -27,20 +28,18 @@ const failure = ref('')
 const showRecovery = ref(false)
 const notice = ref('')
 const recoveryScope = computed(() => new URLSearchParams(props.query).get('institution'))
-const requiredKinds = {
-  filings: ['filing_form', 'classification_report'],
-  reports: ['report_file'],
-}
-const materialLabels = computed(() => props.kind === 'reports' && (props.required?.length ?? 0) > 1
+const requiredKinds = computed(() => props.required ?? (props.kind === 'reports' ? ['report_file'] : []))
+const materialLabels = computed(() => props.kind === 'reports' && (props.reportOnly || (props.required?.length ?? 0) > 1)
   ? reportSubmissionMaterials : materials[props.kind])
 const categoryOptions = computed(() => Object.entries(materialLabels.value)
   .filter(([material]) => material !== filingPackageKind))
-const missingKinds = computed(() => missingCaseMaterials(props.required ?? requiredKinds[props.kind], props.attachments))
+const missingKinds = computed(() => missingCaseMaterials(requiredKinds.value, props.attachments))
 const groups = computed(() => Object.entries(materialLabels.value)
   .map(([key, label]) => ({
-    key, label, required: (props.required ?? requiredKinds[props.kind]).includes(key),
+    key, label, required: requiredKinds.value.includes(key),
     files: props.attachments.filter(file => file.kind === key),
   }))
+  .filter(group => !props.reportOnly || group.key === 'report_file' || group.files.length)
   .filter(group => group.key !== filingPackageKind || group.files.length))
 
 /**
@@ -58,7 +57,7 @@ function pick(event: Event) {
 
 /**
  * 用途 向当前记录上传一个材料及对应类别。
- * 参数 无，类别和文件来自表单。
+ * 参数 无，文件来自表单；报告直传记录补正时使用报告原件类别。
  * 返回值 上传完成后的任务。
  */
 async function upload() {
@@ -66,10 +65,11 @@ async function upload() {
   const file = picked.value
   const path = props.path
   const query = props.query ?? ''
+  const kind = props.reportOnly ? 'report_file' : category.value
   const institutionUpload = path.startsWith('/institution/')
   showRecovery.value = false
-  if (!file || !category.value || !Object.hasOwn(materialLabels.value, category.value)) {
-    failure.value = '请选择材料类别和文件。'
+  if (!file || !Object.hasOwn(materialLabels.value, kind)) {
+    failure.value = props.reportOnly ? '请选择报告文件。' : '请选择材料类别和文件。'
     return
   }
   const accepted = /\.(pdf|docx|xlsx|zip)$/i.test(file.name) || legacyWord.value && /\.doc$/i.test(file.name)
@@ -80,14 +80,14 @@ async function upload() {
   }
   const body = new FormData()
   body.append('file', file)
-  body.append('kind', category.value)
+  body.append('kind', kind)
   saving.value = true
   emit('busy', true)
   failure.value = ''
   notice.value = ''
   try {
     await api<Attachment>(path + '/attachments' + query, {
-      method: 'POST', body, materialKind: institutionUpload ? category.value : undefined,
+      method: 'POST', body, materialKind: institutionUpload ? kind : undefined,
     })
     if (props.path !== path || (props.query ?? '') !== query) return
     if (input.value) input.value.value = ''
@@ -119,11 +119,13 @@ watch(() => [props.path, props.query], () => {
 <template>
   <section class="panel detail-panel" aria-labelledby="attachments-title">
     <header class="panel-heading panel-compact">
-      <div class="heading-icon"><FileText :size="20" aria-hidden="true" /><h2 id="attachments-title">业务材料</h2></div>
+      <div class="heading-icon"><FileText :size="20" aria-hidden="true" />
+        <h2 id="attachments-title">{{ reportOnly ? '测评报告原件' : '业务材料' }}</h2>
+      </div>
     </header>
     <div class="attachment-body v2-attachment-body">
-      <form v-if="editable" class="attachment-form" @submit.prevent="upload">
-        <label class="field">
+      <form v-if="editable" class="attachment-form" :class="{ 'report-only-form': reportOnly }" @submit.prevent="upload">
+        <label v-if="!reportOnly" class="field">
           <span>材料类别</span>
           <select v-model="category" required :disabled="saving">
             <option value="" disabled>请选择类别</option>
@@ -132,11 +134,11 @@ watch(() => [props.path, props.query], () => {
         </label>
         <label class="field attachment-chooser">
           <span>选择文件</span>
-          <input ref="input" type="file" :accept="legacyWord ? '.pdf,.doc,.docx,.xlsx,.zip' : '.pdf,.docx,.xlsx,.zip'"
+          <input ref="input" type="file" :accept="reportOnly ? '.pdf,.docx' : legacyWord ? '.pdf,.doc,.docx,.xlsx,.zip' : '.pdf,.docx,.xlsx,.zip'"
             required :disabled="saving" @change="pick">
         </label>
         <button class="button primary" type="submit" :disabled="saving">
-          <Upload :size="16" aria-hidden="true" />{{ saving ? '上传中…' : '上传材料' }}
+          <Upload :size="16" aria-hidden="true" />{{ saving ? '上传中…' : reportOnly ? '上传报告' : '上传材料' }}
         </button>
       </form>
       <p v-if="failure" class="form-message error-message" role="alert">
@@ -172,6 +174,7 @@ watch(() => [props.path, props.query], () => {
 </template>
 
 <style scoped>
+.report-only-form { display: flex; flex-wrap: wrap; }
 .v2-attachment-body { padding-block: 12px; }
 .v2-upload-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .v2-upload-card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; }

@@ -47,7 +47,7 @@ type districtOverview struct {
 	ReviewDeadlines    *districtDeadlines  `json:"reviewDeadlines,omitempty"`
 }
 
-const districtOverviewSQL = dashboardScopeSQL + `,
+var districtOverviewSQL = dashboardScopeSQL + `,
 scope_implementations AS (
 	SELECT i.id,i.status FROM implementation_reports i JOIN scope_filings f ON f.id=i.filing_id
 ), review_records AS (
@@ -61,10 +61,7 @@ scope_implementations AS (
 	SELECT count(*) AS overdue
 	FROM workflow_tasks w JOIN review_records r ON r.id=w.id AND r.resource=w.resource
 	WHERE w.audience='regulator' AND w.recipient='' AND w.window_kind<>''
-	 AND COALESCE(w.explicit_deadline,workflow_due((w.stage_at AT TIME ZONE 'Asia/Shanghai')::date,
-		CASE w.window_kind WHEN 'filing_initial' THEN $3::int WHEN 'filing_final' THEN $4::int
-		     WHEN 'report' THEN $5::int WHEN 'implementation' THEN $6::int
-		     WHEN 'remediation' THEN $7::int END)) < ` + districtBusinessDaySQL + `
+	 AND ` + workflowreminders.DeadlineSQL("$3") + ` < ` + districtBusinessDaySQL + `
 ), filings AS (
 	SELECT count(*) AS total,
 	       count(*) FILTER (WHERE created_at>=date_trunc('year',CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')
@@ -97,8 +94,7 @@ func readDistrictOverview(ctx context.Context, db dashboardQueryer, scope distri
 	var result districtOverview
 	var overdue districtDeadlines
 	alerts := &result.AlertCounts
-	err := db.QueryRow(ctx, districtOverviewSQL, scope.aliases, scope.requireUnit, windows.FilingInitial, windows.FilingFinal,
-		windows.Report, windows.Implementation, windows.Remediation).
+	err := db.QueryRow(ctx, districtOverviewSQL, scope.aliases, scope.requireUnit, windows).
 		Scan(&result.FilingTotal, &result.FilingsThisYear, &result.ImplementationOpen,
 			&result.ReportInitial, &result.ReportFinal, &result.HazardTotal, &result.HazardClosed,
 			&alerts.Total, &alerts.Pending, &alerts.Processing, &alerts.Closed, &overdue.Overdue)

@@ -7,7 +7,7 @@ import ScopedReviewDeadline from '../components/ScopedReviewDeadline.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import { api, ApiError, errorText, isAbort, params } from '../lib/api'
 import { directorySnapshotLabel } from '../lib/directory'
-import { institutionReportConclusions } from '../lib/assessmentHistory'
+import { formatReportConclusion, reportConclusionLabel } from '../lib/assessmentHistory'
 import { reportSubmissionMaterials, type CaseMutation } from '../lib/domain'
 import { queryValue } from '../lib/paging'
 import { institutionReportPath, type InstitutionReport } from '../lib/reportFeedback'
@@ -63,7 +63,7 @@ async function load(quiet = false) {
 }
 
 /**
- * 用途 以当前报告版本进行首次提交或补正重提，进入初审。
+ * 用途 以当前报告版本进行首次提交或补正重提。
  * 参数 无，报告版本由详情接口提供。
  * 返回值 持久化后的状态更新任务。
  */
@@ -162,7 +162,8 @@ onScopeDispose(() => {
     <AsyncState v-else :loading="loading && !record" :error="record ? '' : failure" @retry="load()">
       <template v-if="record">
         <header class="page-header">
-          <div><h1>{{ record.systemName }}</h1><p>测评报告 {{ record.number }} · {{ institutionReportConclusions[record.risk] }}</p>
+          <div><h1>{{ record.systemName }}</h1>
+            <p>测评报告 {{ record.number || '编号未登记' }} · {{ reportConclusionLabel }} {{ formatReportConclusion(record.risk) }}</p>
             <p v-if="directorySnapshotLabel(record.directorySnapshot)">{{ directorySnapshotLabel(record.directorySnapshot) }}</p>
           </div>
           <div class="page-actions">
@@ -186,6 +187,10 @@ onScopeDispose(() => {
             :to="{ path: '/institution/reports', query: { institution: scope, view: 'failed' } }">查看未成功列表</RouterLink>
         </p>
         <p v-if="notice" class="form-message success-message" role="status">{{ notice }}</p>
+        <p v-if="record.implementationPlan" class="form-message">
+          关联实施计划 {{ record.implementationPlan.filingNumber }} · {{ record.implementationPlan.plannedStart }}
+          至 {{ record.implementationPlan.plannedEnd }}
+        </p>
         <div v-if="record.returnComment" class="form-message warning-message">
           <strong>退回意见</strong>
           <div class="institution-comment">{{ record.returnComment }}</div>
@@ -194,7 +199,7 @@ onScopeDispose(() => {
           待上传 {{ missing.map(kind => reportSubmissionMaterials[kind] ?? kind).join('、') }}
         </p>
         <AttachmentPanel :key="path + query" :path="path" :query="query" kind="reports"
-          :attachments="record.attachments" :required="record.requiredMaterials"
+          :attachments="record.attachments" :required="record.requiredMaterials" :report-only="Boolean(record.implementationId)"
           :editable="record.canCorrect && !submitting && !failure" @retry="load()" @uploaded="load()"
           @busy="uploading = $event" />
         <div v-if="record.canCorrect" class="form-actions">

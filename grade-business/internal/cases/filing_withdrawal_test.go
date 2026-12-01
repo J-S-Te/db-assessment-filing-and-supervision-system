@@ -3,6 +3,7 @@ package cases
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -68,6 +69,74 @@ func TestOperatorFilingWithdrawalConfirmsAndReleasesNumber(t *testing.T) {
 	if len(active.Items) != 0 {
 		t.Fatalf("已撤回首报仍出现在有效筛选: %+v", active)
 	}
+}
+
+// TestOperatorFilingResubmitsAfterConfirmedWithdrawal 验证运营者能从原记录补材料并重新送初审。
+// 参数 t 为隔离数据库与真实 HTTP 路由的测试上下文。
+// 返回值 无。
+func TestOperatorFilingResubmitsAfterConfirmedWithdrawal(t *testing.T) {
+	s, handler := operatorFilingFixture(t)
+	owner := operatorFilingQuery("本地备案单位")
+	other := operatorFilingQuery("其他单位")
+	item := createOperatorFiling(t, handler, owner)
+	local := operatorFilingsURL + "/" + item.ID
+	admin := filingsURL + "/" + item.ID
+	sent := submitOperatorFiling(t, handler, local, owner, item.Version)
+	partner := institutionBase + "/filings/" + item.ID
+	institution := firstSubmissionScope("隔离测评机构")
+	initial := readResponse[mutation](t, scopedReview(handler, partner, institution, approve, sent.Version), 200)
+	pending := withdrawalRequestTest(t, handler, local+"/withdrawal"+owner,
+		map[string]any{"expectedVersion": initial.Version, "reason": "更新定级报告"}, "pending")
+	decisionVersion := int64(pending["caseVersion"].(float64))
+	assertError(t, requestJSON(handler, "POST", local+"/submit"+owner, versionInput{decisionVersion}),
+		409, "withdrawal_pending")
+
+	done := withdrawalRequestTest(t, handler, admin+"/withdrawal/decision", map[string]any{
+		"withdrawalId": pending["id"], "expectedVersion": decisionVersion,
+		"decision": "approve", "comment": "确认撤回",
+	}, "approved")
+	version := int64(done["caseVersion"].(float64))
+	detail := readResponse[recordDetail](t, requestJSON(handler, "GET", local+owner, nil), 200)
+	if detail.Status != applicationWithdrawn || !slices.Contains(detail.AllowedActions, submit) ||
+		!slices.Contains(detail.AllowedActions, "edit") {
+		t.Fatalf("已确认撤回的原备案没有编辑或提交入口: %+v", detail)
+	}
+	assertError(t, requestJSON(handler, "POST", local+"/submit"+other, versionInput{version}), 404, "not_found")
+	assertError(t, requestJSON(handler, "POST", admin+"/submit", versionInput{version}), 409, "conflict")
+	assertError(t, requestJSON(handler, "POST", partner+"/submit"+institution, versionInput{version}), 409, "conflict")
+
+	edited := readResponse[mutation](t, requestJSON(handler, "PATCH", local+owner, map[string]any{
+		"expectedVersion": version, "systemName": "修订后的自主备案系统",
+		"level": "2", "assessmentOrg": "隔离测评机构",
+	}), 200)
+	if _, err := s.db.Exec(t.Context(), `UPDATE case_attachments SET superseded_at=clock_timestamp()
+		WHERE case_id=$1 AND kind='classification_report'`, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertError(t, requestJSON(handler, "POST", local+"/submit"+owner, versionInput{edited.Version}),
+		400, "materials_required")
+	replacement := readResponse[Attachment](t, materialRecoveryUpload(handler,
+		local+"/attachments"+owner, "classification_report", "修订定级报告.pdf", testPDF+"\n", ""), 201)
+	files := readResponse[itemResponse[Attachment]](
+		t, requestJSON(handler, "GET", local+"/attachments"+owner, nil), 200).Items
+	if len(files) != 2 || !slices.ContainsFunc(files, func(file Attachment) bool { return file.ID == replacement.ID }) {
+		t.Fatalf("重报前的有效材料未保留或更新: %+v", files)
+	}
+	assertError(t, requestJSON(handler, "POST", local+"/submit"+owner, versionInput{edited.Version}), 409, "conflict")
+
+	resubmitted := readResponse[mutation](t, requestJSON(handler, "POST", local+"/submit"+owner,
+		versionInput{edited.Version + 1}), 200)
+	if resubmitted.ID != item.ID || resubmitted.Status != pendingInitial {
+		t.Fatalf("再次提交未将原备案送回初审: %+v", resubmitted)
+	}
+	history := readResponse[itemResponse[reviewEvent]](
+		t, requestJSON(handler, "GET", local+"/review-history"+owner, nil), 200).Items
+	if len(history) != 4 || history[0].Action != submit ||
+		history[0].FromStatus != applicationWithdrawn || history[1].Action != withdrawApplication {
+		t.Fatalf("原撤回记录或再次提交记录缺失: %+v", history)
+	}
+	assertAssignedNotice(t, s, "filings", item.ID, resubmitted.Version, pendingInitial,
+		"institution", "隔离测评机构")
 }
 
 // concurrentWithdrawalTest 核对相同操作并发重放时都得到已保存的同一个申请。

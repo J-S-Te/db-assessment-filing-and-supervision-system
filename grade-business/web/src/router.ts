@@ -12,7 +12,10 @@ function caseRoutes(kind: CaseKind): RouteRecordRaw[] {
   const view = () => import('./views/CaseForm.vue')
   return [
     { path: '/' + kind, component: () => import('./views/CaseList.vue'), props: { kind }, meta },
-    { path: '/' + kind + '/new', component: view, props: { kind }, meta },
+    kind === 'reports'
+      ? { path: '/reports/new', component: () => import('./views/RegulatorReportUpload.vue'),
+        meta: { ...meta, title: '批量上传测评报告' } }
+      : { path: '/filings/new', component: view, props: { kind }, meta },
     { path: '/' + kind + '/:id', component: () => import('./views/CaseDetail.vue'), props: { kind }, meta },
     { path: '/' + kind + '/:id/edit', component: view, props: { kind }, meta },
   ]
@@ -65,6 +68,9 @@ export const router = createRouter({
     ...caseRoutes('filings'),
     { path: '/filings/:id/material-review', component: () => import('./views/FilingReview.vue'),
       props: true, meta: { section: 'filings', title: '材料审阅', standalone: true } },
+    // 智能审阅已并入平台审核工作台 /review/#issues；保留旧地址只为把已有链接转过去。
+    { path: '/reports/:id/ai-review', component: () => import('./views/ReportAiReviewRedirect.vue'),
+      props: true, meta: { section: 'reports', title: '问题与证据', standalone: true } },
     { path: '/filing-material-policy', component: () => import('./views/FilingMaterialPolicy.vue'),
       meta: { section: 'filing-material-policy', title: '备案材料规则' } },
     { path: '/filings/history-import', component: () => import('./views/FilingHistoryImport.vue'),
@@ -130,8 +136,8 @@ export const router = createRouter({
       props: { resource: 'implementations' }, meta: institutionMeta },
     { path: '/institution/filings/new', component: institutionCaseForm,
       props: { kind: 'filings', institutional: true }, meta: institutionMeta },
-    { path: '/institution/reports/new', component: institutionCaseForm,
-      props: { kind: 'reports', institutional: true }, meta: institutionMeta },
+    { path: '/institution/reports/new', component: () => import('./views/InstitutionReportCreate.vue'),
+      meta: institutionMeta },
     { path: '/institution/reports/:id/edit', component: institutionCaseForm,
       props: { kind: 'reports', institutional: true }, meta: institutionMeta },
     { path: '/institution/filing-applications/new', component: filingApplicationForm,

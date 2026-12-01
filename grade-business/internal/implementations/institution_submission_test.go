@@ -200,9 +200,7 @@ func assertInstitutionFirstWithdrawal(t *testing.T, mux *http.ServeMux, filing s
 	}
 	assertQuota(t, mux, filing, 0)
 	second := createInstitutionImplementation(t, mux, testInput(filing, change))
-	response := callImplementation(mux, http.MethodPost, firstImplementationPath+"/"+second.ID+"/actions"+scope,
-		command{Action: "submit", ExpectedVersion: second.Version})
-	assertImplementationRuleFailure(t, response, "resubmission_cooldown")
+	institutionImplementationAction(t, mux, second, "submit", http.StatusOK)
 }
 
 // assertInstitutionFirstAudit 查看监管侧同一报备的资料和服务端机构留痕。

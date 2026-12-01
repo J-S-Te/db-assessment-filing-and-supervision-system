@@ -65,11 +65,33 @@ type pdfEvidence struct {
 	Source    string `json:"source"`
 }
 
+// TestExtractionRequestQueuesForExactAttachment 验证请求返回时任务已持久化且可以通过原附件恢复。
+// 参数 t 为使用隔离测试库的测试上下文。
+// 返回值 无。
+func TestExtractionRequestQueuesForExactAttachment(t *testing.T) {
+	pool, handler, _ := extractionTestService(t)
+	path, other := pdfTestReportPaths(t, pool)
+	suffix := uploadPDF(t, handler, path, "report_file", "text.pdf")
+	pdfRequest(t, handler, http.MethodGet, path+suffix+"/job", nil, http.StatusNotFound)
+	queued := pdfRequest(t, handler, http.MethodPost, path+suffix, nil, http.StatusAccepted)
+	if !bytes.Contains(queued, []byte(`"status":"queued"`)) {
+		t.Fatalf("expected queued extraction, got %s", queued)
+	}
+	if !bytes.Equal(queued, pdfRequest(t, handler, http.MethodPost, path+suffix, nil, http.StatusAccepted)) {
+		t.Fatal("duplicate submission changed the queued job")
+	}
+	if !bytes.Equal(queued, pdfRequest(t, handler, http.MethodGet, path+suffix+"/job", nil, http.StatusOK)) {
+		t.Fatal("job status from a fresh request differs from submission")
+	}
+	pdfRequest(t, handler, http.MethodGet, path+suffix, nil, http.StatusNotFound)
+	pdfRequest(t, handler, http.MethodGet, other+suffix+"/job", nil, http.StatusNotFound)
+}
+
 // TestPDFExtractionWithPostgres 验证真实 PDF 上传、本地 OCR、归属、证据校对及版本持久化。
 // 参数 t 为提供隔离测试连接与临时附件目录的测试上下文。
 // 返回值 无。
 func TestPDFExtractionWithPostgres(t *testing.T) {
-	pool, handler := pdfTestService(t)
+	pool, handler, service := extractionTestService(t)
 	path, other := pdfTestReportPaths(t, pool)
 	text := uploadPDF(t, handler, path, "report_file", "text.pdf")
 	pdfRequest(t, handler, http.MethodPost, other+text, nil, 404)
@@ -80,7 +102,7 @@ func TestPDFExtractionWithPostgres(t *testing.T) {
 	pdfRequest(t, handler, http.MethodPost, path+nonBody, nil, 415)
 	t.Run("missing PDF tools", func(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
-		failure := pdfRequest(t, handler, http.MethodPost, path+text, nil, 503)
+		failure := processExtraction(t, service, handler, path+text, "failed")
 		if !bytes.Contains(failure, []byte(`"code":"pdf_extraction_unavailable"`)) {
 			t.Fatalf("expected missing PDF tools, got %s", failure)
 		}
@@ -88,7 +110,8 @@ func TestPDFExtractionWithPostgres(t *testing.T) {
 	})
 
 	requireTestPDFTools(t, "pdfinfo", "pdftotext")
-	initial := pdfRequest(t, handler, http.MethodPost, path+text, nil, 201)
+	processExtraction(t, service, handler, path+text, "succeeded")
+	initial := pdfRequest(t, handler, http.MethodGet, path+text, nil, 200)
 	assertEvidence(t, initial, pdfEvidence{
 		Key: "risk", Original: "中风险", Start: 4, End: 4,
 		StartPage: 1, EndPage: 1, Source: "pdf_text",
@@ -97,26 +120,27 @@ func TestPDFExtractionWithPostgres(t *testing.T) {
 		t.Fatal("repeated extraction changed the saved result")
 	}
 	t.Run("scan and review", func(t *testing.T) {
-		testPDFScanReview(t, handler, path)
+		testPDFScanReview(t, service, handler, path)
 	})
 	reportID := path[strings.LastIndex(path, "/")+1:]
 	if _, err := pool.Exec(t.Context(), `UPDATE business_cases SET discarded_at=now() WHERE id=$1`, reportID); err != nil {
 		t.Fatal(err)
 	}
 	pdfRequest(t, handler, http.MethodGet, path+text, nil, 404)
+	pdfRequest(t, handler, http.MethodGet, path+text+"/job", nil, 404)
 	pdfRequest(t, handler, http.MethodPost, path+text, nil, 404)
 	pdfRequest(t, handler, http.MethodPatch, path+text, strings.NewReader(`{"expectedVersion":1,"changes":[]}`), 404)
 }
 
 // testPDFScanReview 验证混合正文的扫描来源、缺少 OCR 能力和人工校对。
-// 参数 t 为测试上下文，handler 为业务路由，path 为报告地址。
+// 参数 t 为测试上下文，service 为任务执行器，handler 为业务路由，path 为报告地址。
 // 返回值 无。
-func testPDFScanReview(t *testing.T, handler http.Handler, path string) {
+func testPDFScanReview(t *testing.T, service *Service, handler http.Handler, path string) {
 	t.Helper()
 	scanned := uploadPDF(t, handler, path, "report_file", "mixed.pdf")
 	t.Run("missing OCR languages", func(t *testing.T) {
 		t.Setenv("TESSDATA_PREFIX", t.TempDir())
-		failure := pdfRequest(t, handler, http.MethodPost, path+scanned, nil, 503)
+		failure := processExtraction(t, service, handler, path+scanned, "failed")
 		if !bytes.Contains(failure, []byte(`"code":"ocr_unavailable"`)) {
 			t.Fatalf("expected missing OCR languages, got %s", failure)
 		}
@@ -126,7 +150,8 @@ func testPDFScanReview(t *testing.T, handler http.Handler, path string) {
 	if err := requireOCRLanguages(t.Context()); err != nil {
 		t.Skipf("需要本地中英文 OCR 语言包: %v", err)
 	}
-	draft := pdfRequest(t, handler, http.MethodPost, path+scanned, nil, 201)
+	processExtraction(t, service, handler, path+scanned, "succeeded")
+	draft := pdfRequest(t, handler, http.MethodGet, path+scanned, nil, 200)
 	assertEvidence(t, draft, pdfEvidence{
 		Key: "findings", Original: "日志留存不足\n应检查日志留存期限",
 		Start: 3, End: 4, StartPage: 1, EndPage: 2, Source: "pdf_mixed",
@@ -144,6 +169,31 @@ func testPDFScanReview(t *testing.T, handler http.Handler, path string) {
 	if !bytes.Equal(reviewed, pdfRequest(t, handler, http.MethodGet, path+scanned, nil, 200)) {
 		t.Fatal("saved correction did not preserve PDF evidence")
 	}
+}
+
+// processExtraction 提交附件、执行一次真实后台工作并校验持久化状态。
+// 参数 t 为测试上下文，service 为任务执行器，handler 为路由，path 为提取地址，want 为预期任务状态。
+// 返回值 任务状态查询的响应体。
+func processExtraction(t *testing.T, service *Service, handler http.Handler, path, want string) []byte {
+	t.Helper()
+	pdfRequest(t, handler, http.MethodPost, path, nil, http.StatusAccepted)
+	if err := service.runOne(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return extractionStatus(t, handler, path, want)
+}
+
+// extractionStatus 查询真实接口中的当前任务状态并核对预期。
+// 参数 t 为测试上下文，handler 为路由，path 为提取地址，want 为期望的状态。
+// 返回值 任务状态查询的响应体。
+func extractionStatus(t *testing.T, handler http.Handler, path, want string) []byte {
+	t.Helper()
+	body := pdfRequest(t, handler, http.MethodGet, path+"/job", nil, http.StatusOK)
+	var state struct{ Status string }
+	if err := json.Unmarshal(body, &state); err != nil || state.Status != want {
+		t.Fatalf("expected status %s, got %s (%v)", want, body, err)
+	}
+	return body
 }
 
 // requireTestPDFTools 判断当前隔离测试环境能否执行真实格式提取用例。
@@ -178,10 +228,10 @@ func assertEvidence(t *testing.T, body []byte, want pdfEvidence, version int64) 
 	t.Fatalf("evidence %+v and version %d missing from %s", want, version, body)
 }
 
-// pdfTestService 为 PDF API 测试启动隔离模式与真实业务路由。
+// extractionTestService 为提取接口准备隔离数据库和真实业务路由。
 // 参数 t 为测试上下文，使用已显式配置的本地测试库。
-// 返回值 测试模式的连接池和 HTTP 路由。
-func pdfTestService(t *testing.T) (*pgxpool.Pool, http.Handler) {
+// 返回值 测试模式的连接池、HTTP 路由及未启动工作循环的任务执行器。
+func extractionTestService(t *testing.T) (*pgxpool.Pool, http.Handler, *Service) {
 	t.Helper()
 	dsn := os.Getenv("GRADE_BUSINESS_TEST_DSN")
 	if dsn == "" {
@@ -189,8 +239,8 @@ func pdfTestService(t *testing.T) (*pgxpool.Pool, http.Handler) {
 	}
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil || cfg.ConnConfig.Database != "grade_business_test" ||
-		cfg.ConnConfig.Host != "127.0.0.1" || cfg.ConnConfig.Port != 15444 {
-		t.Fatal("限定本地隔离库 grade_business_test 127.0.0.1:15444")
+		cfg.ConnConfig.Host != "127.0.0.1" {
+		t.Fatal("限定 127.0.0.1 上的独立测试库 grade_business_test")
 	}
 	admin, err := pgxpool.NewWithConfig(t.Context(), cfg.Copy())
 	if err != nil {
@@ -224,8 +274,9 @@ func pdfTestService(t *testing.T) (*pgxpool.Pool, http.Handler) {
 	}
 	mux := http.NewServeMux()
 	records.Register(mux)
-	New(pool, records, "报告提取测试席位").Register(mux)
-	return pool, mux
+	service := New(pool, records, "报告提取测试席位")
+	service.Register(mux)
+	return pool, mux, service
 }
 
 // pdfTestReportPaths 准备同一备案下的两份测试报告以核对资料归属。
@@ -259,6 +310,14 @@ func uploadPDF(t *testing.T, handler http.Handler, path, kind, name string) stri
 	if err != nil {
 		t.Fatal(err)
 	}
+	return uploadExtractionSource(t, handler, path, kind, name, source)
+}
+
+// uploadExtractionSource 通过实际报告路由上传提取样本。
+// 参数 t 为测试上下文，handler 为路由，path 为报告地址，kind、name、source 为样本类别、文件名和内容。
+// 返回值 绑定该附件的提取接口路径后缀。
+func uploadExtractionSource(t *testing.T, handler http.Handler, path, kind, name string, source []byte) string {
+	t.Helper()
 	var body bytes.Buffer
 	multi := multipart.NewWriter(&body)
 	if err := multi.WriteField("kind", kind); err != nil {

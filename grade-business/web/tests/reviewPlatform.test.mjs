@@ -109,6 +109,31 @@ test('真实请求只用同源 Cookie、禁缓存及禁重定向，不发送身�
   assert.deepEqual(seen.options.headers, { Accept: 'application/json' });
   for (const path of ['//evil.example', 'relative/reports/' + id, '/ai-review/context/private', '/reports/export', '/reports/' + id + '/review-actions', '/reports/../secret', '/knowledge/../secret', '/reports#fragment']) await assert.rejects(request(path), /请求地址无效/);
 });
+
+test('审核批次只读最新一次，人工判定只能以 JSON POST 写入某一批次之下', async t => {
+  const prior = globalThis.fetch;
+  t.after(() => { globalThis.fetch = prior; });
+  const seen = [];
+  globalThis.fetch = async (url, options) => { seen.push({ url, options }); return new Response(JSON.stringify({ ok: true }), { status: 200 }); };
+  const latest = '/reports/' + id + '/ai-review/runs/latest';
+  const decisions = '/reports/' + id + '/ai-review/runs/run-2409/decisions';
+  await request(latest);
+  assert.equal(seen.at(-1).url, '/api/v1' + latest);
+  await request(decisions, undefined, { method: 'POST', body: { item_id: 'i1', decision: 'CONFIRMED', comment: '' } });
+  assert.equal(seen.at(-1).options.method, 'POST');
+  assert.equal(seen.at(-1).options.headers['Content-Type'], 'application/json');
+  assert.deepEqual(JSON.parse(seen.at(-1).options.body), { item_id: 'i1', decision: 'CONFIRMED', comment: '' });
+  assert.equal(seen.at(-1).options.credentials, 'same-origin');
+  for (const [path, options] of [
+    [latest, { method: 'POST', body: {} }],
+    [decisions, undefined],
+    [decisions, { method: 'POST' }],
+    ['/reports/' + id + '/ai-review/runs', undefined],
+    ['/reports/' + id + '/ai-review/runs/run-2409/decisions/extra', { method: 'POST', body: {} }],
+    ['/reports/' + id + '/ai-review/runs/bad id/decisions', { method: 'POST', body: {} }],
+    ['/reports/' + id + '/ai-review/runs/run-2409/decisions', { method: 'PUT', body: {} }],
+  ]) await assert.rejects(request(path, undefined, options), /请求地址无效/);
+});
 test('请求保留 401/403 和服务失败，非 JSON 成功响应拒收', async t => {
   const prior = globalThis.fetch;
   t.after(() => { globalThis.fetch = prior; });

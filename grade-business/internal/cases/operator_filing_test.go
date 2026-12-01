@@ -11,6 +11,41 @@ import (
 
 const operatorFilingsURL = "/api/v1/operator/filings"
 
+// TestOperatorFilingUploadReplacesSameCategory 用途为验证运营者二次上传只保留同类最新有效文件。
+// 参数 t 为隔离数据库与真实 HTTP 路由的测试上下文。
+// 返回值 无。
+func TestOperatorFilingUploadReplacesSameCategory(t *testing.T) {
+	_, handler := operatorFilingFixture(t)
+	scope := operatorFilingQuery("本地备案单位")
+	item := createOperatorFiling(t, handler, scope)
+	path := operatorFilingsURL + "/" + item.ID + "/attachments"
+	archive := string(buildFilingPackage(t,
+		filingPackageFixtureMember{"备案表.pdf", filingPackagePDF},
+		filingPackageFixtureMember{"定级报告.pdf", filingPackagePDF},
+	))
+	current := make(map[string]Attachment)
+	for _, category := range []string{"filing_form", "classification_report", "supporting", "filing_package"} {
+		extension, content, invalid := ".pdf", testPDF, "attachment_type"
+		if category == "filing_package" {
+			extension, content, invalid = ".zip", archive, "filing_package"
+		}
+		previous := readResponse[Attachment](t, materialRecoveryUpload(
+			handler, path+scope, category, "原件"+extension, content, ""), http.StatusCreated)
+		assertError(t, materialRecoveryUpload(handler, path+scope, category, "损坏"+extension, "无效", ""),
+			http.StatusBadRequest, invalid)
+		original := requestJSON(handler, http.MethodGet, path+"/"+previous.ID+scope, nil)
+		if original.Code != http.StatusOK || original.Body.String() != content {
+			t.Fatalf("%s 校验失败后原件不可用：%d", category, original.Code)
+		}
+		current[category] = readResponse[Attachment](t, materialRecoveryUpload(
+			handler, path+scope, category, "更新"+extension, content, ""), http.StatusCreated)
+		assertError(t, requestJSON(handler, http.MethodGet, path+"/"+previous.ID+scope, nil),
+			http.StatusNotFound, "not_found")
+	}
+	assertActiveFilingMaterials(t, handler, path+scope, current)
+	assertActiveFilingMaterials(t, handler, filingsURL+"/"+item.ID+"/attachments", current)
+}
+
 // TestOperatorFilingGetsNumberAtFinalApproval 验证首报编号由管理端终审分配。
 // 参数 t 为隔离 PostgreSQL 和真实 HTTP 路由的测试上下文。
 // 返回值 无。

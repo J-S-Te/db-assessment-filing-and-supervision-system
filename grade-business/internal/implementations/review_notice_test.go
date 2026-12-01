@@ -29,7 +29,7 @@ type implementationInboxMessage struct {
 	AcknowledgedAt *time.Time `json:"acknowledgedAt,omitempty"`
 }
 
-// TestImplementationReviewNotices 验证补正意见和监管复核通过按其实际审核事件送达登记机构。
+// TestImplementationReviewNotices 验证补正意见和单次审核通过按其实际审核事件送达登记机构。
 // 参数 t 为隔离数据库集成测试上下文。
 // 返回值 无。
 func TestImplementationReviewNotices(t *testing.T) {
@@ -41,9 +41,7 @@ func TestImplementationReviewNotices(t *testing.T) {
 	correction := returnedImplementation(t, mux, item)
 	record := performAction(t, mux, correction, "submit", "")
 	record = performAction(t, mux, record, "accept", "")
-	record = performAction(t, mux, record, "approve", "初审通过。")
-	record = performAction(t, mux, record, "approve", "终审通过。")
-	accepted := performAction(t, mux, record, "approve", "监管复核通过。")
+	accepted := performAction(t, mux, record, "approve", "监管审核通过。")
 	rows, err := pool.Query(t.Context(), `SELECT event_version,state,recipient,reference,subject,comment
 	 FROM review_notices WHERE audience='institution' AND resource='implementations' AND resource_id=$1
 	 ORDER BY event_version`, accepted.ID)
@@ -56,7 +54,7 @@ func TestImplementationReviewNotices(t *testing.T) {
 	}
 	want := []implementationNotice{
 		{correction.Version, returned, item.AssessmentOrg, "测试备案-审核回传", "测试系统", "补充割接和回退方案。"},
-		{accepted.Version, approved, item.AssessmentOrg, "测试备案-审核回传", "测试系统", "监管复核通过。"},
+		{accepted.Version, approved, item.AssessmentOrg, "测试备案-审核回传", "测试系统", "监管审核通过。"},
 	}
 	if len(notices) != 2 || notices[0] != want[0] || notices[1] != want[1] {
 		t.Fatalf("实施审核回传 = %+v, 预期 %+v", notices, want)

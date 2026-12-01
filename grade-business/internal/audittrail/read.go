@@ -23,7 +23,9 @@ WITH operations (event_key, resource, resource_id, title, reference, action,
 	JOIN business_cases f ON f.id=a.filing_id
 	UNION ALL
 	SELECT 'implementation:'||e.report_id::text||':'||e.version::text,'implementations',r.id,
-		r.system_name,r.filing_number,e.action,e.from_status,e.operator,e.occurred_at,e.comment
+		r.system_name,r.filing_number,e.action,
+		CASE WHEN e.action='approve' AND e.to_status='approved' THEN '' ELSE e.from_status END,
+		e.operator,e.occurred_at,e.comment
 	FROM implementation_events e JOIN implementation_reports r ON r.id=e.report_id
 	UNION ALL
 	SELECT 'remediation:'||e.id::text,'remediations',p.id,COALESCE(NULLIF(f.system_name,''),r.number),

@@ -14,27 +14,26 @@ type ReviewCheckpoints interface {
 	BeforeRequest(context.Context) error
 }
 
-const checkpointProtocol = "filing-precheck-evidence-v1"
+const checkpointProtocol = "filing-precheck-evidence-v9"
 
 // checkpointKeys 用途 按完整输入生成独立的材料及整批指纹。
 // 参数 docs 为按原件位置解析的本批材料，unit 为同次读取的名录信息。
 // 返回值 整批指纹、按当前材料顺序排列的单件指纹及编码错误。
 func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string, error) {
-	profile, err := fingerprint(
-		checkpointProtocol, d.Profile(), auditSystemPrompt, documentReviewPrompt,
-		classificationReportReviewPrompt, summaryReviewPrompt, Rules(), unit,
-	)
+	common, err := fingerprint(checkpointProtocol, d.config.Model, d.config.MaxTokens, d.config.ReportMaxTokens,
+		d.config.SummaryMaxTokens, d.config.RetryMaxTokens, auditSystemPrompt, Rules(), unit)
 	if err != nil {
 		return "", nil, err
 	}
 	keys := make([]string, len(docs))
 	for index, doc := range docs {
-		keys[index], err = fingerprint("document", profile, doc)
+		keys[index], err = fingerprint("document", common, d.config.DocumentReasoningEffort,
+			documentReviewPrompt, documentSpecialtyPrompt(doc.Kind), doc)
 		if err != nil {
 			return "", nil, err
 		}
 	}
-	batch, err := fingerprint("batch", profile, keys)
+	batch, err := fingerprint("batch", common, d.config.ReasoningEffort, summaryReviewPrompt, keys)
 	return batch, keys, err
 }
 
@@ -56,11 +55,18 @@ func fingerprint(values ...any) (string, error) {
 // 参数 checks 为原有证据检查完成后的逐项结论。
 // 返回值 允许持久复用时返回真。
 func reusableChecks(checks []Result) bool {
-	if len(checks) != len(catalog) {
+	return reusableRuleChecks(checks, catalog)
+}
+
+// reusableRuleChecks 核对检查点结果覆盖当前材料的全部适用规则。
+// 参数 checks、rules 为已核验结果和当前适用范围。
+// 返回值 规则完整、排序正确且证据未被判无效时为真。
+func reusableRuleChecks(checks []Result, rules []Rule) bool {
+	if len(checks) != len(rules) {
 		return false
 	}
 	for index, check := range checks {
-		if check.RuleID != catalog[index].ID || check.Message == invalidEvidenceMessage {
+		if check.RuleID != rules[index].ID || check.Message == invalidEvidenceMessage {
 			return false
 		}
 	}

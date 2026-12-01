@@ -63,11 +63,12 @@ func (h endpoint) filingMaterialText(w http.ResponseWriter, r *http.Request) {
 	h.filingMaterialTextFromScope(w, r, "")
 }
 
-// filingMaterialTextFromScope 沿用下载归属规则，按需返回原件的正文和表格文字。
+// filingMaterialTextFromScope 用途 沿用附件权限，返回文字定位数据或用于版式预览的 Word 原件。
 // 参数 w 和 r 为响应及请求，institution 为调用方选定的测评机构范围。
-// 返回值 无，成功返回中文文字分节，失败返回可展示的静态错误。
+// 返回值 无，成功返回文字分节或 DOCX，失败返回可展示的静态错误。
 func (h endpoint) filingMaterialTextFromScope(w http.ResponseWriter, r *http.Request, institution string) {
-	review := r.URL.Query().Get("review") == "1"
+	layout := r.URL.Query().Get("layout") == "word"
+	review := layout || r.URL.Query().Get("review") == "1"
 	var member string
 	if review {
 		actor, ok := access.Current(r.Context())
@@ -98,6 +99,10 @@ func (h endpoint) filingMaterialTextFromScope(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer file.Close()
+	if layout {
+		writeFilingLayout(r.Context(), w, file, item.Attachment, isPackage, member, r.URL.Query().Get("anchors") == "1")
+		return
+	}
 	documents, err := filingTextDocuments(file, item.Attachment, isPackage, member)
 	if errors.Is(err, ErrNotFound) {
 		respondError(w, err)

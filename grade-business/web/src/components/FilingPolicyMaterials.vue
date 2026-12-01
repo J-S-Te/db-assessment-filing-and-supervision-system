@@ -4,15 +4,13 @@ import { filingPolicyKinds, type FilingMaterialRule } from '../lib/filingPolicy'
 
 const props = defineProps<{
   rules: FilingMaterialRule[]
-  files: { kind: string; fileName: string }[]
+  files: { kind: string; fileName: string; coversKinds?: readonly string[] }[]
 }>()
 const rows = computed(() => props.rules.map(rule => {
   const token = (rule.filenameContains ?? '').toLowerCase()
-  const covered = rule.stage === 'initial' && !token
-    && (rule.kind === 'filing_form' || rule.kind === 'classification_report')
   const match = props.files.find(file =>
     (file.kind === rule.kind && file.fileName.toLowerCase().includes(token))
-    || (covered && file.kind === 'filing_package'))
+    || (rule.stage === 'initial' && !token && file.coversKinds?.includes(rule.kind)))
   return { rule, match }
 }))
 </script>

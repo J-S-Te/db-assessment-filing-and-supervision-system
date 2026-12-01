@@ -97,12 +97,12 @@ func (h endpoint) institutionFilingSubmit(w http.ResponseWriter, r *http.Request
 	respond(w, 200, item, err)
 }
 
-// institutionMaterials 查询所属备案或测评报告已真实登记的公开材料。
+// institutionMaterials 用途为查询机构备案或报告的附件及备案基础必传类别。
 // 参数 w、r 为响应和材料请求，institution 为接收范围。
 // 返回值 无。
 func (h endpoint) institutionMaterials(w http.ResponseWriter, r *http.Request, institution string) {
 	result, err := h.service.materialsInScope(r.Context(), h.kind, r.PathValue("id"), institution)
-	respond(w, 200, itemResponse[Attachment]{Items: result.Attachments}, err)
+	respond(w, 200, result, err)
 }
 
 // institutionApplicationDetail 查询归属原备案机构的申请及可办理动作。

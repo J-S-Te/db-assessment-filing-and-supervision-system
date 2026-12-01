@@ -99,7 +99,7 @@ func (h endpoint) institutionCreate(w http.ResponseWriter, r *http.Request, inst
 			respondError(w, ErrInvalid)
 			return
 		}
-		fields, err = input.withInstitution(institution)
+		fields, err = input.withInstitution(institution, true)
 	}
 	if err != nil {
 		respondError(w, err)
@@ -110,13 +110,13 @@ func (h endpoint) institutionCreate(w http.ResponseWriter, r *http.Request, inst
 }
 
 // withInstitution 将 URL 中经过校验的机构绑定到一般测评录入字段。
-// 参数 institution 为当前选定的机构范围。
+// 参数 institution 为当前选定的机构范围，requireDetails 为兼容旧创建入口的字段要求。
 // 返回值 已清理的测评字段或校验错误。
-func (input institutionReportInput) withInstitution(institution string) (saveFields, error) {
+func (input institutionReportInput) withInstitution(institution string, requireDetails bool) (saveFields, error) {
 	return reportFields(reportInput{
 		Number: input.Number, FilingID: input.FilingID, AssessmentOrg: institution, Risk: input.Risk,
 		AssessmentPersonID: input.AssessmentPersonID,
-	})
+	}, requireDetails)
 }
 
 // updateInstitutionReport 保存机构草稿或补正报告的业务字段。
@@ -131,7 +131,7 @@ func (h endpoint) updateInstitutionReport(w http.ResponseWriter, r *http.Request
 		respondError(w, ErrInvalid)
 		return
 	}
-	fields, err := input.withInstitution(institution)
+	fields, err := input.withInstitution(institution, false)
 	if err != nil {
 		respondError(w, err)
 		return

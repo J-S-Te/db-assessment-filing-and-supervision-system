@@ -161,6 +161,27 @@ func assertConcurrentManualRequests(t *testing.T, mux *http.ServeMux, query, bod
 	}
 }
 
+// TestDeadlineWindowsSupportsQueryModes 用途为验证各 pgx 模式可绑定同一审核时限配置。
+// 参数 t 为使用真实工作日历的隔离测试上下文。
+// 返回值 无。
+func TestDeadlineWindowsSupportsQueryModes(t *testing.T) {
+	db := reminderFixture(t)
+	query := "SELECT (" + DeadlineSQL("$1") + `)::text FROM (
+		VALUES (NULL::date, TIMESTAMPTZ '2026-12-01 23:30:00+08', 'filing_initial')
+	) AS w(explicit_deadline, stage_at, window_kind)`
+	for _, mode := range []pgx.QueryExecMode{
+		pgx.QueryExecModeCacheStatement, pgx.QueryExecModeExec, pgx.QueryExecModeSimpleProtocol,
+	} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			var due string
+			err := db.QueryRow(t.Context(), query, mode, Windows{FilingInitial: 1}).Scan(&due)
+			if err != nil || due != "2026-12-02" {
+				t.Fatalf("时限查询应返回上海日期 2026-12-02，实际 %q，错误 %v", due, err)
+			}
+		})
+	}
+}
+
 // TestDeadlineNoticesFollowStageAndWorkdays 验证跨休息日、到期日和逾期的投递及重试去重。
 // 参数 t 为隔离数据库测试上下文。
 // 返回值 无。

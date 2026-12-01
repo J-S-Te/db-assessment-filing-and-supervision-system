@@ -2,14 +2,18 @@ package precheck
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"grade-business/internal/filingaudit"
 	"grade-business/internal/filingpolicy"
 	"grade-business/migrations"
 )
@@ -113,6 +117,87 @@ func TestPrecheckSkipsDisabledPolicyRule(t *testing.T) {
 	current, err := service.Get(t.Context(), filing, updated.ID)
 	if err != nil || current.Stale || current.Status != "succeeded" || len(current.Findings) != 2 {
 		t.Fatalf("新预审未正确排除关闭规则：%+v，%v", current, err)
+	}
+}
+
+// TestRecommendationReadsStoredAndArchivedIssues 用途 经真实预审读取验证当前和归档批次保留同一逐条结论。
+// 参数 t 为隔离 PostgreSQL 数据库及批次断言的测试上下文。
+// 返回值 无。
+func TestRecommendationReadsStoredAndArchivedIssues(t *testing.T) {
+	pool := isolatedPool(t)
+	const filing = "00000000-0000-4000-8000-000000000004"
+	service := New(pool, func(context.Context, string) (Snapshot, error) {
+		return Snapshot{Revision: 1}, nil
+	})
+	first, err := service.Start(t.Context(), filing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues := []filingaudit.Issue{
+		{ID: "first", RuleID: "protection_level", Kind: "defect", Status: "confirmed", Message: "业务等级填错"},
+		{ID: "second", RuleID: "protection_level", Kind: "cross_defect", Status: "confirmed", Message: "最终等级不一致"},
+	}
+	_, err = pool.Exec(t.Context(), `UPDATE filing_prechecks
+		SET status='succeeded', audit_issues=$1, audit_coverage='{"status":"complete"}' WHERE id=$2`, issues, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	service.Register(mux)
+	endpoint := "/api/v1/filings/" + filing + "/prechecks/" + first.ID
+	for _, stage := range []string{"当前", "归档"} {
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), "GET", endpoint, nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s批次查询失败：%d %s", stage, response.Code, response.Body.String())
+		}
+		var result Job
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if recommendation := result.Advice; recommendation == nil ||
+			recommendation.ConfirmedIssueCount != 2 || recommendation.Action != "correct" {
+			t.Fatalf("%s批次丢失独立问题：%+v", stage, recommendation)
+		}
+		if stage == "当前" {
+			next, err := service.Start(t.Context(), filing)
+			if err != nil || next.ID == first.ID {
+				t.Fatalf("未创建新批次并归档旧批次：%+v，%v", next, err)
+			}
+		}
+	}
+}
+
+// TestRecommendationDistinguishesLegacyAndEmptyIssueSnapshots 用途 旧批次可回读规则，空快照以已存明细为准。
+// 参数 t 为隔离数据库及 JSONB 兼容断言的测试上下文。
+// 返回值 无。
+func TestRecommendationDistinguishesLegacyAndEmptyIssueSnapshots(t *testing.T) {
+	pool := isolatedPool(t)
+	const filing = "00000000-0000-4000-8000-000000000005"
+	service := New(pool, func(context.Context, string) (Snapshot, error) {
+		return Snapshot{Revision: 1}, nil
+	})
+	job, err := service.Start(t.Context(), filing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := []filingaudit.Result{{RuleID: "assets", Status: "manual", Message: "资产边界需看图核验"}}
+	fixtures := []struct {
+		snapshot any
+		expected int
+	}{{nil, 1}, {[]filingaudit.Issue{}, 0}}
+	for _, fixture := range fixtures {
+		if _, err := pool.Exec(t.Context(), `UPDATE filing_prechecks
+			SET status='succeeded', audit_issues=$1, check_results=$2 WHERE id=$3`, fixture.snapshot, checks, job.ID); err != nil {
+			t.Fatal(err)
+		}
+		result, err := service.Get(t.Context(), filing, job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if advice := recommendReview(result); advice == nil || advice.PendingIssueCount != fixture.expected {
+			t.Fatalf("快照 %v 的待核问题数错误：%+v", fixture.snapshot, advice)
+		}
 	}
 }
 

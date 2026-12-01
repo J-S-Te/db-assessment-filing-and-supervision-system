@@ -1,0 +1,337 @@
+"""使用脱敏标注和逐条审核记录计算备案缺陷召回及误报。"""
+
+import argparse
+import json
+from collections import Counter
+from pathlib import Path, PureWindowsPath
+
+
+KEY_FIELDS = ("ruleId", "subject", "field", "attachmentId", "location")
+
+
+def case_index(data):
+    """用途 按样本编号索引一份标注或结果并拒绝重复编号。
+    参数 data 为带 cases 列表的输入对象。
+    返回值 样本编号到样本记录的映射，格式不符时抛出 ValueError。
+    """
+    cases = {}
+    for case in data["cases"]:
+        identifier = case["id"]
+        if not isinstance(identifier, str) or not identifier.strip() or identifier in cases:
+            raise ValueError("样本编号必须非空且唯一")
+        cases[identifier] = case
+    return cases
+
+
+def defect_key(record):
+    """用途 用业务字段和规范化原件位置标识独立缺陷。
+    参数 record 为脱敏后的标注或逐条结果，ZIP 成员使用 memberPath。
+    返回值 缺陷唯一键，必填定位信息不完整时抛出 ValueError。
+    """
+    values = tuple(record.get(name) for name in KEY_FIELDS)
+    if any(not isinstance(value, str) or not value.strip() for value in values):
+        raise ValueError("每条缺陷需要规则、对象、字段、附件和原件位置")
+    member = record.get("memberPath", "")
+    if not isinstance(member, str):
+        raise ValueError("归档成员路径必须是字符串")
+    return (*values, member)
+
+
+def collect_issue_pages(pages):
+    """用途 校验同一材料版本的完整问题分页并展开问题。
+    参数 pages 为按请求 offset 排列并保留原响应字段的页列表。
+    返回值 材料版本、快照可用性和全部问题。分页或标识不完整时抛出 ValueError。
+    """
+    if not isinstance(pages, list) or not pages:
+        raise ValueError("issuePages 必须包含从 offset=0 开始的完整分页")
+    revision, available = pages[0]["materialRevision"], pages[0]["available"]
+    if type(revision) is not int or revision < 0 or type(available) is not bool:
+        raise ValueError("问题页的材料版本或可用性无效")
+    offset, issues = 0, {}
+    for index, page in enumerate(pages):
+        if type(page["offset"]) is not int or page["offset"] != offset:
+            raise ValueError("问题分页的 offset 不连续")
+        if page["materialRevision"] != revision or page["available"] is not available:
+            raise ValueError("问题分页的材料版本或可用性不一致")
+        items = page["items"]
+        if not isinstance(items, list):
+            raise ValueError("问题页的 items 必须是列表")
+        for item in items:
+            key = item["issueId"]
+            if not isinstance(key, str) or not key.strip() or key in issues:
+                raise ValueError("问题分页包含无效或重复的问题编号")
+            issues[key] = item
+        offset += len(items)
+        expected = offset if index + 1 < len(pages) else None
+        next_offset = page.get("nextOffset")
+        if next_offset != expected or expected is not None and (
+            type(next_offset) is not int or not items
+        ):
+            raise ValueError("未按 nextOffset 收集完整的问题分页")
+    return revision, available, issues
+
+
+def evidence_anchor(evidence):
+    """用途 从一条证据提取评分使用的附件、原件位置及 ZIP 成员路径。
+    参数 evidence 为接口返回后已脱敏的证据字段。
+    返回值 评分原件的三元组。直接上传附件的成员路径为空。
+    """
+    parent, separator, member = evidence.get("fileName", "").partition(" / ")
+    member_path = member if separator and parent.lower().endswith(".zip") else ""
+    return evidence.get("attachmentId", ""), evidence.get("location", ""), member_path
+
+
+def valid_member_path(value):
+    """用途 验证单独复核的归档成员路径位于归档内。
+    参数 value 为评测采集人员提供的 ZIP 成员相对路径。
+    返回值 路径可用时为真。排除盘符、反斜杠和回退路径。
+    """
+    return (isinstance(value, str) and "\\" not in value and "\x00" not in value
+            and not PureWindowsPath(value).drive
+            and all(part.strip() and part not in (".", "..") for part in value.split("/")))
+
+
+def manual_zip_positions(issue):
+    """用途 找到已确认的人工补录中只有外层文件名的归档引用。
+    参数 issue 为完整问题及该问题的最新人工复核意见。
+    返回值 可补充成员但不能变更附件或位置的原始证据集合。
+    """
+    if issue["source"] != "human" or issue.get("review", {}).get("decision") != "confirmed":
+        return set()
+    return {evidence_anchor(ref) for ref in issue.get("evidence", [])
+            if ref.get("fileName", "").lower().endswith(".zip") and " / " not in ref["fileName"]}
+
+
+def issue_candidate(issue, anchor):
+    """用途 按已引用的唯一或指定证据将确认问题转换成评测记录。
+    参数 issue 为一条原始问题，anchor 为可选的主证据或复核后的归档成员定位。
+    返回值 可精确匹配的记录，定位或结构字段不完整时返回 None。
+    """
+    positions = {evidence_anchor(ref) for ref in issue.get("evidence", [])}
+    positions = {point for point in positions if point[0] and point[1]}
+    outer_zip = manual_zip_positions(issue) & positions
+    if anchor is not None:
+        point = anchor["attachmentId"], anchor["location"], anchor.get("memberPath", "")
+        exact = point in positions
+        reviewed_member = (anchor.get("memberPathVerified") is True and valid_member_path(point[2])
+                           and (point[0], point[1], "") in outer_zip)
+        if not exact and not reviewed_member:
+            raise ValueError("指定的主证据不属于当前问题的原件引文")
+    elif len(positions) == 1:
+        point = next(iter(positions))
+    else:
+        return None
+    if point in outer_zip:
+        return None
+    record = {field: issue.get(field) for field in KEY_FIELDS[:3]}
+    record.update(zip((*KEY_FIELDS[3:], "memberPath"), point))
+    if any(not isinstance(record[field], str) or not record[field].strip() for field in KEY_FIELDS):
+        return None
+    return dict(record, status="confirmed")
+
+
+def issue_reviews(issues, anchors):
+    """用途 在同一评测快照中拆出自动认定、人工确认与未闭合事项。
+    参数 issues 为接口问题索引，anchors 为可选的逐条主证据定位。
+    返回值 自动与人工评分记录、对应无法匹配数、未闭合事项和覆盖缺口数。
+    """
+    automated, final = [], []
+    automated_unscorable = final_unscorable = undecided = coverage_gaps = 0
+    for issue_id, issue in issues.items():
+        status, decision = issue["status"], issue.get("review", {}).get("decision")
+        coverage = issue["kind"] == "coverage"
+        valid_decisions = ("checked", None) if coverage else ("confirmed", "dismissed", None)
+        if status not in ("confirmed", "pending") or decision not in valid_decisions:
+            raise ValueError("问题状态或人工意见不符合接口约定")
+        undecided += decision is None
+        coverage_gaps += coverage
+        machine = issue["source"] != "human"
+        if machine and (coverage or status == "pending"):
+            automated.append({"status": "pending"})
+        automatic_defect = machine and status == "confirmed" and not coverage
+        if not automatic_defect and decision != "confirmed":
+            continue
+        record = issue_candidate(issue, anchors.get(issue_id))
+        if automatic_defect:
+            if record is None:
+                automated_unscorable += 1
+            else:
+                automated.append(record)
+        if decision == "confirmed":
+            if record is None:
+                final_unscorable += 1
+            else:
+                final.append(record)
+    return automated, final, automated_unscorable, final_unscorable, undecided, coverage_gaps
+
+
+def normalize_api_case(case):
+    """用途 将脱敏问题分页转换为独立的自动和最终复核结果。
+    参数 case 为携带完整 issuePages 和可选整案复核确认的样本结果。
+    返回值 各阶段评分输入及流水线采集诊断。快照不可用时保留缺失状态。
+    """
+    if "automated" in case or "final" in case:
+        raise ValueError("同一样本须使用 issuePages 或既有评分结果之一")
+    revision, available, issues = collect_issue_pages(case["issuePages"])
+    complete = case.get("reviewComplete", False)
+    if type(complete) is not bool:
+        raise ValueError("reviewComplete 必须明确为布尔值")
+    anchors = case.get("issueAnchors", {})
+    if not isinstance(anchors, dict) or anchors.keys() - issues.keys():
+        raise ValueError("issueAnchors 须以快照中的问题编号索引")
+    diagnostics = {"materialRevision": revision, "available": available, "reviewComplete": False}
+    if not available:
+        return {}, diagnostics
+    automated, final, auto_unknown, final_unknown, undecided, gaps = issue_reviews(issues, anchors)
+    result = {"automated": automated, "automatedUnscorable": auto_unknown}
+    diagnostics.update(coverageGaps=gaps, openReviewItems=undecided,
+                       reviewComplete=complete and undecided == 0)
+    if diagnostics["reviewComplete"]:
+        result.update(final=final, finalUnscorable=final_unknown)
+    return result, diagnostics
+
+
+def stage_counts(labels, results, stage):
+    """用途 按一个审核阶段统计独立缺陷并保留误报及漏判定位。
+    参数 labels、results 为已索引的标注和结果，stage 为自动或最终阶段。
+    返回值 缺陷级匹配明细、比例及样本覆盖情况。
+    """
+    matched, missed, false_positives, missing_cases = [], [], [], []
+    clean_cases, false_positive_cases, duplicates, pending, unscorable = 0, 0, 0, 0, 0
+    for case_id, gold in labels.items():
+        result = results.get(case_id, {})
+        if stage not in result:
+            missing_cases.append(case_id)
+        unscorable += result.get(stage + "Unscorable", 0)
+        candidates = Counter()
+        for record in result.get(stage, []):
+            status = record["status"]
+            if status == "confirmed":
+                candidates[defect_key(record)] += 1
+            elif status == "pending":
+                pending += 1
+            elif status != "dismissed":
+                raise ValueError("结果状态必须是 confirmed、pending 或 dismissed")
+        duplicates += sum(count - 1 for count in candidates.values())
+        reported = set(candidates)
+        matched.extend(case_details(case_id, gold & reported))
+        missed.extend(case_details(case_id, gold - reported))
+        false_positives.extend(case_details(case_id, reported - gold))
+        if not gold:
+            clean_cases += 1
+            false_positive_cases += bool(reported)
+    return {
+        "matched": len(matched), "missed": len(missed), "falsePositives": len(false_positives),
+        "recall": ratio(len(matched), len(matched) + len(missed)),
+        "precision": None if unscorable else ratio(len(matched), len(matched) + len(false_positives)),
+        "cleanCaseFalsePositiveRate": None if unscorable else ratio(false_positive_cases, clean_cases),
+        "duplicates": duplicates, "pending": pending, "unscorable": unscorable,
+        "scoringComplete": not missing_cases and not unscorable, "missingCases": sorted(missing_cases),
+        "missedDetails": missed, "falsePositiveDetails": false_positives,
+        "byRule": counts_by_rule(matched, missed, false_positives),
+    }
+
+
+def ratio(numerator, denominator):
+    """用途 计算可观测比例，样本为空时保持未知。
+    参数 numerator 和 denominator 分别为计数和样本规模。
+    返回值 比例或 None。
+    """
+    return numerator / denominator if denominator else None
+
+
+def case_details(case_id, keys):
+    """用途 将缺陷键转成可追溯的明细。
+    参数 case_id 为样本编号，keys 为独立缺陷键集合。
+    返回值 按缺陷键排序的明细列表。
+    """
+    return [{"caseId": case_id, **dict(zip((*KEY_FIELDS, "memberPath"), key))}
+            for key in sorted(keys)]
+
+
+def counts_by_rule(matched, missed, false_positives):
+    """用途 汇总各规则的命中、漏判和误报。
+    参数 matched、missed、false_positives 为三类逐条明细。
+    返回值 按审核规则编号组织的计数。
+    """
+    groups = {"matched": matched, "missed": missed, "falsePositives": false_positives}
+    counts = {name: Counter(item["ruleId"] for item in items) for name, items in groups.items()}
+    rules = set().union(*counts.values())
+    return {rule: {name: tally[rule] for name, tally in counts.items()} for rule in sorted(rules)}
+
+
+def counts_by_stratum(groups, labels, results, final_started):
+    """用途 汇报同一评测集不同业务场景的命中和遗漏。
+    参数 groups、labels、results 分别为场景样本、标注和评分输入，final_started 表示已有最终复核。
+    返回值 各场景样本数和自动、最终复核阶段的简要指标。
+    """
+    summary = {}
+    keys = ("matched", "missed", "falsePositives", "recall", "precision",
+            "pending", "unscorable", "scoringComplete", "missingCases")
+    for name, ids in sorted(groups.items()):
+        selected = {case_id: labels[case_id] for case_id in sorted(ids)}
+        auto = stage_counts(selected, results, "automated")
+        final = stage_counts(selected, results, "final") if final_started else None
+        summary[name] = {
+            "cases": len(selected), "automated": {key: auto[key] for key in keys},
+            "endToEnd": {key: final[key] for key in keys} if final is not None else None,
+        }
+    return summary
+
+
+def evaluate(gold, observed):
+    """用途 对同一份标注分别计算自动预审与最终复核的业绩。
+    参数 gold 为标注集，observed 为逐样本结果，可带脱敏的版本元数据。
+    返回值 两阶段评测结果，无最终记录时端到端结果为 None。
+    """
+    labels, groups = {}, {}
+    for case_id, case in case_index(gold).items():
+        keys = [defect_key(record) for record in case["defects"]]
+        if len(set(keys)) != len(keys):
+            raise ValueError("标注集中同一缺陷必须只出现一次")
+        labels[case_id] = set(keys)
+        strata = case.get("strata", [])
+        if not isinstance(strata, list) or any(not isinstance(name, str) or not name.strip() for name in strata):
+            raise ValueError("样本 strata 必须是非空名称列表")
+        for name in strata:
+            groups.setdefault(name, set()).add(case_id)
+    results = case_index(observed)
+    if results.keys() - labels.keys():
+        raise ValueError("结果集含未标注样本")
+    issue_inputs = {}
+    for case_id, case in results.items():
+        if "issuePages" in case:
+            results[case_id], issue_inputs[case_id] = normalize_api_case(case)
+    final = None
+    if any("final" in case for case in results.values()):
+        final = stage_counts(labels, results, "final")
+    report = {"cases": len(labels), "goldDefects": sum(map(len, labels.values())),
+              "automated": stage_counts(labels, results, "automated"), "endToEnd": final,
+              "metadata": observed.get("metadata", {})}
+    if groups:
+        report["byStratum"] = counts_by_stratum(groups, labels, results, final is not None)
+    if issue_inputs:
+        report["issuePageInputs"] = issue_inputs
+    return report
+
+
+def main():
+    """用途 从本地 JSON 文件读取脱敏评测材料并输出 JSON 报告。
+    参数 无，文件路径由命令行指定。
+    返回值 无，输入不合法时以非零状态退出。
+    """
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("gold", type=Path)
+    parser.add_argument("observed", type=Path)
+    arguments = parser.parse_args()
+    try:
+        gold, observed = (json.loads(path.read_text(encoding="utf-8"))
+                          for path in (arguments.gold, arguments.observed))
+        report = evaluate(gold, observed)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        parser.error(str(error))
+    print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

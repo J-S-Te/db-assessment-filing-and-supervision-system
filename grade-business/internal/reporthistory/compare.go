@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"grade-business/internal/reportextract"
 )
 
 var fieldKeys = [...]string{"assets", "findings", "risk", "recommendations"}
@@ -77,7 +78,9 @@ func (s *Service) compare(ctx context.Context, anchor, from, to pgtype.UUID) (co
 	if err != nil {
 		return comparison{}, err
 	}
-	items, err := pgx.CollectRows(rows, readPeriod)
+	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (period, error) {
+		return readPeriod(ctx, row)
+	})
 	if err != nil {
 		return comparison{}, err
 	}
@@ -91,9 +94,9 @@ func (s *Service) compare(ctx context.Context, anchor, from, to pgtype.UUID) (co
 }
 
 // readPeriod 读取报告基本信息以及最新正文中已确认的结构化字段。
-// 参数 row 为指定归档报告与对应正文的查询行。
-// 返回值 一期实际报告与校对证据，或扫描错误。
-func readPeriod(row pgx.CollectableRow) (period, error) {
+// 参数 ctx 为当前归档请求的上下文，row 为指定归档报告与对应正文的查询行。
+// 返回值 一期实际报告与校对证据，或证据读取错误。
+func readPeriod(ctx context.Context, row pgx.CollectableRow) (period, error) {
 	var base archiveRow
 	var fields []storedField
 	var version *int64
@@ -105,6 +108,14 @@ func readPeriod(row pgx.CollectableRow) (period, error) {
 	}
 	out := period{Report: base.publicReport()}
 	if confirmedAt != nil {
+		for i := range fields {
+			field := &fields[i]
+			original, value, err := reportextract.OpenFieldText(ctx, field.Original, field.Value)
+			if err != nil {
+				return period{}, err
+			}
+			field.Original, field.Value = original, value
+		}
 		out.Evidence = &reportEvidence{
 			AttachmentID: out.Report.ReportFile.ID, FileName: out.Report.ReportFile.FileName,
 			Version: *version, ConfirmedAt: *confirmedAt, ConfirmedBy: confirmedBy,

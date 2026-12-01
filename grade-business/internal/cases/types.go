@@ -10,17 +10,19 @@ import (
 
 // Attachment 提供可公开的材料元数据。
 type Attachment struct {
-	ID         string    `json:"id"`
-	Kind       string    `json:"kind"`
-	FileName   string    `json:"fileName"`
-	Size       int64     `json:"size"`
-	UploadedAt time.Time `json:"uploadedAt"`
+	ID          string    `json:"id"`
+	Kind        string    `json:"kind"`
+	FileName    string    `json:"fileName"`
+	Size        int64     `json:"size"`
+	UploadedAt  time.Time `json:"uploadedAt"`
+	CoversKinds []string  `json:"coversKinds,omitempty" db:"-"`
 }
 
 // MaterialSnapshot 在同一个数据库快照中提供实际附件及其版本。
 type MaterialSnapshot struct {
-	Revision    int64
-	Attachments []Attachment
+	Revision          int64        `json:"-"`
+	Attachments       []Attachment `json:"items"`
+	RequiredMaterials []string     `json:"requiredMaterials,omitempty"`
 }
 
 type recordRow struct {
@@ -37,12 +39,15 @@ type recordRow struct {
 	CancelledAt           *time.Time `json:"cancelledAt,omitempty"`
 	InitialReviewAudience string     `json:"initialReviewAudience,omitempty"`
 	PrecheckStatus        string     `json:"precheckStatus,omitempty"`
+	IndustryType          string     `json:"industryType,omitempty"`
 	BatchVersion          *int64     `json:"version,omitempty"`
 }
 
 type recordDetail struct {
 	recordRow
 	FilingID                string                     `json:"filingId,omitempty"`
+	ImplementationID        *string                    `json:"implementationId,omitempty"`
+	FilingAssociationLocked bool                       `json:"filingAssociationLocked,omitempty"`
 	Version                 int64                      `json:"version"`
 	AllowedActions          []string                   `json:"allowedActions"`
 	RequiredMaterials       []string                   `json:"requiredMaterials,omitempty"`
@@ -111,7 +116,7 @@ type reviewEvent struct {
 type listQuery struct {
 	keyword, status, lifecycle, risk, institution string
 	assignedReview                                bool
-	includePrecheckStatus                         bool
+	includePrecheck                               bool
 	cursor                                        listCursor
 	limit                                         int
 }

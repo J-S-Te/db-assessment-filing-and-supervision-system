@@ -132,12 +132,10 @@ def verify_implementation_submission(filing_id):
     scoped_submit(scoped, INST_QUERY, "submitted", action=True)
     visible_state(admin, scoped, INST_QUERY, "submitted")
     implementation_action(admin, "accept", "pending_initial")
-    implementation_action(admin, "approve", "pending_final")
-    implementation_action(admin, "approve", "pending_supervision")
     implementation_action(admin, "approve", "approved")
     visible_state(admin, scoped, INST_QUERY, "approved")
     check_business_delivery(admin, "institution", INSTITUTION, "approved")
-    print("PASS: 机构首次实施报备、监管受理和复核、各端同源状态")
+    print("PASS: 机构首次实施报备、监管受理和一次审核、各端同源状态")
 
 
 def verify_reports(filing_id):

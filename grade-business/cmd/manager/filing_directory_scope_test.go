@@ -145,7 +145,7 @@ func assertAdminFilingDistrictReview(t *testing.T, handler http.Handler, hit req
 	review := map[string]any{"decision": "approve", "expectedVersion": 5}
 	hit(county, "POST", path+"/review-actions", review, 200)
 	review["expectedVersion"] = 6
-	hit(county, "POST", path+"/review-actions", review, 409)
+	hit(other, "POST", path+"/review-actions", review, 404)
 	hit(city, "POST", path+"/review-actions", review, 200)
 	form["number"] = "SCOPE-B"
 	delete(form, "expectedVersion")

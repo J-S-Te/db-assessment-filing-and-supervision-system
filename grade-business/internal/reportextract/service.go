@@ -3,8 +3,6 @@ package reportextract
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -25,7 +23,6 @@ type Service struct {
 	db       *pgxpool.Pool
 	cases    *cases.Service
 	operator string
-	pdfSlots chan struct{}
 }
 
 type result struct {
@@ -49,78 +46,47 @@ type confirmation struct {
 // 参数 pool 为业务数据库，records 为报告材料服务，operator 为经办人标签。
 // 返回值 可注册路由的提取服务。
 func New(pool *pgxpool.Pool, records *cases.Service, operator string) *Service {
-	return &Service{db: pool, cases: records, operator: operator, pdfSlots: make(chan struct{}, 2)}
+	return &Service{db: pool, cases: records, operator: operator}
 }
 
 const resultColumns = "fields, version, confirmed_at, confirmed_by"
 
-const liveExtraction = `SELECT e.fields,e.version,e.confirmed_at,e.confirmed_by
-	FROM report_extractions e JOIN case_attachments a ON a.id=e.attachment_id
-	JOIN business_cases c ON c.id=a.case_id
+const liveReportSource = `FROM case_attachments a JOIN business_cases c ON c.id=a.case_id`
+
+const reportSourceScope = `
 	WHERE c.id=$1 AND a.id=$2 AND a.kind='report_file' AND c.kind='report' AND c.discarded_at IS NULL`
 
+const liveExtraction = `SELECT e.fields,e.version,e.confirmed_at,e.confirmed_by ` +
+	liveReportSource + ` JOIN report_extractions e ON a.id=e.attachment_id` + reportSourceScope
+
 // readResult 将保存在数据库中的结构化字段与校对信息解码。
-// 参数 row 为数据库查询返回的单行。
+// 参数 ctx 为已验证业务归属的读取上下文，row 为数据库查询返回的单行。
 // 返回值 公开的提取数据，或不存在及读取错误。
-func readResult(row pgx.Row) (result, error) {
+func readResult(ctx context.Context, row pgx.Row) (result, error) {
 	var out result
 	err := row.Scan(&out.Fields, &out.Version, &out.ConfirmedAt, &out.ConfirmedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, errMissing
 	}
-	return out, err
+	if err != nil {
+		return result{}, err
+	}
+	for i := range out.Fields {
+		item := &out.Fields[i]
+		original, value, err := OpenFieldText(ctx, item.Original, item.Value)
+		if err != nil {
+			return result{}, err
+		}
+		item.Original, item.Value = original, value
+	}
+	return out, nil
 }
 
 // read 验证报告归属并读取保存的提取结果。
 // 参数 ctx 为请求上下文，id 和 attachment 为报告及附件标识。
 // 返回值 当前校对版本，或不存在及读取错误。
 func (s *Service) read(ctx context.Context, id, attachment string) (result, error) {
-	return readResult(s.db.QueryRow(ctx, liveExtraction, id, attachment))
-}
-
-// start 解析实际附件并将提取初稿只保存一次。
-// 参数 ctx 为请求上下文，id 和 attachment 为报告与附件标识。
-// 返回值 已持久化结果、是否首次创建以及业务错误。
-func (s *Service) start(ctx context.Context, id, attachment string) (result, bool, error) {
-	out, err := s.read(ctx, id, attachment)
-	if !errors.Is(err, errMissing) {
-		return out, false, err
-	}
-	file, source, err := s.cases.OpenReportSource(ctx, id, attachment)
-	if err != nil {
-		return result{}, false, err
-	}
-	defer file.Close()
-	fields, err := s.extractSource(ctx, file, source)
-	if err != nil {
-		return result{}, false, err
-	}
-	out, err = readResult(s.db.QueryRow(ctx, `INSERT INTO report_extractions(attachment_id,fields)
-		SELECT a.id,$3 FROM case_attachments a JOIN business_cases c ON c.id=a.case_id
-		WHERE c.id=$1 AND a.id=$2 AND a.kind='report_file' AND c.kind='report' AND c.discarded_at IS NULL
-		FOR SHARE OF c,a ON CONFLICT(attachment_id) DO NOTHING RETURNING `+resultColumns,
-		id, attachment, fields))
-	if errors.Is(err, errMissing) {
-		out, err = s.read(ctx, id, attachment)
-		return out, false, err
-	}
-	return out, err == nil, err
-}
-
-// extractSource 按正文格式启动解析，并限制 PDF 工具的同时执行数量。
-// 参数 ctx 为当前请求上下文，file 为受控附件，source 为已验证的材料元数据。
-// 返回值 报告结构化字段，或格式、提取服务不可用和资源限制错误。
-func (s *Service) extractSource(ctx context.Context, file *os.File, source cases.Attachment) ([]field, error) {
-	if !strings.EqualFold(filepath.Ext(source.FileName), ".pdf") {
-		return extractDOCX(file, source.Size)
-	}
-	select {
-	case s.pdfSlots <- struct{}{}:
-		defer func() { <-s.pdfSlots }()
-	default:
-		return nil, errPDFBusy
-	}
-	return extractPDF(ctx, file, source.Size)
+	return readResult(ctx, s.db.QueryRow(ctx, liveExtraction, id, attachment))
 }
 
 // confirm 校验预期版本后原子保存校对结果及变更记录。
@@ -135,7 +101,7 @@ func (s *Service) confirm(ctx context.Context, id, attachment string, input conf
 		return result{}, err
 	}
 	defer tx.Rollback(ctx)
-	locked, err := readResult(tx.QueryRow(ctx, liveExtraction+" FOR UPDATE OF e FOR SHARE OF c", id, attachment))
+	locked, err := readResult(ctx, tx.QueryRow(ctx, liveExtraction+" FOR UPDATE OF e FOR SHARE OF c", id, attachment))
 	if err != nil {
 		return result{}, err
 	}
@@ -153,12 +119,18 @@ func (s *Service) confirm(ctx context.Context, id, attachment string, input conf
 }
 
 // saveConfirmation 在同一个事务中写入结构化数据和经办人审计记录。
-// 参数 ctx 为请求上下文，tx 为锁定的事务，attachment 为材料标识，fields 及 changes 为最新值和本次变更。
-// 返回值 最新公开数据，或数据库错误。
+// 参数 ctx 为请求上下文，tx 为锁定的事务，attachment 为材料标识，fields 和 changes 为待保存的字段和变更。
+// 返回值 最新公开数据，或字段保护及数据库错误。
 func (s *Service) saveConfirmation(ctx context.Context, tx pgx.Tx, attachment string,
 	fields []field, changes []correction,
 ) (result, error) {
-	out, err := readResult(tx.QueryRow(ctx, `
+	if err := sealFields(ctx, fields); err != nil {
+		return result{}, err
+	}
+	if err := sealCorrections(ctx, changes); err != nil {
+		return result{}, err
+	}
+	out, err := readResult(ctx, tx.QueryRow(ctx, `
 		UPDATE report_extractions SET fields=$2, version=version+1, confirmed_by=$3,
 		confirmed_at=clock_timestamp() WHERE attachment_id=$1 RETURNING `+resultColumns,
 		attachment, fields, s.operator))

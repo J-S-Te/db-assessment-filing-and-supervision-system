@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"grade-business/internal/reportextract"
 )
 
 const pageLimit = 20
@@ -44,6 +45,18 @@ type evidenceField struct {
 	StartPage int     `json:"startPage,omitempty"`
 	EndPage   int     `json:"endPage,omitempty"`
 	Source    string  `json:"source,omitempty"`
+}
+
+// open 恢复当前报告授权范围内的证据原文和校对值。
+// 参数 ctx 为当前报告请求的上下文。
+// 返回值 无法解密已存证据时返回错误。
+func (field *evidenceField) open(ctx context.Context) error {
+	original, value, err := reportextract.OpenFieldText(ctx, field.Original, field.Value)
+	if err != nil {
+		return err
+	}
+	field.Original, field.Value = original, value
+	return nil
 }
 
 type auditRecord struct {
@@ -91,7 +104,7 @@ func canRecord(status string) bool {
 
 // list 加载报告的历史合规依据及登记入口状态。
 // 参数 ctx 为请求上下文，id 为报告标识，before 为可选分页游标。
-// 返回值 稳定分页的留痕结果，或报告不存在及数据库错误。
+// 返回值 稳定分页的留痕结果，或报告不存在、证据读取及数据库错误。
 func (s *Service) list(ctx context.Context, id string, before int64) (auditPage, error) {
 	var status string
 	err := s.db.QueryRow(ctx, "SELECT status"+reportSource, id).Scan(&status)
@@ -115,6 +128,11 @@ func (s *Service) list(ctx context.Context, id string, before int64) (auditPage,
 	if len(items) > pageLimit {
 		result.Items = items[:pageLimit]
 		result.NextBefore = strconv.FormatInt(items[pageLimit-1].Sequence, 10)
+	}
+	for i := range result.Items {
+		if err := result.Items[i].Field.open(ctx); err != nil {
+			return auditPage{}, err
+		}
 	}
 	return result, nil
 }
@@ -165,7 +183,7 @@ func lockReview(ctx context.Context, tx pgx.Tx, id string, expected int64) error
 
 // lockSources 固定报告所选栏目的真实校对快照和当前启用的知识版本。
 // 参数 ctx 为请求上下文，tx 为已锁定报告的事务，id 为报告标识，fieldKey 为证据栏目，item 接收来源。
-// 返回值 两项来源仍可用时为 nil，或来源版本冲突及数据库错误。
+// 返回值 两项来源仍可用时为 nil，或来源版本、证据读取及数据库错误。
 func lockSources(ctx context.Context, tx pgx.Tx, id, fieldKey string, item *auditRecord) error {
 	err := tx.QueryRow(ctx, `SELECT a.file_name,f.field FROM case_attachments a
 		JOIN report_extractions e ON e.attachment_id=a.id
@@ -182,6 +200,9 @@ func lockSources(ctx context.Context, tx pgx.Tx, id, fieldKey string, item *audi
 	}
 	if item.Field.Start < 1 || item.Field.End < item.Field.Start {
 		return errSource
+	}
+	if err := item.Field.open(ctx); err != nil {
+		return err
 	}
 	err = tx.QueryRow(ctx, `SELECT r.title,r.source FROM knowledge_entries k
 		JOIN knowledge_revisions r ON r.entry_id=k.id AND r.version=k.version

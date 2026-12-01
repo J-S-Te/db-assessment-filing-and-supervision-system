@@ -1,5 +1,6 @@
 import type { Attachment, Risk, Status } from './domain'
 import type { DirectorySnapshot } from './directory'
+import type { ReportImplementationPlan } from './reportImport'
 
 export const feedbackPath = '/institution/report-feedback'
 export const feedbackDecisions = { returned: '退回补正', approved: '终审通过' }
@@ -31,7 +32,7 @@ export interface InstitutionReport {
   id: string
   number: string
   systemName: string
-  risk: Risk
+  risk: Risk | ''
   status: Status
   version: number
   canCorrect: boolean
@@ -40,6 +41,8 @@ export interface InstitutionReport {
   returnComment?: string
   attachments: Attachment[]
   assessmentPersonId?: string
+  implementationId?: string
+  implementationPlan?: ReportImplementationPlan
   directorySnapshot?: DirectorySnapshot
 }
 

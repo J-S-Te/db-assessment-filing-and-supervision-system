@@ -1,10 +1,13 @@
 package cases
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"grade-business/internal/filingpolicy"
 )
 
 const (
@@ -23,6 +26,7 @@ const (
 
 	legacySubmissionProfile      = "legacy"
 	institutionSubmissionProfile = "institution_v2"
+	regulatorReportImportProfile = "regulator_import"
 )
 
 var (
@@ -84,6 +88,13 @@ func editable(status string) bool {
 	return status == draft || status == returned
 }
 
+// caseEditable 在通用编辑规则上允许运营者修改已确认撤回的自主首报。
+// 参数 ctx 为办理范围，kind、status、operatorOrigin 为已核验的单据属性。
+// 返回值 当前入口允许编辑、上传和提交时为真。
+func caseEditable(ctx context.Context, kind, status string, operatorOrigin bool) bool {
+	return editable(status) || operatorCanResubmitFiling(ctx, kind, status, operatorOrigin)
+}
+
 // allowedActions 返回业务状态在详情页可执行的命令。
 // 参数 status 为记录的当前状态。
 // 返回值 业务操作列表，已办结时返回空切片。
@@ -125,14 +136,14 @@ var optionalInstitutionReportMaterials = []string{
 	"cloud_extension", "big_data_extension", "major_risk_recommendations", "supporting",
 }
 
-// requiredCaseMaterials 返回此次提交对应的既有或机构九类模式必传材料。
-// 参数 kind 为记录类型，profile 为记录保存时固化的提交配置。
+// requiredCaseMaterials 用途为返回报告或备案提交时核对的必传材料。
+// 参数 kind 为记录类型，profile 为固化配置，matched 表示报告通过匹配关联实施计划。
 // 返回值 当前记录提交必须齐备的材料类别。
-func requiredCaseMaterials(kind, profile string) []string {
+func requiredCaseMaterials(kind, profile string, matched bool) []string {
 	if kind == filing {
-		return []string{"filing_form", "classification_report"}
+		return filingpolicy.InitialKinds()
 	}
-	if profile == institutionSubmissionProfile {
+	if profile == institutionSubmissionProfile && !matched {
 		return institutionReportMaterials
 	}
 	return []string{"report_file"}
@@ -142,7 +153,7 @@ func requiredCaseMaterials(kind, profile string) []string {
 // 参数 kind 为业务记录类型，material 为材料类别，profile 为该记录的提交配置。
 // 返回值 记录可接收该材料类别时为真。
 func validMaterialKind(kind, material, profile string) bool {
-	if material == "supporting" || slices.Contains(requiredCaseMaterials(kind, profile), material) {
+	if material == "supporting" || slices.Contains(requiredCaseMaterials(kind, profile, false), material) {
 		return true
 	}
 	return kind == report && profile == institutionSubmissionProfile &&

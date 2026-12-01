@@ -11,6 +11,7 @@ import (
 	"grade-business/internal/alerts"
 	"grade-business/internal/hazards"
 	"grade-business/internal/httpx"
+	"grade-business/internal/workflowreminders"
 )
 
 type overview struct {
@@ -53,6 +54,16 @@ type ReviewWindows struct {
 	RemediationDays    int
 }
 
+// DeadlineWindows 用途为向工作台、提醒及驾驶舱提供同一份审核时限参数。
+// 参数 无，接收者为服务启动时加载的审核配置。
+// 返回值 对应任务投影各审核阶段的工作日配置。
+func (w ReviewWindows) DeadlineWindows() workflowreminders.Windows {
+	return workflowreminders.Windows{
+		FilingInitial: w.FilingDays, FilingFinal: w.FilingFinalDays, Report: w.ReportDays,
+		Implementation: w.ImplementationDays, Remediation: w.RemediationDays,
+	}
+}
+
 type reviewDeadlineCounts struct {
 	Overdue  int64 `json:"overdue"`
 	Near     int64 `json:"near"`
@@ -93,7 +104,7 @@ WITH business_day AS (
 	FROM business_cases CROSS JOIN business_day d
 ), implementation AS (
 	SELECT count(*) FILTER (WHERE status IN ('submitted','pending_initial','pending_final','pending_supervision','returned')) AS open,
-	       count(*) FILTER (WHERE status='pending_supervision') AS for_supervision
+	       count(*) FILTER (WHERE status IN ('pending_initial','pending_final','pending_supervision')) AS in_review
 	FROM implementation_reports
 ), hazards AS (
 	SELECT count(*) AS total,
@@ -102,7 +113,7 @@ WITH business_day AS (
 	           AND deadline BETWEEN d.today AND d.today+30) AS due
 	FROM hazard_items CROSS JOIN business_day d
 )
-SELECT c.filing_total,c.filing_new,i.open,i.for_supervision,c.report_initial,c.report_final,h.total,h.closed,h.due
+SELECT c.filing_total,c.filing_new,i.open,i.in_review,c.report_initial,c.report_final,h.total,h.closed,h.due
 FROM cases c CROSS JOIN implementation i CROSS JOIN hazards h
 `
 

@@ -5,11 +5,12 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"grade-business/internal/reportextract"
 )
 
 // restoreRecord 先恢复已经登记的同一请求，即使来源后来已更新。
 // 参数 ctx 为请求上下文，tx 为事务，id 为当前报告，input 为用户提交，item 接收原记录。
-// 返回值 是否重现了原登记，或重复请求冲突及存储错误。
+// 返回值 是否重现了原登记，或重复请求冲突、证据读取及存储错误。
 func restoreRecord(ctx context.Context, tx pgx.Tx, id string, input recordInput, item *auditRecord) (bool, error) {
 	if input.RequestID == "" {
 		return false, nil
@@ -39,6 +40,9 @@ func restoreRecord(ctx context.Context, tx pgx.Tx, id string, input recordInput,
 	if saved.ReportID != id || savedInput != input {
 		return false, errRequestConflict
 	}
+	if err := saved.Field.open(ctx); err != nil {
+		return false, err
+	}
 	*item = saved
 	return true, nil
 }
@@ -66,13 +70,19 @@ func loadClauseSnapshot(ctx context.Context, tx pgx.Tx, input recordInput, item 
 
 // insertRecord 保存依据快照及外键，并返回新登记标识与时间。
 // 参数 ctx 为请求上下文，tx 为事务，id 为报告标识，input 和 item 为校验后的引用和内容。
-// 返回值 持久化错误或 nil。
+// 返回值 字段保护或持久化错误，登记成功时为空。
 func insertRecord(ctx context.Context, tx pgx.Tx, id string, input recordInput, item *auditRecord) error {
+	field := item.Field
+	original, value, err := reportextract.SealFieldText(ctx, field.Original, field.Value)
+	if err != nil {
+		return err
+	}
+	field.Original, field.Value = original, value
 	return tx.QueryRow(ctx, `INSERT INTO report_compliance_records
 		(report_id,report_version,attachment_id,extraction_version,field,knowledge_id,knowledge_version,
 		decision,comment,operator,request_id,clause_number,clause_version)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,nullif($11,'')::uuid,nullif($12,''),nullif($13::bigint,0))
 		RETURNING id::text,created_at`, id, item.ReportVersion, item.AttachmentID, item.ExtractionVersion,
-		item.Field, item.KnowledgeID, item.KnowledgeVersion, item.Decision, item.Comment, item.Operator,
+		field, item.KnowledgeID, item.KnowledgeVersion, item.Decision, item.Comment, item.Operator,
 		input.RequestID, input.ClauseNumber, input.ClauseVersion).Scan(&item.ID, &item.CreatedAt)
 }

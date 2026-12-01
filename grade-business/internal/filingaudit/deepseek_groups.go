@@ -1,0 +1,257 @@
+package filingaudit
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+type ruleGroup struct {
+	id, label string
+	rules     []string
+	keywords  []string
+}
+
+var auditRuleGroups = []ruleGroup{
+	{"identity", "对象与责任", []string{"object_number", "system_and_unit", "classification_date", "responsible_person", "responsible_entity"},
+		[]string{"定级对象", "单位", "编号", "数量", "机构", "主管", "人员", "姓名", "职务", "部门", "责任", "区划", "运维", "日期", "时间", "信用代码", "行政"}},
+	{"business", "业务描述", []string{"business_description"},
+		[]string{"业务描述", "承载业务", "系统服务描述", "子系统名称", "业务功能", "服务范围", "服务对象", "业务独立", "支撑对象", "承载对象"}},
+	{"protection", "安全保护等级", []string{"protection_level"},
+		[]string{"等级", "侵害", "一般损害", "严重损害", "损害程度", "重要数据", "核心数据", "表三"}},
+	{"assets_data", "资产与数据", []string{"assets", "carried_data"},
+		[]string{"资产", "设备", "拓扑", "部署", "网络", "技术", "边界", "互联", "数据", "存储", "交换", "云计算",
+			"云平台", "云服务", "公有云", "私有云", "混合云", "租户", "机房", "托管", "备份", "范围"}},
+	{"filing_materials", "用章与备案证明", []string{"seals", "filing_certificate"},
+		[]string{"签章", "盖章", "公章", "签字", "用章", "证明", "云平台", "云计算", "云服务商", "云服务客户", "大数据", "备案编号", "授权"}},
+}
+
+const groupedReviewPrompt = `
+本请求只核对 rules 列出的规则。各规则最多生成一个条目，严禁输出其他规则。每项给出具体结论和关键理由。
+evidence 最多 4 条。来源本身是短句时仅返回 sourceId。长段落补充可定位的连续原文 quote。跨材料矛盾的 comparisons 始终附双方原文短句。避免重复引用同一原文。
+已知不同出处时分别保留。资料不足时指出待补的原文或字段。以完整 JSON 结束。`
+
+const longReportBytes = 16 << 10
+
+type groupProgress func(label string, done, total int) error
+
+type groupedAssessment func(context.Context, ruleGroup, []Rule) ([]Result, error)
+
+// isLongReport 用途为判断定级报告是否直接按规则发送，避免长报告整卷消耗输出预算。
+// 参数 doc 为解析后的原件。
+// 返回值 达到分组阈值的定级报告返回真。
+func isLongReport(doc Document) bool {
+	if doc.Kind != report {
+		return false
+	}
+	size := 0
+	for _, line := range doc.Lines {
+		size += len(line.Text)
+		if size >= longReportBytes {
+			return true
+		}
+	}
+	return false
+}
+
+// groupedRouteKey 用途为标识某份材料或某个阶段已经进入分组路径。
+// 参数 scope 为已绑定输入和阶段的指纹。
+// 返回值 可独立存入检查点的键。
+func groupedRouteKey(scope string) (string, error) {
+	return fingerprint(checkpointProtocol, "grouped-route", scope)
+}
+
+// useGroupedReview 用途为让长报告直接分组，已进入分组的任务续跑时走原分组路径。
+// 参数 ctx、store、scope、planned 为上下文、检查点、阶段指纹和本次预先确定的分组条件。
+// 返回值 是否启用分组，及检查点读取错误。
+func useGroupedReview(ctx context.Context, store ReviewCheckpoints, scope string, planned bool) (bool, error) {
+	if planned || store == nil {
+		return planned, nil
+	}
+	key, err := groupedRouteKey(scope)
+	if err != nil {
+		return false, err
+	}
+	_, hit, err := store.Load(ctx, key)
+	return hit, err
+}
+
+// assessGroups 用途为执行固定规则组并按正式目录合并，只补跑尚无有效结果的规则。
+// 参数 ctx、store、scope、rules、progress、assess 为上下文、检查点、阶段指纹、目标规则、可选进度和分组审核器，
+// continueOnTimeout 表示终审的独立分组可在单组请求超时后继续。
+// 返回值 按目录排序的有效规则结果，覆盖不完整时附带错误。
+func assessGroups(ctx context.Context, store ReviewCheckpoints, scope string, rules []Rule,
+	progress groupProgress, continueOnTimeout bool, assess groupedAssessment,
+) ([]Result, error) {
+	if store != nil {
+		key, err := groupedRouteKey(scope)
+		if err != nil {
+			return nil, err
+		}
+		if err := store.Save(ctx, key, BatchResult{}); err != nil {
+			return nil, err
+		}
+	}
+	out := make(map[string]Result, len(catalog))
+	var deferred error
+	for _, group := range auditRuleGroups {
+		if err := ctx.Err(); err != nil {
+			deferred = err
+			break
+		}
+		if rules != nil {
+			group.rules = slices.DeleteFunc(slices.Clone(group.rules), func(id string) bool {
+				return !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == id })
+			})
+			if len(group.rules) == 0 {
+				continue
+			}
+		}
+		items, err := assessOneGroup(ctx, store, scope, group, len(out), progress, assess)
+		putRuleResults(out, items)
+		if err != nil {
+			if !recoverableGroupError(err, continueOnTimeout) {
+				deferred = err
+				break
+			}
+			deferred = errors.Join(deferred, err)
+		}
+	}
+	return orderedRules(out, catalog), deferred
+}
+
+// recoverableGroupError 用途为判断当前错误是否允许继续核对独立分组。
+// 参数 err 为本组执行错误，continueOnTimeout 表示单次模型超时后是否继续。
+// 返回值 可以继续其他组时为真。
+func recoverableGroupError(err error, continueOnTimeout bool) bool {
+	return errors.Is(err, modelOutputLimit) || errors.Is(err, modelInvalid) ||
+		errors.Is(err, modelIncomplete) || continueOnTimeout && errors.Is(err, modelTimeout)
+}
+
+// assessOneGroup 用途为复用本组的已核验项，并将 JSON 缺项限定到下一次请求。
+// 参数 ctx、store、scope、group、done、progress、assess 为任务状态、组配置、先前组完成数和审核器。
+// 返回值 本组已核验结果及仍缺项或请求失败的错误。
+func assessOneGroup(ctx context.Context, store ReviewCheckpoints, scope string, group ruleGroup, done int,
+	progress groupProgress, assess groupedAssessment,
+) ([]Result, error) {
+	key, err := fingerprint(checkpointProtocol, "rule-results", scope, group.id, group.rules, group.keywords)
+	if err != nil {
+		return nil, err
+	}
+	rules := group.selectedRules()
+	accepted := make(map[string]Result, len(rules))
+	if store != nil {
+		cached, hit, err := store.Load(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if hit {
+			for _, check := range cached.Checks {
+				if slices.Contains(group.rules, check.RuleID) {
+					putRuleResults(accepted, []Result{check})
+				}
+			}
+		}
+	}
+	for range 2 {
+		missing := slices.DeleteFunc(slices.Clone(rules), func(r Rule) bool { return accepted[r.ID].RuleID != "" })
+		if len(missing) == 0 {
+			break
+		}
+		if progress != nil {
+			if err := progress(group.label, done+len(accepted), len(catalog)); err != nil {
+				return nil, err
+			}
+		}
+		items, err := assess(ctx, group, missing)
+		previous := len(accepted)
+		putRuleResults(accepted, items)
+		if store != nil && len(accepted) > previous {
+			if err := store.Save(ctx, key, BatchResult{Checks: orderedRules(accepted, rules)}); err != nil {
+				return nil, err
+			}
+		}
+		if err != nil {
+			return orderedRules(accepted, rules), err
+		}
+	}
+	if len(accepted) != len(rules) {
+		return orderedRules(accepted, rules), modelIncomplete
+	}
+	return orderedRules(accepted, rules), nil
+}
+
+// selectedRules 用途为从正式目录获取当前组的检查说明。
+// 参数 无，规则范围由 group 定义。
+// 返回值 保持目录顺序的组内规则。
+func (group ruleGroup) selectedRules() []Rule {
+	return slices.DeleteFunc(Rules(), func(r Rule) bool { return !slices.Contains(group.rules, r.ID) })
+}
+
+// putRuleResults 用途为归并已确认为有效的规则结果。
+// 参数 destination、items 为按规则索引的已验结果及本次响应。
+// 返回值 无，无效证据标记不会被保存为完成项。
+func putRuleResults(destination map[string]Result, items []Result) {
+	for _, item := range items {
+		if item.Message != invalidEvidenceMessage {
+			destination[item.RuleID] = item
+		}
+	}
+}
+
+// orderedRules 用途为按正式规则顺序构造已完成结果。
+// 参数 items、rules 为已核验结果与期望目录。
+// 返回值 已有结果的稳定序列。
+func orderedRules(items map[string]Result, rules []Rule) []Result {
+	result := make([]Result, 0, len(rules))
+	for _, rule := range rules {
+		if item, found := items[rule.ID]; found {
+			result = append(result, item)
+		}
+	}
+	return result
+}
+
+// validateScopedItems 用途为校验组内每个实际返回的规则，只接受合法、唯一且属于本轮范围的 ID。
+// 参数 raw、sources、rules 为模型 JSON、可引用出处和本轮规则。
+// 返回值 完整 JSON 中可核对的规则结果，或结构错误。
+func validateScopedItems(raw []byte, sources []preparedSource, rules []Rule) ([]Result, error) {
+	var response struct{ Items *[]aiItem }
+	if json.Unmarshal(raw, &response) != nil || response.Items == nil || len(*response.Items) > len(rules) {
+		return nil, modelInvalid
+	}
+	index := make(map[string]preparedSource, len(sources))
+	for _, source := range sources {
+		index[source.Prompt.ID] = source
+	}
+	expected := make(map[string]bool, len(rules))
+	for _, rule := range rules {
+		expected[rule.ID] = true
+	}
+	items := make(map[string]Result, len(rules))
+	for _, item := range *response.Items {
+		if !expected[item.RuleID] || items[item.RuleID].RuleID != "" {
+			return nil, modelInvalid
+		}
+		for i, citation := range item.Evidence {
+			source, found := index[citation.SourceID]
+			if citation.Quote == "" && found && utf8.RuneCountInString(source.Prompt.Text) <= 240 {
+				item.Evidence[i].Quote = source.Prompt.Text
+			}
+		}
+		items[item.RuleID] = verifiedAIItem(item, index)
+	}
+	return orderedRules(items, rules), nil
+}
+
+// groupedSystemPrompt 用途为统一说明本次仅要求规则子集及紧凑 JSON。
+// 参数 instructions 为实际阶段和规则的审核说明。
+// 返回值 可用于分组请求的系统指令。
+func groupedSystemPrompt(instructions string) string {
+	scope := strings.NewReplacer("rules 的 11 项", "rules 列出的检查项", "11 项结论", "本组结论",
+		"11 项给出", "rules 所列各项给出")
+	return scope.Replace(instructions) + groupedReviewPrompt
+}

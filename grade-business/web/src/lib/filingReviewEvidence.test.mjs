@@ -1,13 +1,28 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { reviewRows, wordEvidenceTarget, wordPreviewParagraph } from './filingReviewEvidence.ts'
+import { reviewRows, wordEvidenceTarget, wordLayoutParagraphIndex, wordPreviewParagraph } from './filingReviewEvidence.ts'
+
+test('预览书签优先定位重复的表格勾选项', () => {
+  const original = { sections: [{ title: '正文', paragraphs: ['☑1局域网', '☑1局域网'], paragraphNumbers: [3, 8] }] }
+  assert.equal(wordLayoutParagraphIndex(original, 8, ['1局域网', '1局域网'], { anchorIndexes: [1] }), 1)
+  assert.equal(wordLayoutParagraphIndex(original, 8, ['无可靠内容', '无可靠内容'], { anchorIndexes: [0, 1] }), undefined)
+})
+
+test('本地发现的拓扑图可沿备案包成员和原始段号打开 Word 原图', () => {
+  const attachment = { id: 'package', kind: 'filing_package', fileName: '备案.zip' }
+  const evidence = { attachmentId: 'package', fileName: '备案.zip / 报告/定级报告.docx',
+    kind: 'image_location', location: '第 11 段 · 内嵌图像 image1.png', quote: 'R02 的原图位置' }
+  assert.deepEqual(wordEvidenceTarget(evidence, [attachment]), {
+    attachment, member: '报告/定级报告.docx', paragraph: 11, quote: undefined,
+  })
+})
 
 test('按附件标识和归档成员完整路径定位同名 Word 的原文段号', () => {
   const first = { id: 'a', fileName: '材料.zip', kind: 'filing_package' }
   const chosen = { ...first, id: 'b' }
   assert.deepEqual(wordEvidenceTarget({ attachmentId: 'b', fileName: '材料.zip / 定稿/备案表.docx',
     location: '第 5 段', quote: '系统名称：平台' }, [first, chosen]),
-  { attachment: chosen, member: '定稿/备案表.docx', paragraph: 5 })
+  { attachment: chosen, member: '定稿/备案表.docx', paragraph: 5, quote: '系统名称：平台' })
 })
 
 test('仅使用解析器返回的原始段号，图片、缺失和跳过的段落不产生定位', () => {
@@ -48,4 +63,80 @@ test('证据打开归档成员后按完整路径收窄批注', () => {
   assert.equal(reviewRows([item], checks, archive)[0].citations.length, 2)
   assert.deepEqual(reviewRows([item], checks, archive, '定稿/备案表.docx')[0].citations,
     [{ evidence: second, index: 1 }])
+})
+
+test('备案表的表三和表六缺项在当前附件批注中可见', () => {
+  const form = { id: 'form', fileName: '备案表.docx', kind: 'filing_form' }
+  const items = [{ ruleId: 'responsible_person' }, { ruleId: 'carried_data' }]
+  const checks = new Map(items.map(item => [item.ruleId, { status: 'manual', evidence: [] }]))
+  assert.deepEqual(reviewRows(items, checks, form).map(row => row.item.ruleId),
+    ['responsible_person', 'carried_data'])
+})
+
+test('旧版专家意见附件不生成适用规则批注', () => {
+  const attachment = { id: 'legacy', fileName: '历史专家意见表.docx', kind: 'expert_opinion' }
+  const items = [{ ruleId: 'classification_date' }, { ruleId: 'responsible_person' }]
+  assert.deepEqual(reviewRows(items, new Map(), attachment), [])
+})
+
+test('版式定位使用正文和表格中的原文，保留原始段号', () => {
+  const original = { sections: [{ title: '一、单位情况', titleParagraph: 2,
+    paragraphs: ['系统名称： 测试平台', '联系电话'], paragraphNumbers: [4, 7] }] }
+  const rendered = ['一、单位情况', '', '系统名称：测试平台', '联系电话']
+  assert.equal(wordLayoutParagraphIndex(original, 4, rendered), 2)
+  assert.equal(wordLayoutParagraphIndex(original, 3, rendered), undefined)
+  assert.equal(wordLayoutParagraphIndex({ ...original, truncated: true }, 7, rendered), undefined)
+})
+
+test('版式定位只在正文顺序能消除歧义时选中重复的段落', () => {
+  const original = { sections: [{ title: '正文',
+    paragraphs: ['甲表', '联系人', '乙表', '联系人'], paragraphNumbers: [1, 2, 3, 4] }] }
+  assert.equal(wordLayoutParagraphIndex(original, 4, ['甲表', '联系人', '', '乙表', '联系人']), 4)
+  assert.equal(wordLayoutParagraphIndex(original, 4, ['甲表', '联系人', '乙表']), undefined)
+  assert.equal(wordLayoutParagraphIndex(original, 4, ['乙表', '联系人', '甲表', '联系人']), undefined)
+})
+
+test('跨页拆段不影响按相邻表格文字定位重复的单元格', () => {
+  const original = { sections: [{ title: '正文', paragraphs: [
+    '备案单位', '信息化中心', '该段在版式预览中跨页', '运营单位', '信息化中心', '联系人电话',
+  ], paragraphNumbers: [94, 95, 100, 114, 115, 116] }] }
+  const rendered = ['备案单位', '信息化中心', '该段在版式', '预览中跨页',
+    '运营单位', '信息化中心', '联系人电话']
+  assert.equal(wordLayoutParagraphIndex(original, 95, rendered), 1)
+  assert.equal(wordLayoutParagraphIndex(original, 115, rendered), 5)
+})
+
+test('局部共有文字顺序不同或重复项数目不同时保留文字定位', () => {
+  const original = { sections: [{ title: '正文', paragraphs: [
+    '联系人信息', '姓名', '部门', '姓名', '部门', '所属单位',
+  ], paragraphNumbers: [1, 2, 3, 4, 5, 6] }] }
+  assert.equal(wordLayoutParagraphIndex(original, 4,
+    ['联系人信息', '部门', '姓名', '部门', '姓名', '所属单位']), undefined)
+  assert.equal(wordLayoutParagraphIndex(original, 4,
+    ['联系人信息', '姓名', '部门', '部门', '所属单位']), undefined)
+})
+
+test('被引用原段跨页时跳到包含已核实摘录的版式片段', () => {
+  const first = '系统运行中断时，线上预约服务将暂停。'
+  const quote = '居民无法在服务门户查看最近的预约记录'
+  const second = `与此同时，${quote}。`
+  const original = { sections: [{ title: '正文', paragraphs: ['业务中断影响', first + second, '下节标题'],
+    paragraphNumbers: [86, 87, 88] }] }
+  const rendered = ['业务中断影响', first, '', second, '下节标题']
+  assert.equal(wordLayoutParagraphIndex(original, 87, rendered, { pages: [0, 0, 0, 1, 1], quote }), 3)
+  assert.equal(wordLayoutParagraphIndex(original, 87, rendered, { pages: [0, 0, 0, 1, 1] }), 1)
+  assert.equal(wordLayoutParagraphIndex(original, 87, rendered, { pages: [0, 0, 0, 0, 0] }), undefined)
+  assert.equal(wordLayoutParagraphIndex(original, 87, ['业务中断影响', first + second, first, second, '下节标题'],
+    { pages: [0, 0, 0, 1, 1], quote }), undefined)
+})
+
+test('摘录兜底只选原段已核实且落在相邻原文之间的唯一连续文字', () => {
+  const quote = '居民无法在服务门户查看最近的预约记录'
+  const original = { sections: [{ title: '正文', paragraphs: ['业务中断影响', `系统中断后${quote}。`, '下节标题'],
+    paragraphNumbers: [86, 87, 88] }] }
+  assert.equal(wordLayoutParagraphIndex(original, 87, ['业务中断影响', `版式只保留${quote}。`, '下节标题'], { quote }), 1)
+  assert.equal(wordLayoutParagraphIndex(original, 87, ['业务中断影响', '当前段无法显示', '下节标题', quote], { quote }), undefined)
+  assert.equal(wordLayoutParagraphIndex(original, 87, ['业务中断影响', quote, quote, '下节标题'], { quote }), undefined)
+  const otherQuote = '当前业务处理功能受服务影响'
+  assert.equal(wordLayoutParagraphIndex(original, 87, ['业务中断影响', otherQuote, '下节标题'], { quote: otherQuote }), undefined)
 })

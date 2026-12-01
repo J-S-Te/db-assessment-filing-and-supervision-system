@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"grade-business/internal/httpx"
+	"grade-business/internal/workflowreminders"
 )
 
 type queueScope struct {
@@ -109,19 +110,16 @@ const currentAssigneeSQL = `(w.audience=$1 AND w.recipient COLLATE "C" = $2)`
 const retestObserverSQL = `($1='operator' AND w.resource='hazards' AND w.status='pending_retest'
    AND w.audience='institution' AND w.organization COLLATE "C" = $2)`
 
-const taskMarksSQL = taskClockSQL + `
+var taskMarksSQL = taskClockSQL + `
 	SELECT w.*, w.audience<>$1 AS monitor
 	FROM workflow_tasks w
 	WHERE ($1 <> 'operator' OR w.resource <> 'implementations')
 	AND (` + currentAssigneeSQL + ` OR ` + retestObserverSQL + `)` + taskDatesSQL
 
-const taskDatesSQL = `
+var taskDatesSQL = `
 ), dated AS (
 	SELECT w.*,
-	  COALESCE(w.explicit_deadline,workflow_due((w.stage_at AT TIME ZONE 'Asia/Shanghai')::date,
-	    CASE w.window_kind WHEN 'filing_initial' THEN $3::int WHEN 'filing_final' THEN $4::int
-	         WHEN 'report' THEN $5::int WHEN 'implementation' THEN $6::int WHEN 'remediation' THEN $7::int END
-	  )) AS deadline
+	  ` + workflowreminders.DeadlineSQL("$3") + ` AS deadline
 	FROM scoped w
 ), marks AS MATERIALIZED (
 	SELECT w.*, CASE WHEN deadline<today THEN 'overdue'
@@ -130,7 +128,7 @@ const taskDatesSQL = `
 	FROM dated w CROSS JOIN clock
 )`
 
-const taskQueueSQL = taskMarksSQL + `,
+var taskQueueSQL = taskMarksSQL + `,
 page AS (
 	SELECT * FROM marks ORDER BY monitor,deadline NULLS LAST, stage_at,id LIMIT 12
 )
@@ -160,8 +158,7 @@ func readQueue(ctx context.Context, tx pgx.Tx, windows ReviewWindows, scope queu
 	var tasks []overviewTask
 	var counts taskCounts
 	var deadlines reviewDeadlineCounts
-	err := tx.QueryRow(ctx, taskQueueSQL, scope.audience, scope.recipient, windows.FilingDays,
-		windows.FilingFinalDays, windows.ReportDays, windows.ImplementationDays, windows.RemediationDays).
+	err := tx.QueryRow(ctx, taskQueueSQL, scope.audience, scope.recipient, windows.DeadlineWindows()).
 		Scan(&tasks, &counts.Pending, &counts.Near, &counts.Overdue, &counts.Unread,
 			&deadlines.Overdue, &deadlines.Near, &deadlines.Upcoming)
 	return tasks, counts, deadlines, err

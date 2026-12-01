@@ -30,7 +30,6 @@ const (
 var (
 	errPDFUnavailable = errors.New("local PDF tools unavailable")
 	errOCRUnavailable = errors.New("local OCR tools or languages unavailable")
-	errPDFBusy        = errors.New("local PDF extraction busy")
 	errPDFTimeout     = errors.New("local PDF extraction deadline exceeded")
 	pdfHeadingNumber  = regexp.MustCompile(`^(?:[0-9０-９]+(?:[.．][0-9０-９]+)*[.．、)）]?|` +
 		`[一二三四五六七八九十]+[、.．]|[（(][0-9０-９一二三四五六七八九十]+[）)])`)

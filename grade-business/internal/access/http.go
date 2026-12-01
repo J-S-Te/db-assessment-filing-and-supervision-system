@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"grade-business/internal/httpx"
+	"grade-business/internal/privacy"
 )
 
 const authRoot = "/api/v1/auth"
@@ -96,7 +97,7 @@ func (s *Service) authorize(w http.ResponseWriter, r *http.Request, next http.Ha
 	next.ServeHTTP(w, r.WithContext(ctx))
 }
 
-// login 验证账号和口令，为通过认证的用户建立会话。
+// login 用途为标准化登录账号、限制凭据尝试频率并为通过认证的用户建立会话。
 // 参数 w、r 为响应及请求，输入包括账号、密码和监管员选择的登录辖区。
 // 返回值 无。
 func (s *Service) login(w http.ResponseWriter, r *http.Request) {
@@ -107,9 +108,9 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	}
 	input.Username = strings.ToLower(strings.TrimSpace(input.Username))
 	validUsername := usernamePattern.MatchString(input.Username)
-	rateKey := input.Username
-	if !validUsername {
-		rateKey = ""
+	rateKey := ""
+	if validUsername {
+		rateKey = privacy.SearchIdentifier(r.Context(), accountUsernameDomain, input.Username)
 	}
 	allowed, reportThrottle := s.limitLogin(s.authSource(r), rateKey)
 	if !allowed {

@@ -20,6 +20,9 @@ func (s service) create(ctx context.Context, kind, scope string, input change) (
 		return entry{}, errInvalid
 	}
 	item := mergeChange(entry{Status: active}, input)
+	if kind == unit && scope == "" && item.Classification == "" {
+		item.Classification = "网络运营者"
+	}
 	var result entry
 	err := s.write(ctx, func(tx pgx.Tx) error {
 		var err error

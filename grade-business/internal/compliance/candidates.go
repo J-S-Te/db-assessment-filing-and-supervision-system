@@ -79,7 +79,7 @@ func parseCandidateInput(raw string) (candidateInput, error) {
 
 // candidateField 读取待人工审核报告中由经办人确认的当前正文和栏目快照。
 // 参数 ctx 为请求上下文，id 为报告标识，input 为用户选定的校对证据。
-// 返回值 证据快照，或报告、状态、证据不可用及数据库错误。
+// 返回值 证据快照，或报告、状态、证据不可用及读取错误。
 func (s *Service) candidateField(ctx context.Context, id string, input candidateInput) (evidenceField, error) {
 	var status string
 	var field *evidenceField
@@ -105,6 +105,9 @@ func (s *Service) candidateField(ctx context.Context, id string, input candidate
 	}
 	if field == nil || field.Start < 1 || field.End < field.Start {
 		return evidenceField{}, errSource
+	}
+	if err := field.open(ctx); err != nil {
+		return evidenceField{}, err
 	}
 	return *field, nil
 }

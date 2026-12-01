@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"grade-business/internal/access"
+	"grade-business/internal/directory"
 	"grade-business/migrations"
 )
 
@@ -99,5 +100,24 @@ func TestPublicLoginAreasMatchDashboard(t *testing.T) {
 			t.Errorf("登录选项 %s %q 重复或与地图范围不符", option.Code, option.Label)
 		}
 		seen[option.Code] = true
+	}
+
+	directoryRoutes := http.NewServeMux()
+	directory.Register(directoryRoutes, nil)
+	var unitAreas struct {
+		Items []struct{ Code, Name, Label string }
+	}
+	unitBody := accessRequest(t, directoryRoutes)(nil, "GET", "/api/v1/directory/unit-areas", nil, 200).Body.Bytes()
+	if err := json.Unmarshal(unitBody, &unitAreas); err != nil {
+		t.Fatal(err)
+	}
+	if len(unitAreas.Items) != len(response.Items) {
+		t.Fatalf("单位档案下拉有 %d 项，登录辖区有 %d 项", len(unitAreas.Items), len(response.Items))
+	}
+	for index, area := range unitAreas.Items {
+		login := response.Items[index]
+		if area.Code != login.Code || area.Label != login.Label || area.Name == "" {
+			t.Errorf("单位档案区划 %+v 与登录选项 %+v 不一致", area, login)
+		}
 	}
 }

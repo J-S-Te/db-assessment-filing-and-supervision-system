@@ -139,10 +139,10 @@ async function loadEvidence() {
       { signal: request.signal })
     if (request.signal.aborted) return
     if (result.confirmedAt) extraction.value = result
-    else evidenceNote.value = '请先在报告提取与校对中确认该附件。'
+    else evidenceNote.value = '该附件的报告证据尚未校对。'
   } catch (error) {
     if (!isAbort(error)) evidenceNote.value = error instanceof ApiError && error.code === 'extraction_not_found'
-      ? '该附件暂无提取结果。' : errorText(error)
+      ? '该附件暂无可供比对的报告证据。' : errorText(error)
   }
 }
 

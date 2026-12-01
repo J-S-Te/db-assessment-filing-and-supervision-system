@@ -31,7 +31,7 @@ func TestConfiguredAlertRulesRouteAndDedup(t *testing.T) {
 	readAlertTest[map[string]any](t, mux, http.MethodPost, ruleTestPath,
 		`{"requestId":"e1a6395a-41dd-4755-a98b-71f817d3e6af","name":"东城同类规则",
 		"trigger":"filing_review_overdue","audience":"institution","district":"东城区","level":"3","enabled":true}`, 201)
-	if _, err := db.Exec(t.Context(), "EXPLAIN "+ruleSweepSQL, 3, 5); err != nil {
+	if _, err := db.Exec(t.Context(), "EXPLAIN "+ruleSweepSQL, New(db, "").ruleWindows); err != nil {
 		t.Fatal(err)
 	}
 	assertRuleSweep(t, mux, 2, 1)

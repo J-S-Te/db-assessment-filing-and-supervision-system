@@ -1,9 +1,34 @@
 package access
 
 import (
+	"bytes"
+	"encoding/hex"
 	"testing"
 	"unicode"
 )
+
+// TestPasswordStorageSHA256 核对实际口令摘要使用六十万轮 SHA-256 派生与独立随机盐。
+// 参数 t 为使用公开合成口令和独立实现测试向量的测试环境。
+// 返回值 无，算法、盐或摘要格式有回归时测试失败。
+func TestPasswordStorageSHA256(t *testing.T) {
+	const password = "fixture-password-Sha256"
+	const expected = "e064bca775e917f7dcbfec29e9d4395ca40b124712489dff469a7536b34af506"
+	digest, err := derive(password, []byte("0123456789abcdef"))
+	if err != nil || hex.EncodeToString(digest) != expected {
+		t.Fatal("口令派生与 PBKDF2-HMAC-SHA-256 测试向量不一致")
+	}
+	firstSalt, firstHash, err := newPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondSalt, secondHash, err := newPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(firstSalt) != 16 || len(firstHash) != 32 || bytes.Equal(firstSalt, secondSalt) || bytes.Equal(firstHash, secondHash) {
+		t.Fatal("重复口令必须具有独立的 16 字节随机盐与不同的 32 字节摘要")
+	}
+}
 
 // TestStrongPassword 核对新设口令的长度与字符类别复杂度要求。
 // 参数 t 用于报告不符合复杂度要求的判定偏差。

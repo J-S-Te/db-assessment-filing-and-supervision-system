@@ -23,6 +23,7 @@ export interface CaseSummary {
   cancelledAt?: string
   initialReviewAudience?: 'institution'
   precheckStatus?: Precheck['status']
+  industryType?: string
 }
 
 export interface CaseDetail extends CaseSummary {
@@ -33,6 +34,8 @@ export interface CaseDetail extends CaseSummary {
   version: number
   allowedActions: CaseAction[]
   filingId?: string
+  implementationId?: string
+  filingAssociationLocked?: boolean
   requiredMaterials?: string[]
   receiptAvailable?: boolean
   assessmentPersonId?: string
@@ -51,6 +54,11 @@ export interface Attachment {
   fileName: string
   size: number
   uploadedAt: string
+  coversKinds?: string[]
+}
+
+export interface CaseAttachmentPage extends Page<Attachment> {
+  requiredMaterials?: string[]
 }
 
 export interface Review {
@@ -76,23 +84,38 @@ export interface Precheck {
   findings?: RuleFinding[]
   checks?: FilingRuleCheck[]
   checkSource?: 'deepseek' | 'local_rules'
+  industryType?: string
+  coverage?: {
+    status: 'complete' | 'partial' | 'unknown'
+    gaps?: { attachmentId?: string; fileName?: string; location?: string; reason: string }[]
+  }
   fallbackReason?: string
   failure?: string
-  progressStage?: 'materials' | 'deepseek' | 'deepseek_summary' | 'local_rules' | 'fallback'
+  progressStage?: 'materials' | 'deepseek' | 'deepseek_compare' | 'deepseek_vision' | 'deepseek_summary' | 'local_rules' | 'fallback'
+  stageStartedAt?: string
+  stageDurationsMs?: Partial<Record<NonNullable<Precheck['progressStage']> | 'queued', number>>
   materialReviewTotal?: number
   materialReviews?: {
     attachmentId: string
     fileName: string
-    status: 'reviewed' | 'unreadable' | 'failed'
+    status: 'pending' | 'reviewing' | 'retrying' | 'reviewed' | 'unreadable' | 'failed'
+    failureReason?: string
     failedChecks?: number
     manualChecks?: number
+    activeGroup?: string
+    completedRules?: number
+    totalRules?: number
   }[]
   recommendation?: {
     action: 'correct' | 'manual_review' | 'pass'
+    summary?: string
     missingMaterials?: string[]
     failedChecks?: string[]
     manualChecks?: string[]
     incomplete?: boolean
+    ruleCounts?: { verified: number; pending: number; notApplicable: number; withoutResult: number }
+    confirmedIssueCount?: number
+    pendingIssueCount?: number
   }
 }
 
@@ -101,13 +124,14 @@ export interface FilingRuleEvidence {
   fileName: string
   location: string
   quote: string
-  kind?: 'image'
+  kind?: 'image' | 'image_location'
 }
 
 export interface FilingRuleCheck {
   ruleId: string
   status: 'pass' | 'fail' | 'manual' | 'not_applicable'
   message: string
+  crossMaterial?: boolean
   evidence?: FilingRuleEvidence[]
 }
 
@@ -132,6 +156,27 @@ export interface FilingReviewItem {
 export interface FilingMaterialReview {
   materialRevision: number
   items: FilingReviewItem[]
+}
+
+export type FilingIssueDecision = 'confirmed' | 'dismissed' | 'checked'
+
+export interface FilingAuditIssue {
+  issueId: string
+  ruleId?: string
+  code?: string
+  kind: string
+  status: 'confirmed' | 'pending'
+  message: string
+  source: 'local_rules' | 'deepseek' | 'summary' | 'coverage' | 'human'
+  evidence?: FilingRuleEvidence[]
+  review?: { decision: FilingIssueDecision; remark: string; version: number; reviewer: string; reviewedAt: string }
+}
+
+export interface FilingAuditIssuePage {
+  materialRevision: number
+  available: boolean
+  items: FilingAuditIssue[]
+  nextOffset?: number
 }
 
 export interface KnowledgeSummary {

@@ -100,6 +100,13 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	hit(area, "GET", "/api/v1/knowledge", nil, 200)
 	hit(area, "GET", "/api/v1/archives/units", nil, 403)
 	hit(sys, "GET", "/api/v1/filings/"+other, nil, 200)
+	for _, path := range []string{"/api/v1/reports/import-matches", "/api/v1/reports/import-drafts"} {
+		hit(nil, "POST", path, nil, 401)
+		for _, actor := range []*http.Cookie{area, org, unit} {
+			hit(actor, "POST", path, nil, 403)
+		}
+	}
+	hit(sys, "POST", "/api/v1/reports/import-matches", map[string][]string{"fileNames": {"权限单位甲+权限系统.pdf"}}, 200)
 	hit(sys, "GET", "/api/v1/institution/filings", nil, 403)
 	hit(org, "GET", "/api/v1/institution/filings/"+own, nil, 200)
 	hit(org, "GET", "/api/v1/institution/filings/"+other, nil, 404)
@@ -132,18 +139,20 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	}
 	review := map[string]any{"decision": "approve", "expectedVersion": 1}
 	hit(area, "POST", "/api/v1/filings/"+other+"/review-actions", review, 404)
-	hit(area, "POST", "/api/v1/filings/"+own+"/review-actions", review, 200)
-	review["expectedVersion"] = 2
-	blocked := hit(area, "POST", "/api/v1/filings/"+own+"/review-actions", review, 409)
-	if !strings.Contains(blocked.Body.String(), "different_reviewer_required") {
-		t.Fatal("终审拒绝原因不是初审终审同人")
-	}
-	hit(sys, "POST", "/api/v1/filings/"+own+"/review-actions", review, 200)
-	var distinctActors int
-	err = db.QueryRow(t.Context(), `SELECT count(DISTINCT operator_id)
-		FROM case_review_events WHERE case_id=$1 AND operator_role IS NOT NULL`, own).Scan(&distinctActors)
-	if err != nil || distinctActors != 2 {
-		t.Fatalf("审核事件未保留两个独立账号: %d %v", distinctActors, err)
+	reviewPath := "/api/v1/filings/" + own + "/review-actions"
+	initial := decodeWorkflow(t, hit(area, "POST", reviewPath, review, 200), "pending_final")
+	hit(area, "POST", reviewPath, review, 409)
+	review["expectedVersion"] = initial.Version
+	decodeWorkflow(t, hit(area, "POST", reviewPath, review, 200), "approved")
+	var recordedStages int
+	err = db.QueryRow(t.Context(), `SELECT count(DISTINCT e.from_status)
+		FROM case_review_events e JOIN access_accounts a ON a.id=e.operator_id
+		WHERE e.case_id=$1 AND a.username=$2 AND e.operator_role='ROLE_REGULATOR' AND e.action='approve'
+		AND ((e.from_status='pending_initial' AND e.to_status='pending_final')
+			OR (e.from_status='pending_final' AND e.to_status='approved'))`, own, "access-area").
+		Scan(&recordedStages)
+	if err != nil || recordedStages != 2 {
+		t.Fatalf("同一监管账号的两阶段审核未分别留痕: %d %v", recordedStages, err)
 	}
 	t.Run("运营者首报由管理端终审编号", func(t *testing.T) {
 		assertOperatorFilingWorkflow(t, handler, sys, area, org, unit)
@@ -155,7 +164,7 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 		managed := accessFiling(t, db, "BA-ACCESS-MANAGED", "权限单位甲", "权限机构甲", unitID, orgID)
 		assertOperatorFilingInstitutionEdit(t, handler, unit, managed)
 	})
-	t.Run("未指定机构的首报可撤回", func(t *testing.T) {
+	t.Run("未指定机构的首报可撤回并重提", func(t *testing.T) {
 		assertUnassignedFilingWithdrawal(t, handler, area, unit)
 	})
 
@@ -210,7 +219,7 @@ func assertOperatorFilingWithoutInstitution(t *testing.T, handler http.Handler,
 	delete(decision, "comment")
 	hit(regulator, "POST", review, decision, 200)
 	decision["filingNumber"], decision["expectedVersion"] = "BA-ACCESS-OPTIONAL", draft.Version+7
-	hit(admin, "POST", review, decision, 200)
+	hit(regulator, "POST", review, decision, 200)
 	var detail struct {
 		Number, Status, AssessmentOrg string
 		AssessmentOrgOptional         bool
@@ -250,9 +259,9 @@ func assertOperatorFilingInstitutionEdit(t *testing.T, handler http.Handler, ope
 	hit(operator, "PATCH", path, form, 200)
 }
 
-// assertUnassignedFilingWithdrawal 验证无机构首报仍可在审撤回并由监管确认。
+// assertUnassignedFilingWithdrawal 验证无机构首报经监管确认撤回后由原运营者再次提交。
 // 参数 t、handler、regulator、operator 为隔离测试、实际路由与已登录监管和运营者。
-// 返回值 无，撤回申请或确认失败时测试失败。
+// 返回值 无，撤回、再次提交或留痕不符时测试失败。
 func assertUnassignedFilingWithdrawal(t *testing.T, handler http.Handler, regulator, operator *http.Cookie) {
 	t.Helper()
 	const collection = "/api/v1/operator/filings"
@@ -282,8 +291,17 @@ func assertUnassignedFilingWithdrawal(t *testing.T, handler http.Handler, regula
 		"withdrawalId": pending.Request.ID, "expectedVersion": pending.Request.CaseVersion,
 		"decision": "approve", "comment": "同意撤回",
 	}, 200)
-	decodeWorkflow(t, hit(operator, "GET", local, nil, 200), "withdrawn")
+	withdrawn := decodeWorkflow(t, hit(operator, "GET", local, nil, 200), "withdrawn")
 	assertOperatorFilingNotice(t, hit, operator, draft.ID, "withdrawal_approved")
+	reposted := decodeWorkflow(t, hit(operator, "POST", local+"/submit",
+		map[string]int64{"expectedVersion": withdrawn.Version}, 200), "pending_initial")
+	if reposted.ID != draft.ID {
+		t.Fatal("重报应继续使用原备案记录")
+	}
+	history := hit(operator, "GET", local+"/review-history", nil, 200).Body.String()
+	if !strings.Contains(history, `"action":"submit","fromStatus":"withdrawn","toStatus":"pending_initial"`) {
+		t.Fatalf("运营者重报未记录撤回前态: %s", history)
+	}
 }
 
 // assertUnassignedFilingApplications 验证无机构备案的变更、注销进入监管待办并完成两级审核。

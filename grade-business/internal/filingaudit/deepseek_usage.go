@@ -10,6 +10,10 @@ import (
 // Reported 指供应商给出了可信的输入与输出总量，CacheReported 表示缓存细分也可用。
 type Usage struct {
 	Model, RequestID, Stage, Outcome  string
+	FinishReason, Validation          string
+	ReasoningEffort                   string
+	HTTPStatus                        int
+	DurationMS                        int64
 	Reported, CacheReported           bool
 	PromptTokens, CacheHitTokens      int64
 	CacheMissTokens, CompletionTokens int64

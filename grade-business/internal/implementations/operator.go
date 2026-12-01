@@ -90,11 +90,11 @@ func canOperatorEdit(record storedRecord, operator string) bool {
 	return record.CreatedBy == operator && (record.Status == draft || record.Status == returned)
 }
 
-// operatorActions 列出运营者可以办理的动作。
+// operatorActions 用途为列出运营者可以办理的动作。
 // 参数 record 为本单位报备，operator 为服务端发起人标记，now 为业务时刻。
 // 返回值 当前可用的操作代码。
 func operatorActions(record storedRecord, operator string, now time.Time) []string {
-	return applicantActions(record, operator, now, canOperatorEdit(record, operator))
+	return applicantActions(record, operator, now, canOperatorEdit(record, operator), false)
 }
 
 // validateOperatorChange 核对换机构复测申请的类型及拟换入机构。

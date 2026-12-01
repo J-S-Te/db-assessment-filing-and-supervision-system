@@ -11,7 +11,6 @@ import (
 	"grade-business/internal/access"
 	"grade-business/internal/classification"
 	"grade-business/internal/directoryref"
-	"grade-business/internal/filingpolicy"
 )
 
 type saveFields struct {
@@ -24,6 +23,7 @@ type saveFields struct {
 
 type stateRow struct {
 	number             string
+	risk               string
 	status             string
 	version            int64
 	filingID           string
@@ -32,6 +32,7 @@ type stateRow struct {
 	operatorOrigin     bool
 	numberProvisional  bool
 	assessmentPersonID *string
+	implementationID   *string
 }
 
 // filingFields 去除备案表单的首尾空白并检查业务字段。
@@ -69,16 +70,17 @@ func parseFilingFields(input filingInput, requireNumber, requireAssessmentOrg bo
 }
 
 // reportFields 去除测评表单的首尾空白并检查关联参数。
-// 参数 input 为报告录入或编辑表单。
+// 参数 input 为报告录入或编辑表单，requireDetails 表示是否必填编号及结论。
 // 返回值 待持久化字段或表单错误。
-func reportFields(input reportInput) (saveFields, error) {
+func reportFields(input reportInput, requireDetails bool) (saveFields, error) {
 	fields := saveFields{
 		number: strings.TrimSpace(input.Number), filingID: &input.FilingID,
 		assessmentOrg: strings.TrimSpace(input.AssessmentOrg), risk: input.Risk,
 		assessmentPersonID: input.AssessmentPersonID,
 	}
-	if !validText(fields.number, 80) || !validText(fields.assessmentOrg, 200) ||
-		!validID(input.FilingID) || !validRisk(fields.risk) {
+	if ((requireDetails || fields.number != "") && !validText(fields.number, 80)) ||
+		((requireDetails || fields.risk != "") && !validRisk(fields.risk)) ||
+		!validText(fields.assessmentOrg, 200) || !validID(input.FilingID) {
 		return saveFields{}, ErrInvalid
 	}
 	if fields.assessmentPersonID != nil && *fields.assessmentPersonID != "" && !validID(*fields.assessmentPersonID) {
@@ -172,7 +174,7 @@ func (s *Service) update(ctx context.Context, kind, id string, expected int64,
 	if fixedAssessment && fields.assessmentOrg != current.assessmentOrg {
 		return mutation{}, ErrConflict
 	}
-	if current.version != expected || !editable(current.status) {
+	if current.version != expected || !caseEditable(ctx, kind, current.status, current.operatorOrigin) {
 		return mutation{}, ErrConflict
 	}
 	if kind == filing {
@@ -183,6 +185,14 @@ func (s *Service) update(ctx context.Context, kind, id string, expected int64,
 		if err != nil {
 			return mutation{}, err
 		}
+	} else if institution != "" {
+		// 机构编辑表单不再填写这两项，保留记录中历史已登记的值。
+		if fields.number == "" {
+			fields.number = current.number
+		}
+		if fields.risk == "" {
+			fields.risk = current.risk
+		}
 	}
 	snapshot, err := prepareCaseUpdate(ctx, tx, kind, institution, current, &fields)
 	if err != nil {
@@ -192,7 +202,9 @@ func (s *Service) update(ctx context.Context, kind, id string, expected int64,
 	// 机构只修改系统信息时保留此前核验的单位归属与快照。
 	const keepDirectory = `kind='filing' AND organization_name COLLATE "C"=$4 AND $12::jsonb IS NULL`
 	row := tx.QueryRow(ctx, `
-		UPDATE business_cases SET number=$2,system_name=$3,organization_name=$4,assessment_org=$5,
+		UPDATE business_cases SET number=$2,
+		    system_name=CASE WHEN submission_profile=$14 THEN system_name ELSE $3 END,
+		    organization_name=CASE WHEN submission_profile=$14 THEN organization_name ELSE $4 END, assessment_org=$5,
 		    level=$6,filing_id=$7,risk=$8,version=version+1,
 		    directory_unit_id=CASE WHEN `+keepDirectory+` THEN directory_unit_id ELSE $9 END,
 		    directory_institution_id=CASE WHEN `+keepDirectory+` THEN directory_institution_id ELSE $10 END,
@@ -202,7 +214,7 @@ func (s *Service) update(ctx context.Context, kind, id string, expected int64,
 		WHERE id=$1
 		RETURNING id::text,status,version`, id, fields.number, fields.systemName, fields.organizationName,
 		fields.assessmentOrg, fields.level, fields.filingID, fields.risk, unitID, institutionID,
-		personID, snapshot, fields.classification)
+		personID, snapshot, fields.classification, regulatorReportImportProfile)
 	result, err := scanMutation(row)
 	if err != nil {
 		return mutation{}, err
@@ -233,11 +245,20 @@ func filingNumberAfterEdit(ctx context.Context, current stateRow, number, instit
 	}
 }
 
-// validateReportAssociation 锁定新选择的备案，并在新版报告的草稿阶段重新核对归属。
+// validateReportAssociation 用途为核对报告备案及实施关联，并锁定需要验证的备案。
 // 参数 ctx 与 tx 控制写入，current、fields 为已有记录状态与表单，institution 为可选机构范围。
 // 返回值 关联备案无效或范围不符时返回业务错误。
 func validateReportAssociation(ctx context.Context, tx pgx.Tx, current stateRow, fields saveFields, institution string) error {
 	newAssociation := !strings.EqualFold(*fields.filingID, current.filingID)
+	if current.submissionProfile == regulatorReportImportProfile {
+		if newAssociation {
+			return errReportImportFilingLocked
+		}
+		return lockApprovedReportFiling(ctx, tx, current.filingID)
+	}
+	if current.implementationID != nil && (newAssociation || fields.assessmentOrg != current.assessmentOrg) {
+		return errReportPlanChanged
+	}
 	institutionReport := current.submissionProfile == institutionSubmissionProfile
 	if !newAssociation && !current.requiresInitialFilingScope(institution) {
 		return nil
@@ -286,16 +307,16 @@ func lockInstitutionRecord(ctx context.Context, tx pgx.Tx, kind, id, institution
 		district = filingUnitDistrictScope("c.directory_unit_id", "$5", true)
 	}
 	var row stateRow
-	err := tx.QueryRow(ctx, `SELECT c.number,c.status,c.version,COALESCE(c.filing_id::text,''),
+	err := tx.QueryRow(ctx, `SELECT c.number,c.risk,c.status,c.version,COALESCE(c.filing_id::text,''),
 		    c.assessment_org,c.submission_profile,c.operator_origin,c.directory_person_id::text,
-		    c.filing_number_provisional`+
+		    c.filing_number_provisional,c.report_implementation_id::text`+
 		recordJoin+`
 		WHERE c.kind=$1 AND c.id=$2 AND c.discarded_at IS NULL
 		  AND ($3='' OR (c.kind='filing' AND c.organization_name=$3 AND`+operatorFilingBinding("$6")+`))
 		  AND ($4='' OR c.assessment_org=$4) AND `+district+
 		` FOR UPDATE OF c`, kind, id, operatorFilingScope(ctx), institution, access.Districts(ctx), operatorUnitID(ctx)).
-		Scan(&row.number, &row.status, &row.version, &row.filingID, &row.assessmentOrg, &row.submissionProfile,
-			&row.operatorOrigin, &row.assessmentPersonID, &row.numberProvisional)
+		Scan(&row.number, &row.risk, &row.status, &row.version, &row.filingID, &row.assessmentOrg, &row.submissionProfile,
+			&row.operatorOrigin, &row.assessmentPersonID, &row.numberProvisional, &row.implementationID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -332,7 +353,7 @@ func (s *Service) changeStatus(ctx context.Context, kind, id string, input revie
 	return result, tx.Commit(ctx)
 }
 
-// changeStatusInTx 在单笔办理和批量保存点中执行同一状态与材料校验。
+// changeStatusInTx 在单笔办理和批量保存点中执行同一审核规则、状态与材料校验。
 // 参数 ctx、tx 为请求和写入事务，kind、id、input 为记录类型、标识及操作。
 // 返回值 本事务内已推进的状态及版本，或业务与数据库错误。
 func (s *Service) changeStatusInTx(ctx context.Context, tx pgx.Tx, kind, id string, input reviewInput) (mutation, error) {
@@ -352,13 +373,12 @@ func (s *Service) changeStatusInTx(ctx context.Context, tx pgx.Tx, kind, id stri
 	if err := input.checkReviewRole(ctx, current.status, current.operatorOrigin); err != nil {
 		return mutation{}, err
 	}
-	if err := requireSeparateReviewer(ctx, tx, id, current.status, false); err != nil {
-		return mutation{}, err
-	}
 	if kind == filing {
 		if err := guardWithdrawalReview(ctx, tx, withdrawalFilings, id); err != nil {
 			return mutation{}, err
 		}
+	} else if err := requireSeparateReviewer(ctx, tx, id, current.status, false); err != nil {
+		return mutation{}, err
 	}
 	ready, err := submissionReady(ctx, tx, kind, id, input, current)
 	if err != nil {
@@ -368,7 +388,12 @@ func (s *Service) changeStatusInTx(ctx context.Context, tx pgx.Tx, kind, id stri
 		return mutation{}, ErrMaterials
 	}
 	comment := strings.TrimSpace(input.Comment)
-	next, err := transition(current.status, input.Decision, comment, ready)
+	transitionStatus := current.status
+	if input.Decision == submit && operatorCanResubmitFiling(ctx, kind, current.status, current.operatorOrigin) {
+		// 重报沿用首次提交的流转校验，落库时记录实际的撤回前态。
+		transitionStatus = draft
+	}
+	next, err := transition(transitionStatus, input.Decision, comment, ready)
 	if err != nil {
 		return mutation{}, err
 	}
@@ -410,17 +435,25 @@ func filingNumberAfterReview(kind string, current stateRow, next, assigned strin
 	return number, nil
 }
 
-// submissionReady 按锁定记录的提交配置核对资格与材料，并在自主备案通过前复查必传材料。
+// submissionReady 用途为按锁定记录核对提交资料及报送资格。
 // 参数 ctx 与 tx 控制审核事务，kind、id 指定记录，input 为业务操作与范围，current 为锁定的状态。
 // 返回值 必传材料是否齐备，或关联业务及数据库错误。
 func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input reviewInput, current stateRow) (bool, error) {
-	submitting := input.Decision == submit && editable(current.status)
+	submitting := input.Decision == submit && caseEditable(ctx, kind, current.status, current.operatorOrigin)
 	approvingFiling := input.Decision == approve && current.operatorOrigin &&
 		(current.status == pendingInitial || current.status == pendingFinal)
 	if !submitting && !approvingFiling {
 		return true, nil
 	}
 	if kind == report {
+		if current.submissionProfile == regulatorReportImportProfile {
+			if current.number == "" || current.assessmentOrg == "" || !validRisk(current.risk) {
+				return false, errReportImportMetadataRequired
+			}
+			if err := lockApprovedReportFiling(ctx, tx, current.filingID); err != nil {
+				return false, err
+			}
+		}
 		initial := current.requiresInitialFilingScope(input.institution)
 		if initial || current.submissionProfile == institutionSubmissionProfile {
 			institution := ""
@@ -432,24 +465,20 @@ func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input revi
 			}
 		}
 	}
-	required := requiredCaseMaterials(kind, current.submissionProfile)
-	var ready, hasIssue bool
-	scope := ""
-	if submitting && kind == filing {
-		scope = operatorFilingScope(ctx)
+	if kind == filing {
+		scope := ""
+		if submitting {
+			scope = operatorFilingScope(ctx)
+		}
+		return checkInitialMaterials(ctx, tx, id, scope, submitting)
 	}
-	err := tx.QueryRow(ctx, `SELECT (
-		    ($3='filing' AND COALESCE(bool_or(a.kind='filing_package'),false))
-		    OR count(DISTINCT a.kind) FILTER (WHERE a.kind=ANY($2::text[]))=cardinality($2::text[])
-		), EXISTS(SELECT 1 FROM material_issues WHERE case_id=$1 AND closed_at IS NULL)
-		FROM case_attachments a JOIN business_cases c ON c.id=a.case_id
-		WHERE a.case_id=$1 AND ($4='' OR COALESCE(a.merge_history_scope,c.organization_name)=$4)`,
-		id, required, kind, scope).Scan(&ready, &hasIssue)
+	var ready, hasIssue bool
+	required := requiredCaseMaterials(kind, current.submissionProfile, current.implementationID != nil)
+	err := tx.QueryRow(ctx, `SELECT count(DISTINCT kind) FILTER (WHERE kind=ANY($2::text[]))=cardinality($2::text[]),
+		EXISTS(SELECT 1 FROM material_issues WHERE case_id=$1 AND closed_at IS NULL)
+		FROM case_attachments WHERE case_id=$1 AND superseded_at IS NULL`, id, required).Scan(&ready, &hasIssue)
 	if err == nil && hasIssue {
 		return false, ErrOpenMaterialIssues
-	}
-	if err == nil && ready && submitting && kind == filing {
-		err = checkConfiguredMaterials(ctx, tx, filingpolicy.Initial, id)
 	}
 	return ready, err
 }

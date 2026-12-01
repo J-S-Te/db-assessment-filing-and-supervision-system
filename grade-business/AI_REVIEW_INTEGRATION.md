@@ -10,11 +10,19 @@
 
 审核入口的路由、菜单和页面授权从主系统的测评报告审核权限派生。同一会话查询 `/api/v1/auth/session` 和 `/api/v1/ai-review/context` 得到一致的权限声明。审核页依据主系统下发的权限和报告可用动作展示办事入口，材料维护要求同时具备报告编辑权限且该报告处于可编辑状态。
 
-正式审核前端从 `DBReportReview-web` 的 `8c121a6` 迁入 [平台前端静态目录](web/public/review/)，后续随平台仓库维护。此目录承载 `integrated.html`、`review-platform.mjs`、样式及三个 WebP 素材。审核入口继续使用平台会话，报告办理跳转到原平台。
+正式审核前端从 `DBReportReview-web` 的 `8c121a6` 迁入 [平台前端静态目录](web/public/review/)，后续随平台仓库维护。此目录承载 `integrated.html`、`review-platform.mjs`、`review-evidence.mjs`、样式及三个 WebP 素材。审核入口继续使用平台会话，报告办理跳转到原平台。
 
 工作台、报告管理、报告接入、执行、结果、问题证据、复核、规则依据、记录和权限共十个页面。报告、材料、办理记录与知识库读取平台接口。AI 任务及结果工件尚待接入，相关区域显示未启用或待获取。
 
 从业务模块目录运行 `corepack pnpm --dir web test` 和 `corepack pnpm --dir web build`。Vite 将审核静态资源复制到 `web/dist/review/`，manager 通过受会话保护的 `/review/` 路由提供这些资源。审核接口与资源回归位于 [前端测试目录](web/tests/)。
+
+## 智能对照审阅
+
+从 M8「报告管理」的报告详情选择「智能对照审阅」，进入 `/review/#issues?report=<报告 ID>`。左栏按物理页预览已有 PDF 正文，附件仍从平台报告材料接口授权读取。右栏在机器审核服务接入前显示真实空态。点击「查看批注示例」可试用原文标记、柔和曲线、跨页关联和人工复核操作，示例判断与草稿仅保存在当前页面。
+
+PDF.js 阅读器、工作线程和字体资源随主系统打包到版本化的 `/assets/review-pdf-<版本>/`。阅读器按需同源加载，沿用 `/review/` 的现有 CSP。升级依赖时同步更新 `review-evidence.mjs` 的版本路径，前端回归检查两者一致。
+
+正式结果按 `items[].pages` 或 `primary_page` 的 PDF 物理页定位，从 1 起计数，批次通过 `attachment_id` 绑定相应原件。可选 `page_labels` 为物理页到逻辑页标签的映射，例如 `{"6":"IV","45":"30"}`。缺失标签由 PDF 内嵌页标签补齐，仍缺失则显示「逻辑页未标注」。渲染过程只读取页码元数据。批次与当前附件或已登记总页数不一致时停用批注跳转，继续允许独立浏览 PDF。多份候选附件且批次未注明归属时同样停用定位。
 
 ## 测试服发布
 

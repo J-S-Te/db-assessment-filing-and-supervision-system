@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,8 +23,13 @@ func Parse(ctx context.Context, name string, source io.ReaderAt, size int64, pdf
 		text, err := wordtext.DOC(source, size)
 		return wordLines(text), err
 	case ".docx":
-		text, err := wordtext.DOCX(source, size)
-		return wordLines(text), err
+		text, tables, pictures, structure, err := wordtext.DOCXWithTablesAndPictures(source, size)
+		lines := wordLines(text)
+		attachMatrixCells(lines, tables)
+		attachFilingFormRows(lines, tables)
+		attachTopologyPictures(lines, pictures)
+		attachWordStructure(lines, tables, structure)
+		return lines, err
 	case ".pdf":
 		if pdf == nil || size < 1 || size > 20<<20 {
 			return nil, wordtext.ErrInvalid
@@ -37,13 +43,33 @@ func Parse(ctx context.Context, name string, source io.ReaderAt, size int64, pdf
 	}
 }
 
+// attachTopologyPictures 用途为把图题或图文引用附近的内嵌图片关联到原始段落。
+// 参数 lines、pictures 为同一原件中保持顺序的段落和有效媒体引用。
+// 返回值 无，重复关系只登记一次，未经图题关联的图片保持原状。
+func attachTopologyPictures(lines []Line, pictures []wordtext.Picture) {
+	for _, picture := range pictures {
+		index := picture.Paragraph
+		if index < 0 || index >= len(lines) {
+			continue
+		}
+		nearby := lines[max(0, index-2):min(len(lines), index+2)]
+		if !slices.ContainsFunc(nearby, func(line Line) bool {
+			text := comparable(line.Text)
+			return len([]rune(text)) <= 120 && strings.Contains(text, "拓扑图")
+		}) || slices.Contains(lines[index].TopologyImages, picture.Name) {
+			continue
+		}
+		lines[index].TopologyImages = append(lines[index].TopologyImages, picture.Name)
+	}
+}
+
 // wordLines 将 Word 正文及表格段落保留为从一开始的定位。
 // 参数 text 为解析得到的全部段落。
 // 返回值 带段落序号的文字。
 func wordLines(text []string) []Line {
 	lines := make([]Line, 0, len(text))
 	for i, paragraph := range text {
-		lines = append(lines, Line{"第 " + strconv.Itoa(i+1) + " 段", paragraph})
+		lines = append(lines, Line{Location: "第 " + strconv.Itoa(i+1) + " 段", Text: paragraph})
 	}
 	return lines
 }
@@ -55,9 +81,13 @@ func pdfLines(pages []string) []Line {
 	var lines []Line
 	for i, page := range pages {
 		location := "第 " + strconv.Itoa(i+1) + " 页"
+		if strings.TrimSpace(page) == "" {
+			lines = append(lines, Line{Location: location})
+			continue
+		}
 		for raw := range strings.SplitSeq(page, "\n") {
 			if line := strings.TrimSpace(raw); line != "" {
-				lines = append(lines, Line{location, line})
+				lines = append(lines, Line{Location: location, Text: line})
 			}
 		}
 	}
