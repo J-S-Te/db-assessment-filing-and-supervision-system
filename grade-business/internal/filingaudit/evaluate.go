@@ -344,18 +344,33 @@ func evaluateAssets(out *evaluation, in auditInput) {
 	out.compare("资产清单与拓扑节点", false, listValue, in.entries[report]["assets"], in.entries[report]["topology"])
 }
 
-// evaluateCarriedData 对齐数据类型和明确的跨单位流转表述。
+// evaluateCarriedData 用途 对齐数据类型、本单位内部流转及外部处理者交互。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateCarriedData(out *evaluation, in auditInput) {
 	a, b := in.entries[report], in.entries[form]
 	out.require("定级报告承载数据", a["data"])
-	if len(b["data"])+len(b["sharing"])+len(b["recipient"]) == 0 {
+	var formDetails []map[string][]value
+	for _, doc := range in.docs {
+		if doc.Kind == form {
+			formDetails = append(formDetails, filingDetailFacts(doc))
+		}
+	}
+	if len(b["data"])+len(b["sharing"])+len(b["recipient"]) == 0 &&
+		!slices.ContainsFunc(formDetails, func(fields map[string][]value) bool { return len(fields) > 0 }) {
 		out.Manual = append(out.Manual, "请确认备案表表六是否适用及是否有可比对的数据")
 		return
 	}
 	out.compare("定级报告与备案表表六的承载数据", false, listValue, a["data"], b["data"])
-	out.compare("单位间数据流转", true, yesNo, a["sharing"], b["sharing"])
+	for _, fields := range formDetails {
+		for _, key := range []string{filingInternalFlowField, filingExternalInteractionField, filingDataDepartmentField, filingDataOfficerField} {
+			out.read(fields[key], strings.TrimSpace)
+		}
+	}
+	if len(formDetails) == 1 && (len(formDetails[0][filingInternalFlowField])+len(formDetails[0][filingExternalInteractionField]) > 0) {
+		return
+	}
+	out.compare("本单位内部数据流转", true, yesNo, a["sharing"], b["sharing"])
 	uses := out.read(a["sharing"], yesNo)
 	if slices.Contains(uses, "yes") || len(a["recipient"])+len(b["recipient"]) > 0 {
 		out.compare("数据流转对象", false, recipientValue, a["recipient"], b["recipient"])

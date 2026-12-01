@@ -126,6 +126,10 @@ func (d *DeepSeek) assessDocumentWindow(ctx context.Context, file Document, line
 ) (BatchResult, bool, error) {
 	part := Document{AttachmentID: file.AttachmentID, FileName: file.FileName, Kind: file.Kind, Lines: lines}
 	sources, truncated := prepareAISources(part)
+	for index := range sources {
+		// 只向模型发送当前分块，服务端仍用同一原件的完整正文复核实际字段。
+		sources[index].OriginalText = file.Lines
+	}
 	if len(sources) == 0 {
 		return BatchResult{}, truncated, ErrNoEvidence
 	}

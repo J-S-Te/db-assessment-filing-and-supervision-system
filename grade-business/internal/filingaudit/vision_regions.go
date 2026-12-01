@@ -163,6 +163,7 @@ func cropApprovedRegion(original Image, region VisionRegion) (Image, bool) {
 		return Image{}, false
 	}
 	return Image{Approved: true, Topology: original.Topology, RuleID: region.RuleID, Question: maskPersonalData(region.Question),
+		CertificateTechnology: original.CertificateTechnology,
 		Location: fmt.Sprintf("%s · %s 图像区域 (%d,%d %d×%d)", original.Location, region.RuleID,
 			crop.X, crop.Y, crop.Width, crop.Height), MIME: "image/png", Data: data.Bytes()}, true
 }

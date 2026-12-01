@@ -5,17 +5,19 @@ import (
 	"strings"
 )
 
-const filingDistrictCodeRule = "备案表表一行政区划代码只检查实填值是否恰好由四位数字组成，" +
-	"保留前导零（例如 0576）。行政区划代码无需查表、匹配名录、核对归属或位次层级。"
+const filingDistrictCodeDigits = "四位或六位数字"
+const filingDistrictCodeRule = "备案表表一行政区划代码只检查实填值是否为" + filingDistrictCodeDigits +
+	"，保留前导零（例如 0576、331004）。行政区划代码无需查表、匹配名录、核对归属或位次层级。"
 const filingAffiliationRule = "备案表表一隶属关系只核对中央、省、地、县、其他五个框中是否恰好勾选一项，" +
 	"任一选项均可。明确漏选或多选判缺陷，勾选标记无法辨认时待核实。"
 const filingDatesRule = "备案表表三同一定级对象的定级时间和填表日期必须是同一公历日期。" +
 	"忽略空格和日期书写格式差异，分别引用两栏实填原文，缺一栏或读不清时待核实。"
+const filingCoverDatesRule = "备案表封面的备案日期和受理日期都可以留空。留空符合要求，无需核实或补填。两栏不参与定级、填表或投运日期比对。"
 const affiliationOptionCount = 5
 
 var filingFormFieldLabel = regexp.MustCompile(
 	`^(?:[Cc]?0?[45]\s*)?(行政区划代码|行政区划码|定级时间|定级日期|填表日期|填表时间)(?:[：:\s　]+|$)`)
-var fourDigitDistrictCode = regexp.MustCompile(`^[0-9０-９]{4}$`)
+var filingDistrictCode = regexp.MustCompile(`^(?:[0-9０-９]{4}|[0-9０-９]{6})$`)
 var filingCodeNextHeading = regexp.MustCompile(`^(?:[Cc]?0?6\s*)?单位负责人(?:[：:\s　]+|$)`)
 var filingDateSection = regexp.MustCompile(`^表三\s*(?:[（(][^）)]*[）)]\s*)?定级对象定级情况`)
 
@@ -54,8 +56,8 @@ func districtCodeCheck(out *evaluation, values []value) {
 	}
 	for _, item := range values {
 		out.addEvidence(item.source)
-		if !fourDigitDistrictCode.MatchString(strings.TrimSpace(item.text)) {
-			out.Failed = append(out.Failed, "备案表行政区划代码必须是四位数字")
+		if !filingDistrictCode.MatchString(strings.Join(strings.Fields(item.text), "")) {
+			out.Failed = append(out.Failed, "备案表行政区划代码必须是"+filingDistrictCodeDigits)
 			break
 		}
 	}

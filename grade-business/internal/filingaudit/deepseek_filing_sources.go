@@ -18,6 +18,7 @@ func filingSourceReferences(doc Document) []filingSourceReference {
 	if doc.Kind == form {
 		fields := collect([]Document{doc})[form]
 		for _, field := range []struct{ key, rule string }{
+			{"object", filingObjectField}, {filingCurrentCount, filingObjectField}, {filingTotalCount, filingObjectField},
 			{"district_code", "system_and_unit"}, {"relation", "system_and_unit"},
 			{"classification_date", "classification_date"}, {"form_filled_date", "classification_date"},
 			{"cloud", "filing_certificate"}, {"bigdata", "filing_certificate"},
@@ -26,6 +27,15 @@ func filingSourceReferences(doc Document) []filingSourceReference {
 			refs = appendFilingReferences(refs, field.rule, evidence)
 		}
 		refs = appendFilingReferences(refs, "business_description", serviceAudienceEvidence(doc))
+		details := filingDetailFacts(doc)
+		for _, spec := range filingDetailLabels {
+			rule := "business_description"
+			if spec.table == 6 {
+				rule = "carried_data"
+			}
+			_, evidence := valuesFor(details[spec.field], strings.TrimSpace)
+			refs = appendFilingReferences(refs, rule, evidence)
+		}
 		refs = appendFilingReferences(refs, "filing_certificate", certificateImageEvidence(doc, ""))
 	}
 	if doc.Kind == form || doc.Kind == report {

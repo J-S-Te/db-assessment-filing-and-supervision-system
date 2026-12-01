@@ -18,17 +18,22 @@ type filingFormRow struct {
 }
 
 type filingFormCell struct {
-	Text string
-	Line int
-	End  int
+	Text     string
+	Line     int
+	End      int
+	Location string
 }
 
-var tableSixTitle = regexp.MustCompile(`^\s*表六\s*[(（]\s*([0-9]+)\s*/\s*([0-9]+)\s*[)）]\s*数据摸底调查表`)
+var tableSixTitle = regexp.MustCompile(`^\s*表六\s*[(（]\s*([0-9]+)\s*[/／]\s*([0-9]+)\s*[)）]\s*数据摸底调查表`)
+
+const filingDataCaptionField = "filing_data_caption"
+const filingDataCaptionRule = "表六按实际数据分类单元逐张编号，第一张（1/1）、第二张（2/1），以此类推。斜杠前是表六顺序号，斜杠后固定是 1，不表示总张数。不能从斜杠后的数字推断缺张。"
+
 var selectedPersonalData = regexp.MustCompile(`[☑☒√✓]\s*[0-9]*\s*涉及(?:敏感个人信息|未成年人的?个人信息|一般个人信息)`)
 var personalCountBlank = regexp.MustCompile(`[_＿]{2,}\s*万条`)
 var personalCountValue = regexp.MustCompile(`[0-9０-９]+(?:[.．][0-9０-９]+)?\s*万条`)
 
-// attachFilingFormRows 用途 保留表一和表六字段的实际行列及段落范围。
+// attachFilingFormRows 用途 保留表一数量、表二编号及表六字段的行列和段落范围。
 // 参数 lines、tables 为从同一 Word 原件解析的段落及顶层表格。
 // 返回值 无，无法确认属于对应表时仍保留普通文字。
 func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
@@ -38,20 +43,26 @@ func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
 		switch {
 		case strings.HasPrefix(caption, "表一") && strings.Contains(caption, "单位基本情况"):
 			number = 1
+		case strings.HasPrefix(caption, "表二") && strings.Contains(caption, "定级对象情况"):
+			number = 2
 		case strings.HasPrefix(caption, "表六") && strings.Contains(caption, "数据摸底调查表"):
 			number = 6
 		default:
 			continue
 		}
 		for _, row := range table.Rows {
-			if len(row) == 0 || row[0].Paragraph >= len(lines) {
+			if len(row) == 0 || row[0].FirstParagraph >= len(lines) {
 				continue
 			}
 			fields := make([]filingFormCell, 0, len(row))
 			for _, cell := range row {
-				fields = append(fields, filingFormCell{Text: maskPersonalData(cell.Text), Line: cell.Paragraph, End: cell.End})
+				field := filingFormCell{Text: maskPersonalData(cell.Text), Line: cell.Paragraph, End: cell.End}
+				if cell.Paragraph < len(lines) {
+					field.Location = lines[cell.Paragraph].Location
+				}
+				fields = append(fields, field)
 			}
-			lines[row[0].Paragraph].FormRow = &filingFormRow{Table: number, Page: page, Cells: fields}
+			lines[row[0].FirstParagraph].FormRow = &filingFormRow{Table: number, Page: page, Cells: fields}
 		}
 	}
 }
@@ -66,6 +77,18 @@ func filingFormFindings(doc Document) map[string]evaluation {
 	var counts, data, unit, dates evaluation
 	fields := collect([]Document{doc})[form]
 	inspectFilingCounts(doc, &counts)
+	var relation evaluation
+	verifyFilingCountRelation(&relation, doc)
+	if len(relation.Failed) > 0 {
+		counts.Failed = append(counts.Failed, relation.Failed...)
+		counts.addEvidence(relation.Evidence...)
+	}
+	var number evaluation
+	checkStructuredFilingNumbers(&number, doc)
+	if len(number.Failed) > 0 {
+		counts.Failed = append(counts.Failed, number.Failed...)
+		counts.addEvidence(number.Evidence...)
+	}
 	inspectFilingDataTables(doc, &data)
 	districtCodeCheck(&unit, fields["district_code"])
 	affiliationCheck(&unit, fields["relation"])
@@ -79,64 +102,45 @@ func filingFormFindings(doc Document) map[string]evaluation {
 // 参数 doc、out 为本次备案表和数量规则的核对结果。
 // 返回值 无，只对所有应有单元格都可解析的字段块判定矛盾。
 func inspectFilingCounts(doc Document, out *evaluation) {
-	var block []filingFormCell
-	for _, line := range doc.Lines {
-		row := line.FormRow
-		if row == nil || row.Table != 1 || len(row.Cells) == 0 {
-			continue
-		}
-		if row.Cells[0].Text != "" {
-			inspectCountBlock(doc, out, block)
-			block = nil
-		}
-		block = append(block, row.Cells...)
+	for _, block := range filingCountBlocks(doc) {
+		inspectCountBlock(doc, out, block)
 	}
-	inspectCountBlock(doc, out, block)
 }
 
 // inspectCountBlock 检查一个表一 14 或 15 字段块的实际合计。
-// 参数 doc、out、cells 为本表、核验结果及该块按物理顺序排列的单元格。
-// 返回值 无，捕获合计错填或本次仅一对象时的唯一性错误。
-func inspectCountBlock(doc Document, out *evaluation, cells []filingFormCell) {
+// 参数 doc、out、block 为本表、核验结果及一组按物理顺序排列的单元格。
+// 返回值 确认完整时的分项算式，识别到差异时同时记录独立缺陷。
+func inspectCountBlock(doc Document, out *evaluation, block filingCountBlock) string {
+	cells := block.cells
 	if len(cells) < 4 {
-		return
-	}
-	label := comparable(cells[0].Text)
-	var field string
-	expected := 5
-	switch label {
-	case "本次备案的定级对象数量":
-		field, expected = "表一 14", 4
-	case "定级对象总数含本次备案":
-		field = "表一 15"
-	default:
-		return
+		return ""
 	}
 	total, err := strconv.Atoi(objectCountValue(cells[1].Text))
 	if err != nil {
-		return
+		return ""
 	}
-	counts, refs := filingGradeCounts(doc, cells[2:], 6-expected)
-	if len(counts) != expected {
-		return
+	counts, refs := filingGradeCounts(doc, cells[2:], block.minLevel)
+	if len(counts) != 6-block.minLevel {
+		return ""
 	}
-	sum, ones := 0, 0
-	for _, count := range counts {
+	sum := 0
+	terms := make([]string, 0, len(counts))
+	out.addEvidence(filingCellEvidence(doc, cells[1]))
+	out.addEvidence(refs...)
+	for level := block.minLevel; level <= 5; level++ {
+		count := counts[level]
 		if count > math.MaxInt-sum {
-			out.Failed = append(out.Failed, field+"各级数量之和超过可填写的总数")
-			out.addEvidence(refs...)
-			return
+			out.Failed = append(out.Failed, block.label+" 各级数量之和超过可填写的总数")
+			return ""
 		}
 		sum += count
-		if count == 1 {
-			ones++
-		}
+		terms = append(terms, strconv.Itoa(count))
 	}
-	if sum != total || expected == 4 && total == 1 && ones != 1 {
-		out.Failed = append(out.Failed, fmt.Sprintf("%s 分级数量之和为 %d，填报总数为 %d，请核对各级数量", field, sum, total))
-		out.addEvidence(filingCellEvidence(doc, cells[1]))
-		out.addEvidence(refs...)
+	if sum != total {
+		out.Failed = append(out.Failed, fmt.Sprintf("%s 分级数量之和为 %d，填报总数为 %d，请核对各级数量", block.label, sum, total))
+		return ""
 	}
+	return fmt.Sprintf("%s 各级数量 %s = %d，与填报总数一致", block.label, strings.Join(terms, " + "), total)
 }
 
 // filingGradeCounts 读取级别标签后紧邻的数量单元格。
@@ -151,7 +155,7 @@ func filingGradeCounts(doc Document, cells []filingFormCell, minLevel int) (map[
 			continue
 		}
 		level, err := strconv.Atoi(levelValue(strings.TrimSuffix(label, "定级对象数")))
-		if err != nil || level < minLevel {
+		if err != nil || level < minLevel || level > 5 {
 			return nil, nil
 		}
 		count, err := strconv.Atoi(objectCountValue(cells[i+1].Text))
@@ -168,7 +172,6 @@ func filingGradeCounts(doc Document, cells []filingFormCell, minLevel int) (map[
 // 参数 doc、out 为实际表单与承载数据核对结果。
 // 返回值 无，只记录可以从本份原件独立核实的问题。
 func inspectFilingDataTables(doc Document, out *evaluation) {
-	var captions []Line
 	personal := make(map[int]Evidence)
 	quantity := make(map[int]Evidence)
 	for _, line := range doc.Lines {
@@ -177,9 +180,6 @@ func inspectFilingDataTables(doc Document, out *evaluation) {
 			strings.HasPrefix(tail, "由第三级及以上") {
 			out.Failed = append(out.Failed, "备案表填表说明把表六适用范围写为第三级及以上，原始2025版模板为第二级及以上")
 			out.addEvidence(filingLineEvidence(doc, line, textFromTableSix(line.Text)))
-		}
-		if tableSixTitle.MatchString(line.Text) {
-			captions = append(captions, line)
 		}
 		if row := line.FormRow; row != nil && row.Table == 6 && len(row.Cells) >= 2 {
 			label, cell := comparable(row.Cells[0].Text), row.Cells[1]
@@ -192,7 +192,7 @@ func inspectFilingDataTables(doc Document, out *evaluation) {
 			}
 		}
 	}
-	checkFilingDataCaptions(doc, captions, out)
+	checkFilingDataCaptions(doc, out)
 	for _, line := range doc.Lines {
 		row := line.FormRow
 		if row == nil || row.Table != 6 || len(row.Cells) == 0 || comparable(row.Cells[0].Text) != "数据总量" {
@@ -205,30 +205,37 @@ func inspectFilingDataTables(doc Document, out *evaluation) {
 	}
 }
 
-// checkFilingDataCaptions 用结构化 Word 表六数量核对标题分子和分母。
-// 参数 doc、captions、out 为备案表、实际标题和承载数据核对结果。
-// 返回值 无，原件结构不完整时不推断缺张。
-func checkFilingDataCaptions(doc Document, captions []Line, out *evaluation) {
+// checkFilingDataCaptions 用途 按实际表六先后顺序核对每张标题的 n/1 编号。
+// 参数 doc、out 为备案表完整原件和承载数据核对结果。
+// 返回值 检出的标题证据，表格与标题无法一一对应时为空。
+func checkFilingDataCaptions(doc Document, out *evaluation) []Evidence {
 	var pages []int
+	var captions []Line
 	for _, line := range doc.Lines {
+		if tableSixTitle.MatchString(line.Text) {
+			captions = append(captions, line)
+		}
 		if row := line.FormRow; row != nil && row.Table == 6 && !slices.Contains(pages, row.Page) {
 			pages = append(pages, row.Page)
 		}
 	}
 	if len(pages) == 0 || len(captions) != len(pages) {
-		return
+		return nil
 	}
-	seen := make(map[int]bool)
-	for _, line := range captions {
+	var refs []Evidence
+	for index, line := range captions {
 		match := tableSixTitle.FindStringSubmatch(line.Text)
 		number, _ := strconv.Atoi(match[1])
-		total, _ := strconv.Atoi(match[2])
-		if total != len(pages) || number < 1 || number > total || seen[number] {
-			out.Failed = append(out.Failed, fmt.Sprintf("备案表表六标注 %s/%s，实际读到 %d 张，标题张数或编号不一致", match[1], match[2], len(pages)))
-			out.addEvidence(filingLineEvidence(doc, line, line.Text))
+		sheet := index + 1
+		ref := filingLineEvidence(doc, line, line.Text)
+		if number != sheet || match[2] != "1" {
+			out.Failed = append(out.Failed,
+				fmt.Sprintf("备案表表六第 %d 张标注（%s/%s），标题应为（%d/1）", sheet, match[1], match[2], sheet))
+			out.addEvidence(ref)
 		}
-		seen[number] = true
+		refs = append(refs, ref)
 	}
+	return refs
 }
 
 // textFromTableSix 提取长段落中表六适用规则的可引用原文。
@@ -241,10 +248,13 @@ func textFromTableSix(text string) string {
 	return text
 }
 
-// filingCellEvidence 保存已核验单元格的实际出处。
+// filingCellEvidence 用途 保存已核验单元格的实际出处。
 // 参数 doc、cell 为表单及其物理单元格。
 // 返回值 对应原文位置及脱敏摘录。
 func filingCellEvidence(doc Document, cell filingFormCell) Evidence {
+	if cell.Location != "" {
+		return filingLineEvidence(doc, Line{Location: cell.Location}, cell.Text)
+	}
 	if cell.Line < 0 || cell.Line >= len(doc.Lines) {
 		return Evidence{}
 	}

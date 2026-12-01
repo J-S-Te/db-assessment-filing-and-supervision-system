@@ -267,12 +267,12 @@ func guardReportedLevelComparison(results []Result, files []reviewedDocument) {
 	switch {
 	case left != "" && right != "":
 		if left == right {
-			lines = append([]string{"【已核对】备案表与定级报告实填最终等级均为" + protectionGradeLabel(left) + "。"}, lines...)
+			lines = append([]string{"【已核对】备案表最终等级与定级报告的最终等级主值均为" + protectionGradeLabel(left) + "。"}, lines...)
 			if checked && !independent && result.Status == "fail" || pendingOther && result.Status == "pass" {
 				result.Status, result.CrossMaterial = "manual", false
 			}
 		} else {
-			message := "【前后不一致】备案表与定级报告的实填最终等级分别为" + protectionGradeLabel(left) + "和" + protectionGradeLabel(right) + "。"
+			message := "【前后不一致】备案表实填最终等级与定级报告的最终等级主值分别为" + protectionGradeLabel(left) + "和" + protectionGradeLabel(right) + "。"
 			lines = append([]string{message}, lines...)
 			result.Status, result.CrossMaterial = "fail", true
 		}
@@ -318,6 +318,7 @@ func matchedFinalProtectionGrades(files []reviewedDocument) (string, string, Evi
 		return "", "", Evidence{}, Evidence{}
 	}
 	left, formRef := uniqueProtectionGrade(reportedLevelFields(*formDoc)["level"])
-	right, reportRef := uniqueProtectionGrade(reportedLevelFields(*reportDoc)["level"])
+	reportFacts := readReportProtection(*reportDoc)
+	right, reportRef := primaryReportGrade(*reportDoc, reportFacts.grades["level"], reportGradeFrequency(*reportDoc, reportFacts, 2))
 	return left, right, formRef, reportRef
 }

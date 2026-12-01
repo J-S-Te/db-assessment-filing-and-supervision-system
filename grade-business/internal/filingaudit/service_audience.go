@@ -32,6 +32,14 @@ func serviceAudienceEvidence(doc Document) []Evidence {
 		return nil
 	}
 	var refs []Evidence
+	for _, item := range filingDetailFacts(doc)[filingServiceAudienceField] {
+		if selectedBothAudiences.MatchString(item.text) {
+			refs = append(refs, item.source)
+		}
+	}
+	if len(refs) > 0 {
+		return refs
+	}
 	for i, line := range doc.Lines {
 		heading := fieldText(line.Text)
 		label := serviceAudienceLabel.FindString(heading)

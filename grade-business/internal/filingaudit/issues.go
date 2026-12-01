@@ -25,6 +25,19 @@ type Issue struct {
 
 var issueNumber = regexp.MustCompile(`^(?:[0-9]+[、.)．]|[（(][0-9]+[）)])\s*`)
 var issueCode = regexp.MustCompile(`\bR(?:0[1-9]|1[0-4])\b`)
+var issueStatusPrefix = regexp.MustCompile(`^(?:【(?:明确缺陷|前后不一致|待核实|待比对)】\s*|(?:待核实|需人工核实)[：:]\s*)+`)
+var issueStatusSuffix = regexp.MustCompile(`[，,。\s]+(?:待核实|待确认|需人工核实)[。\s]*$`)
+
+// auditIssueTextKey 用途 将编号、核实标签和等义标点归一为同条问题的比对键。
+// 参数 text 为同一审核规则中的问题说明。
+// 返回值 保留具体问题及位置的文本指纹。
+func auditIssueTextKey(text string) string {
+	text = issueNumber.ReplaceAllString(strings.TrimSpace(text), "")
+	text = issueStatusPrefix.ReplaceAllString(text, "")
+	text = issueStatusSuffix.ReplaceAllString(text, "")
+	text = strings.ReplaceAll(text, "数据管理责任单位或部门", "数据管理责任单位部门")
+	return comparable(text)
+}
 
 // AuditIssues 用途 从完成证据核验的规则结论和覆盖缺口生成可复核的问题记录。
 // 参数 checks、coverage 为任务最后保存的规则结果和核验范围。
@@ -82,13 +95,16 @@ func issuesForCheck(check Result) []Issue {
 	if check.Status != "fail" && check.Status != "manual" {
 		return issues
 	}
+	seen := make(map[string]bool)
 	for _, line := range lines {
 		line = strings.TrimSpace(issueNumber.ReplaceAllString(line, ""))
+		key := auditIssueTextKey(line)
 		if line == "" || skipIssueLine(line) || slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
-			return strings.Contains(line, finding.Text) || finding.Code != "" && finding.Code == issueCode.FindString(line)
-		}) {
+			return strings.Contains(line, finding.Text) || key == auditIssueTextKey(finding.Text)
+		}) || seen[key] {
 			continue
 		}
+		seen[key] = true
 		refs := issueEvidence(check.Evidence, line, len(lines) == 1)
 		kind, status := "pending", "pending"
 		switch {
