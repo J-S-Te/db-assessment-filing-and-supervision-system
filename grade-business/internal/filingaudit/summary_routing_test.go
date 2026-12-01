@@ -68,7 +68,7 @@ func TestSummaryRoutesLargeInputBeforeModelCall(t *testing.T) {
 	}
 }
 
-// TestSummaryBudgetStopsFurtherProviderRequests 验证续审预算耗尽后保留前序结果并停止调用。
+// TestSummaryBudgetStopsFurtherProviderRequests 用途 验证续审预算耗尽后保留前序结果并停止调用。
 // 参数 t 为已核对主材料及请求计数的测试上下文。
 // 返回值 无。
 func TestSummaryBudgetStopsFurtherProviderRequests(t *testing.T) {
@@ -78,7 +78,9 @@ func TestSummaryBudgetStopsFurtherProviderRequests(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer server.Close()
-	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	config := defaultDeepSeekConfig()
+	config.SummaryTimeoutSeconds = 150
+	model := newDeepSeek(config, "fixture-key")
 	model.endpoint = server.URL
 	ctx := WithPriorSummaryDuration(t.Context(), 15*time.Minute)
 	results, err := model.summarizeWithBudget(ctx, summaryFindingFixtures(), Unit{}, nil)
@@ -87,6 +89,25 @@ func TestSummaryBudgetStopsFurtherProviderRequests(t *testing.T) {
 		len(results) != len(Rules()) || results[2].Status != "fail" || len(results[2].Evidence) != 2 {
 		t.Fatalf("预算耗尽应停止续跑并保留日期发现，实际 %d 项、%d 次请求、错误 %v",
 			len(results), requests.Load(), err)
+	}
+}
+
+// TestSummaryWithoutStageLimitUsesBatchDeadline 用途 验证取消终审单独上限后可续审超过旧上限的批次。
+// 参数 t 提供已累计终审耗时和隔离模型替身。
+// 返回值 无。
+func TestSummaryWithoutStageLimitUsesBatchDeadline(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	model.endpoint = server.URL
+	ctx := WithPriorSummaryDuration(t.Context(), 151*time.Second)
+	_, err := model.summarizeWithBudget(ctx, summaryFindingFixtures(), Unit{}, nil)
+	if requests.Load() == 0 || errors.Is(err, ErrSummaryBudgetExhausted) {
+		t.Fatalf("旧终审耗时不应在本地默认设置下拦截模型请求：%d 次，%v", requests.Load(), err)
 	}
 }
 

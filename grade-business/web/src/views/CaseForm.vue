@@ -12,16 +12,14 @@ import { caseLabels, levels, type CaseDetail, type CaseKind, type CaseMutation, 
 import { queryValue } from '../lib/paging'
 import { useDirectoryInstitution } from '../lib/useDirectoryInstitution'
 
-const props = defineProps<{ kind: CaseKind; institutional?: boolean; operator?: boolean }>()
+const props = defineProps<{ kind: CaseKind; institutional?: boolean }>()
 const route = useRoute()
 const router = useRouter()
 const id = computed(() => typeof route.params.id === 'string' ? route.params.id : '')
 const institution = computed(() => props.institutional ? queryValue(route.query.institution).trim() : '')
-const organization = computed(() => props.operator ? queryValue(route.query.organization).trim() : '')
-const collection = computed(() => (props.institutional ? '/institution/' : props.operator ? '/operator/' : '/') + props.kind)
+const collection = computed(() => (props.institutional ? '/institution/' : '/') + props.kind)
 const path = computed(() => collection.value + (id.value ? '/' + encodeURIComponent(id.value) : ''))
-const scopeQuery = computed(() => props.institutional ? { institution: institution.value }
-  : props.operator ? { organization: organization.value } : {})
+const scopeQuery = computed(() => props.institutional ? { institution: institution.value } : {})
 const resourceURL = computed(() => path.value + params(scopeQuery.value))
 const returnTo = computed(() => ({ path: path.value, query: scopeQuery.value }))
 const label = computed(() => caseLabels[props.kind])
@@ -33,14 +31,12 @@ const fields = reactive({ ...blank })
 const awaitingNumber = ref(false)
 const provisionalNumber = ref(false)
 const showNumber = computed(() => props.kind === 'reports' ? !props.institutional
-  : !props.operator && (props.institutional || provisionalNumber.value || !awaitingNumber.value))
+  : props.institutional || provisionalNumber.value || !awaitingNumber.value)
 const lockedNumber = computed(() => props.kind === 'filings'
   && props.institutional && Boolean(id.value) && !provisionalNumber.value)
 const optionalNumber = computed(() => props.kind === 'filings' && !lockedNumber.value
   && (props.institutional || provisionalNumber.value))
 const requireNumber = computed(() => showNumber.value && !optionalNumber.value && !lockedNumber.value)
-const optionalAssessmentOrg = computed(() => props.operator && props.kind === 'filings')
-const assessmentOrgLabel = computed(() => optionalAssessmentOrg.value ? '测评机构（选填）' : '测评机构')
 const version = ref<number>()
 const classificationInitial = ref<ClassificationAssessment>()
 const classificationInput = ref<ClassificationInput>()
@@ -94,8 +90,8 @@ async function load() {
   filingOptions.value = []
   filingKeyword.value = ''
   loading.value = Boolean(id.value)
-  if ((props.institutional && !institution.value) || (props.operator && !organization.value)) {
-    loadError.value = props.operator ? '请先在我的备案办理中选择所属单位。' : '请先在机构报送页选择测评机构。'
+  if (props.institutional && !institution.value) {
+    loadError.value = '请先在机构报送页选择测评机构。'
     loading.value = false
     return
   }
@@ -189,7 +185,7 @@ async function findFilings() {
 }
 
 /**
- * 用途 保存当前业务草稿的必要字段。
+ * 用途 保存监管端或机构端业务草稿的必要字段。
  * 参数 无，使用表单提交时的快照。
  * 返回值 提交任务，保存成功后打开实际记录。
  */
@@ -200,8 +196,8 @@ async function save() {
   const url = resourceURL.value
   const assessmentOrg = props.institutional ? institution.value : fields.assessmentOrg.trim()
   if ((requireNumber.value && !fields.number.trim())
-    || (!optionalAssessmentOrg.value && !assessmentOrg)
-    || (kind === 'filings' ? (!fields.systemName.trim() || (!props.operator && !fields.organizationName.trim()) || !fields.level)
+    || !assessmentOrg
+    || (kind === 'filings' ? (!fields.systemName.trim() || !fields.organizationName.trim() || !fields.level)
       : (!fields.filingId || (!props.institutional && !fields.risk)))) {
     formError.value = '请填写完整的业务信息。'
     return
@@ -215,8 +211,8 @@ async function save() {
     ...(!props.institutional ? { assessmentOrg } : {}),
     ...(kind === 'filings'
       ? { systemName: fields.systemName.trim(), level: fields.level,
-        ...(classificationInput.value ? { classificationAssessment: classificationInput.value } : {}),
-        ...(!props.operator ? { organizationName: fields.organizationName.trim() } : {}) }
+        organizationName: fields.organizationName.trim(),
+        ...(classificationInput.value ? { classificationAssessment: classificationInput.value } : {}) }
       : { filingId: fields.filingId, ...(!props.institutional ? { risk: fields.risk } : {}),
         ...(fields.assessmentPersonId ? { assessmentPersonId: fields.assessmentPersonId } : {}) }),
     ...(currentId ? { expectedVersion: version.value } : {}),
@@ -273,12 +269,11 @@ onBeforeUnmount(() => {
             </label>
             <div v-if="!institutional" class="field directory-field">
               <DirectoryPicker v-if="institutionPicker" v-model="fields.assessmentOrg" kind="institution"
-                :label="assessmentOrgLabel" :initial-label="fields.assessmentOrg"
-                :required="!optionalAssessmentOrg" :disabled="saving"
+                label="测评机构" :initial-label="fields.assessmentOrg" required :disabled="saving"
                 @picked="clearAssessmentPerson" />
               <label v-else class="field">
-                <span>{{ assessmentOrgLabel }}</span>
-                <input v-model="fields.assessmentOrg" :required="!optionalAssessmentOrg" maxlength="200"
+                <span>测评机构</span>
+                <input v-model="fields.assessmentOrg" required maxlength="200"
                   placeholder="请输入机构名称"
                   @change="clearAssessmentPerson">
               </label>
@@ -294,7 +289,7 @@ onBeforeUnmount(() => {
                 <span>系统名称</span>
                 <input v-model="fields.systemName" required maxlength="200" placeholder="请输入系统名称">
               </label>
-              <div v-if="!operator" class="field directory-field">
+              <div class="field directory-field">
                 <DirectoryPicker v-if="unitPicker" v-model="fields.organizationName" kind="unit"
                   label="所属单位" :institution="institution" :initial-label="fields.organizationName" required :disabled="saving" />
                 <label v-else class="field">
@@ -305,7 +300,6 @@ onBeforeUnmount(() => {
                   {{ unitPicker ? '手工录入办理名称' : '从单位名录选择' }}
                 </button>
               </div>
-              <p v-else class="field"><span>所属单位</span><strong>{{ organization }}</strong></p>
               <label class="field">
                 <span>定级</span>
                 <select v-model="fields.level" required>

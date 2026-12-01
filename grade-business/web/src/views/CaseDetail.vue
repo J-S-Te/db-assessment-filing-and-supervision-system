@@ -17,6 +17,7 @@ import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { formatReportConclusion, reportConclusionLabel } from '../lib/assessmentHistory'
 import { directorySnapshotLabel } from '../lib/directory'
 import { refreshWorkbench } from '../lib/workbench'
+import { filingDocumentKind } from '../lib/materialIssues'
 import { caseLabels, formatTime, knownActions, levels, statuses,
   type Attachment, type CaseAttachmentPage, type CaseDetail, type CaseKind, type CaseMutation,
   type Page, type Review, type ReviewAction,
@@ -415,7 +416,9 @@ onBeforeUnmount(() => {
             <AttachmentPanel v-if="kind === 'filings'" :key="path" id="filing-materials" tabindex="-1"
               :path="path" kind="filings" :attachments="attachments"
               :required="attachmentPage.requiredMaterials ?? record.requiredMaterials"
-              :editable="canEditCase && record.allowedActions.includes('edit')" :loading="attachmentsLoading" :error="attachmentError"
+              :editable="canEditCase && record.allowedActions.includes('edit')
+                && !record.requiredMaterials?.includes(filingDocumentKind)"
+              :loading="attachmentsLoading" :error="attachmentError"
               @uploaded="refresh" @retry="loadAttachments" />
             <ClassificationSummary v-if="kind === 'filings' && record.classificationAssessment"
               :assessment="record.classificationAssessment" :declared="record.level" />

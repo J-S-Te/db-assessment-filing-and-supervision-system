@@ -3173,6 +3173,26 @@ paths:
                 "$ref": "#/components/schemas/Precheck"
         default:
           "$ref": "#/components/responses/Error"
+  "/filings/{id}/prechecks/{jobId}/cancel":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: cancelPrecheck
+      summary: 结束指定备案中待领取或正在运行的预审批次
+      responses:
+        '200':
+          description: 批次已结束，重复结束同一批次返回相同状态
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Precheck"
+        '404':
+          "$ref": "#/components/responses/Error"
+        '409':
+          "$ref": "#/components/responses/Error"
+        default:
+          "$ref": "#/components/responses/Error"
   "/filings/{id}/prechecks/review":
     parameters:
     - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
@@ -6956,7 +6976,7 @@ paths:
                   format: uuid
                 filing:
                   type: object
-                  description: 机构手填的备案信息，保存时在授权范围内核对有效备案。
+                  description: 机构手填的备案信息。保存时在全部已通过且有效的备案中精确匹配，提交时复核关联备案和已保存的三项信息。
                   additionalProperties: false
                   required: [number, systemName, organizationName]
                   properties:
@@ -7044,6 +7064,7 @@ paths:
     - "$ref": "#/components/parameters/FeedbackInstitution"
     get:
       operationId: getInstitutionImplementationQuota
+      description: 查询本机构所属、获准换入或本机构已有报备关联的有效备案额度。
       responses:
         '200':
           description: 业务操作结果
@@ -7375,7 +7396,7 @@ paths:
           "$ref": "#/components/responses/Error"
     post:
       operationId: operatorUploadFilingAttachment
-      description: 每个备案材料类别只保留一份有效文件，新文件校验通过后替换同类旧件。备案 ZIP 须包含备案表和定级报告。
+      description: 直传备案补正时使用 filing_document 类别替换原件。其他备案的同类材料替换规则沿用原方式，备案 ZIP 须包含备案表和定级报告。
       parameters:
       - "$ref": "#/components/parameters/MaterialUploadKind"
       responses:
@@ -7408,6 +7429,7 @@ paths:
                   - classification_report
                   - supporting
                   - filing_package
+                  - filing_document
   "/operator/filings/{id}/attachments/{attachmentId}":
     parameters:
     - name: id
@@ -7636,6 +7658,46 @@ paths:
           application/json:
             schema:
               "$ref": "#/components/schemas/OperatorFilingInput"
+  "/operator/filings/submissions":
+    parameters:
+    - "$ref": "#/components/parameters/ReviewOrganization"
+    post:
+      operationId: operatorSubmitFilingDocument
+      summary: 上传单份备案文档并提交初审
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [requestId, systemName, level, file]
+              properties:
+                requestId:
+                  type: string
+                  format: uuid
+                  description: 同一表单和原件重试时沿用此标识
+                systemName:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                level:
+                  type: string
+                  description: 拟定级
+                  enum: ["1", "2", "3", "4", "5"]
+                file:
+                  type: string
+                  format: binary
+                  description: 一份 PDF、DOC 或 DOCX，最大 20 MiB
+      responses:
+        '201':
+          description: 送审回执，首次办理时状态为待初审
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Mutation"
+        default:
+          "$ref": "#/components/responses/Error"
   "/operator/filing-applications":
     parameters:
     - "$ref": "#/components/parameters/ReviewOrganization"
@@ -18033,6 +18095,7 @@ components:
           - filing_form
           - classification_report
           - filing_package
+          - filing_document
           - report_file
           - supporting
           - remediation_plan
@@ -18252,11 +18315,15 @@ components:
       properties:
         precheckStatus:
           type: string
-          enum: [queued, running, succeeded, failed]
+          enum: [queued, running, succeeded, failed, cancelled]
           description: 监管端备案列表中当前材料和规则版本的预审任务状态，未发起时省略
         industryType:
           type: string
           description: 监管端备案列表中当前材料和规则版本的完成批次所核实的行业类别，未确认时省略。
+        industryStatus:
+          type: string
+          enum: [verified, manual]
+          description: 当前行业的核验状态，没有结构化结论时省略。
         version:
           type: integer
           minimum: 1
@@ -18526,6 +18593,7 @@ components:
           - running
           - succeeded
           - failed
+          - cancelled
         stale:
           type: boolean
         findings:
@@ -18685,6 +18753,21 @@ components:
         crossMaterial:
           type: boolean
           description: 已引用并核验备案表与定级报告双方原文的跨材料矛盾
+        industry:
+          type: object
+          required: [status]
+          properties:
+            status: {type: string, enum: [verified, manual]}
+            code: {type: string}
+            label: {type: string}
+            evidence:
+              type: object
+              required: [attachmentId, fileName, location, quote]
+              properties:
+                attachmentId: {type: string, format: uuid}
+                fileName: {type: string}
+                location: {type: string}
+                quote: {type: string}
         evidence:
           type: array
           items:

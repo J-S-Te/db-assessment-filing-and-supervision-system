@@ -117,8 +117,8 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			t.Error("逐件审核应为终审保留已有可核对字段的证据")
 		}
 		if !strings.Contains(payload, "fileReviews") {
-			if input.ReasoningEffort != "low" {
-				t.Errorf("单件审核应使用 low，实际 %q", input.ReasoningEffort)
+			if input.ReasoningEffort != "high" {
+				t.Errorf("单件审核应默认使用 high，实际 %q", input.ReasoningEffort)
 			}
 			if documents.Add(1) == 2 {
 				close(bothStarted)
@@ -196,8 +196,8 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			}
 			writeBatchCompletion(w, "S1", reportText)
 		case strings.Contains(payload, "fileReviews"):
-			if n != 5 || input.ReasoningEffort != "low" {
-				t.Errorf("终审必须最后请求并默认使用 low，实际第 %d 次、%q", n, input.ReasoningEffort)
+			if n != 5 || input.ReasoningEffort != "high" {
+				t.Errorf("终审必须最后请求并默认使用 high，实际第 %d 次、%q", n, input.ReasoningEffort)
 			}
 			if !strings.Contains(payload, formText) || !strings.Contains(payload, reportText) ||
 				strings.Contains(payload, unused) || !strings.Contains(payload, "fileReviews") {

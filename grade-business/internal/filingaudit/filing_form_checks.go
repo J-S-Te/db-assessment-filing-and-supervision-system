@@ -20,6 +20,7 @@ type filingFormRow struct {
 type filingFormCell struct {
 	Text string
 	Line int
+	End  int
 }
 
 var tableSixTitle = regexp.MustCompile(`^\s*表六\s*[(（]\s*([0-9]+)\s*/\s*([0-9]+)\s*[)）]\s*数据摸底调查表`)
@@ -27,7 +28,7 @@ var selectedPersonalData = regexp.MustCompile(`[☑☒√✓]\s*[0-9]*\s*涉及(
 var personalCountBlank = regexp.MustCompile(`[_＿]{2,}\s*万条`)
 var personalCountValue = regexp.MustCompile(`[0-9０-９]+(?:[.．][0-9０-９]+)?\s*万条`)
 
-// attachFilingFormRows 保留表一数量块和表六字段的实际行列。
+// attachFilingFormRows 用途 保留表一和表六字段的实际行列及段落范围。
 // 参数 lines、tables 为从同一 Word 原件解析的段落及顶层表格。
 // 返回值 无，无法确认属于对应表时仍保留普通文字。
 func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
@@ -48,7 +49,7 @@ func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
 			}
 			fields := make([]filingFormCell, 0, len(row))
 			for _, cell := range row {
-				fields = append(fields, filingFormCell{maskPersonalData(cell.Text), cell.Paragraph})
+				fields = append(fields, filingFormCell{Text: maskPersonalData(cell.Text), Line: cell.Paragraph, End: cell.End})
 			}
 			lines[row[0].Paragraph].FormRow = &filingFormRow{Table: number, Page: page, Cells: fields}
 		}

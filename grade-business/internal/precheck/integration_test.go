@@ -40,7 +40,7 @@ func TestStoredJobRevision(t *testing.T) {
 	if err != nil || repeated.ID != first.ID || repeated.Status != "queued" {
 		t.Fatalf("unexpected duplicate %+v %v", repeated, err)
 	}
-	if err := service.runOne(t.Context()); err != nil {
+	if err := service.runOne(t.Context(), filing); err != nil {
 		t.Fatal(err)
 	}
 	complete, err := service.Get(t.Context(), filing, first.ID)
@@ -61,7 +61,7 @@ func TestStoredJobRevision(t *testing.T) {
 	if err != nil || updated.ID == first.ID || updated.Stale {
 		t.Fatalf("policy update did not create a new job: %+v %v", updated, err)
 	}
-	if err := service.runOne(t.Context()); err != nil {
+	if err := service.runOne(t.Context(), filing); err != nil {
 		t.Fatal(err)
 	}
 	current, err := service.Get(t.Context(), filing, updated.ID)
@@ -100,7 +100,7 @@ func TestPrecheckSkipsDisabledPolicyRule(t *testing.T) {
 	if _, err := filingpolicy.Replace(t.Context(), pool, policy.Version, rules); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.runOne(t.Context()); err != nil {
+	if err := service.runOne(t.Context(), filing); err != nil {
 		t.Fatal(err)
 	}
 	previous, err := service.Get(t.Context(), filing, first.ID)
@@ -111,7 +111,7 @@ func TestPrecheckSkipsDisabledPolicyRule(t *testing.T) {
 	if err != nil || updated.ID == first.ID {
 		t.Fatalf("关闭规则后未创建新任务：%+v，%v", updated, err)
 	}
-	if err := service.runOne(t.Context()); err != nil {
+	if err := service.runOne(t.Context(), filing); err != nil {
 		t.Fatal(err)
 	}
 	current, err := service.Get(t.Context(), filing, updated.ID)

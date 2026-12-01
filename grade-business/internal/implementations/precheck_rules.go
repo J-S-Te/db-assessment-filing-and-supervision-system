@@ -63,16 +63,14 @@ func reporterIdentifier(record storedRecord) string {
 	return ""
 }
 
-// filingPrecheck 核对报备快照与当前备案信息，以及变更申报规则。
+// filingPrecheck 用途 核对报备快照与当前备案信息，以及变更申报规则。
 // 参数 ctx、tx 为同一读取快照，record 和 filing 为当前报备与关联备案。
 // 返回值 备案信息及变更规则的核对结果，或查询错误。
 func (s *Service) filingPrecheck(ctx context.Context, tx pgx.Tx, record storedRecord,
 	filing precheckFiling,
 ) ([]precheckFinding, error) {
-	identityMatches := record.FilingNumber == filing.Number && record.SystemName == filing.SystemName &&
-		record.OrganizationName == filing.OrganizationName
 	findings := []precheckFinding{
-		checkResult("filing_identity", identityMatches, "备案编号、系统名称、所属单位与当前备案一致。",
+		checkResult("filing_identity", matchesFilingIdentity(record, filing.choice), "备案编号、系统名称、所属单位与当前备案一致。",
 			"备案编号、系统名称或所属单位与当前备案存在差异，请核对报备时的记录。"),
 	}
 	if operatorInitiated(record) && record.Status != approved && record.Status != withdrawn {

@@ -53,6 +53,14 @@ func planStarted(record storedRecord, now time.Time) bool {
 	return deadline != nil && !now.Before(*deadline)
 }
 
+// matchesFilingIdentity 用途 核对已保存报备的备案信息是否与当前关联记录一致。
+// 参数 record 为报备快照，filing 为关联备案的当前信息。
+// 返回值 备案编号、系统名称和所属单位均一致时为真。
+func matchesFilingIdentity(record storedRecord, filing choice) bool {
+	return record.FilingNumber == filing.Number && record.SystemName == filing.SystemName &&
+		record.OrganizationName == filing.OrganizationName
+}
+
 // canAmendSubmittedPlan 检查发起人是否可以修订从未受理的已提交计划。
 // 参数 record 为当前记录，operator 为经校验的经办人。
 // 返回值 当前状态和发起人满足修订前置条件时为真。

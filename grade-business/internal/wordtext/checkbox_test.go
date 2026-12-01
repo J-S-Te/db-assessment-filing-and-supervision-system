@@ -69,13 +69,14 @@ func TestLegacyFilingFormKeepsCheckboxes(t *testing.T) {
 	t.Fatal("Word 原件缺少可定位的隶属关系行")
 }
 
-// TestDOCXKeepsCheckboxesInText 用途 验证旧式符号按原顺序关联各自选项。
+// TestDOCXKeepsCheckboxesInText 用途 验证旧式符号按原顺序关联选项，忽略修订删除的字形。
 // 参数 t 为独立 Word 正文片段的测试上下文。
 // 返回值 无。
 func TestDOCXKeepsCheckboxesInText(t *testing.T) {
 	const content = `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
 <w:body><w:p><w:r><w:t>隶属关系 </w:t></w:r>
 <w:r><w:sym w:font="Wingdings 2" w:char="F0A3"/><w:t>1中央 </w:t></w:r>
+<w:del><w:r><w:sym w:font="Wingdings 2" w:char="F052"/></w:r></w:del>
 <w:r><w:sym w:font="Wingdings 2" w:char="F052"/><w:t>4县（区、市、旗） </w:t></w:r>
 <w:r><w:sym w:font="Symbol" w:char="F052"/><w:t>9其他</w:t></w:r>
 </w:p></w:body></w:document>`

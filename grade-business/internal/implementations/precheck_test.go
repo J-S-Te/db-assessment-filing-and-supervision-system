@@ -280,7 +280,7 @@ func uploadImplementationPrecheckMaterial(t *testing.T, mux *http.ServeMux, targ
 	return decodeResponse[cases.Attachment](t, response, http.StatusCreated)
 }
 
-// TestImplementationPrecheckScopes 验证预检只向发起方和监管开放，并校验备案材料的独立归属。
+// TestImplementationPrecheckScopes 用途 验证预检由有权人员访问，关联备案的版本信息仍受归属控制。
 // 参数 t 为隔离 PostgreSQL 测试上下文。
 // 返回值 无。
 func TestImplementationPrecheckScopes(t *testing.T) {
@@ -316,7 +316,7 @@ func TestImplementationPrecheckScopes(t *testing.T) {
 	if result.FilingVersion != nil || result.MaterialRevision != nil {
 		t.Fatalf("返回了外部机构备案版本：%+v", result)
 	}
-	assertImplementationFinding(t, result, "filing_identity", "unavailable", "")
+	assertImplementationFinding(t, result, "filing_identity", "pass", "")
 	assertExcludedImplementationPrechecks(t, result)
 	assertImplementationPrecheckError(t, mux, operatorPath+"/"+operatorReport.ID+"/precheck"+
 		operatorImplementationScope("其他单位")+"&expectedVersion=1", nil, 404, "not_found")

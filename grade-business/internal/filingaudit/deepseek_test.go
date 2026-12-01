@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// TestDeepSeekAssessment 检查真实 HTTP 契约及单项结论的原件依据。
+// TestDeepSeekAssessment 用途 检查真实 HTTP 契约及单项结论的原件依据。
 // 参数 t 提供本地模型替身和合成材料。
 // 返回值 无。
 func TestDeepSeekAssessment(t *testing.T) {
@@ -67,7 +67,10 @@ func TestDeepSeekAssessment(t *testing.T) {
 		}}})
 	}))
 	defer server.Close()
-	model := newDeepSeek(DeepSeekConfig{Model: "deepseek-flash", ReasoningEffort: "max", MaxTokens: 16384, TimeoutSeconds: 15}, "fixture-key")
+	model := newDeepSeek(DeepSeekConfig{
+		Model: "deepseek-flash", ReasoningEffort: "max", DocumentReasoningEffort: "low",
+		MaxTokens: 16384, TimeoutSeconds: 15,
+	}, "fixture-key")
 	model.endpoint = server.URL + "/chat/completions"
 	result, err := model.Assess(t.Context(), []Document{
 		auditFixture("classification_report", "定级报告.docx", "盖章状态：未盖章", "主管人员：合成主管"),
@@ -128,14 +131,14 @@ func TestDeepSeekRedactsIdentityBeforeSending(t *testing.T) {
 	}
 }
 
-// TestDeepSeekConfigEffort 验证文件可设置官方四档思考程度并拒绝拼写错误。
+// TestDeepSeekConfigEffort 用途 验证文件可设置官方四档思考程度并拒绝拼写错误。
 // 参数 t 提供合成配置文本。
 // 返回值 无。
 func TestDeepSeekConfigEffort(t *testing.T) {
 	for _, effort := range []string{"none", "low", "high", "max"} {
 		config := `{"model":"deepseek-flash","reasoning_effort":"` + effort + `"}`
 		value, err := readDeepSeekConfig(strings.NewReader(config))
-		if err != nil || value.ReasoningEffort != effort {
+		if err != nil || value.ReasoningEffort != effort || value.DocumentReasoningEffort != effort {
 			t.Fatalf("合法参数 %s 被拒绝: %v", effort, err)
 		}
 	}
@@ -145,6 +148,14 @@ func TestDeepSeekConfigEffort(t *testing.T) {
 	config, err := readDeepSeekConfig(strings.NewReader(`{"reasoning_effort":" Max "}`))
 	if err != nil || config.ReasoningEffort != "max" {
 		t.Fatalf("未兼容配置文件中的 Max 写法: %v", err)
+	}
+	if config.SummaryTimeoutSeconds != 0 {
+		t.Fatalf("本地格式未指定终审单独时限，应沿用批次期限：%d", config.SummaryTimeoutSeconds)
+	}
+	config, err = readDeepSeekConfig(strings.NewReader(
+		`{"reasoning_effort":"max","document_reasoning_effort":"low","summary_timeout_seconds":150}`))
+	if err != nil || config.DocumentReasoningEffort != "low" || config.SummaryTimeoutSeconds != 150 {
+		t.Fatalf("部署方显式指定的逐件档位及终审上限应保留：%+v，%v", config.DeepSeekConfig, err)
 	}
 }
 

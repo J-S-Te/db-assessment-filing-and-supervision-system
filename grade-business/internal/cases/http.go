@@ -292,6 +292,8 @@ func respondError(w http.ResponseWriter, err error) {
 		httpx.Error(w, http.StatusRequestEntityTooLarge, "attachment_size", "材料为空或超过允许大小。")
 	case errors.Is(err, errLegacyFilingWord):
 		httpx.Error(w, http.StatusBadRequest, "attachment_type", "无法读取该 Word（DOC）材料，请检查文件是否损坏或加密。")
+	case errors.Is(err, errFilingDocumentType):
+		httpx.Error(w, http.StatusBadRequest, "attachment_type", filingDocumentTypeMessage)
 	case errors.Is(err, ErrFileType):
 		httpx.Error(w, http.StatusBadRequest, "attachment_type", "请上传内容有效的 PDF、DOCX、XLSX 或 ZIP 材料。")
 	case errors.Is(err, classification.ErrInvalid):

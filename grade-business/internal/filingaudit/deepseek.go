@@ -105,8 +105,8 @@ type aiItem struct {
 	Findings []aiFinding  `json:"findings,omitempty"`
 }
 
-// newDeepSeek 建立不经代理及重定向向官方端点发送请求的客户端。
-// 参数 config、key 为公开参数及运行时 API 密钥。
+// newDeepSeek 用途 建立不经代理及重定向向官方端点发送请求的客户端。
+// 参数 config、key 为公开参数及运行时 API 密钥，逐件档位未设置时跟随通用档位。
 // 返回值 已配置的 DeepSeek 客户端。
 func newDeepSeek(config DeepSeekConfig, key string) *DeepSeek {
 	transport := &http.Transport{
@@ -114,7 +114,7 @@ func newDeepSeek(config DeepSeekConfig, key string) *DeepSeek {
 		TLSHandshakeTimeout: 10 * time.Second, ForceAttemptHTTP2: true, IdleConnTimeout: 90 * time.Second,
 	}
 	if config.DocumentReasoningEffort == "" {
-		config.DocumentReasoningEffort = defaultDeepSeekConfig().DocumentReasoningEffort
+		config.DocumentReasoningEffort = config.ReasoningEffort
 	}
 	return &DeepSeek{config: config, key: key, endpoint: deepSeekEndpoint, slots: make(chan struct{}, maxConcurrentModelRequests), client: &http.Client{
 		Transport: transport, Timeout: time.Duration(config.TimeoutSeconds) * time.Second,
@@ -233,7 +233,7 @@ func IsReviewTimeout(err error) bool {
 
 // complete 用途 发起模型请求，分别保存供应商结果和业务校验状态。
 // 参数 ctx、body 为请求生命周期和负载，validate 校验模型正文并判断证据是否需复核。
-// 返回值 模型正文和可安全展示的错误。
+// 返回值 模型正文和可安全展示的错误，终审截断时校验其中已完整返回的项。
 func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]byte) (bool, error)) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, d.endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -258,11 +258,17 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 	}
 	raw, err := d.readCompletion(request, &usage)
 	usage.DurationMS = time.Since(started).Milliseconds()
-	if err == nil && validate != nil {
+	if errors.Is(err, modelOutputLimit) && stage == SummarizingReview {
+		raw = completedSummaryItems(raw)
+	}
+	if raw != nil && validate != nil {
 		usage.Validation = "valid"
 		hasInvalidEvidence, validationErr := validate(raw)
 		if validationErr != nil {
 			usage.Validation = "invalid"
+			if err != nil {
+				return nil, err
+			}
 			return nil, modelInvalid
 		}
 		if hasInvalidEvidence {
@@ -309,9 +315,9 @@ func classifyModelIOError(err error, usage *Usage, fallback modelFailure) error 
 	return fallback
 }
 
-// readDeepSeekCompletion 读取有界响应的已完成正文和独立计量字段。
+// readDeepSeekCompletion 用途 读取有界响应的已完成正文和独立计量字段。
 // 参数 body 为模型响应流，usage 为本次调用计量的接收对象。
-// 返回值 完整的模型正文，或不包含原始响应的固定错误。
+// 返回值 正常正文或固定错误，终审截断时同时提供待核验的正文片段。
 func readDeepSeekCompletion(body io.Reader, usage *Usage) ([]byte, error) {
 	const maxBody = 8 << 20
 	raw, err := io.ReadAll(io.LimitReader(body, maxBody+1))
@@ -350,6 +356,9 @@ func readDeepSeekCompletion(body io.Reader, usage *Usage) ([]byte, error) {
 	if usage.FinishReason != "stop" {
 		usage.Outcome = "incomplete_response"
 		if usage.FinishReason == "length" {
+			if usage.Stage == SummarizingReview {
+				return []byte(choices[0].Message.Content), modelOutputLimit
+			}
 			return nil, modelOutputLimit
 		}
 		return nil, modelIncomplete

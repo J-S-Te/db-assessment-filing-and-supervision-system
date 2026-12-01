@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// TestDeepSeekUsage 验证计量只读取响应元数据，保留模型正文和完成校验。
+// TestDeepSeekUsage 用途 验证计量只读取响应元数据，保留模型正文和完成校验。
 // 参数 t 提供脱敏的请求、响应和用量观察器。
 // 返回值 无。
 func TestDeepSeekUsage(t *testing.T) {
@@ -138,7 +138,7 @@ func TestDeepSeekUsage(t *testing.T) {
 			}
 			row.want.Model = "deepseek-flash"
 			row.want.Stage = "document"
-			row.want.ReasoningEffort = "low"
+			row.want.ReasoningEffort = "high"
 			row.want.HTTPStatus = row.code
 			if row.want.Outcome == "success" {
 				row.want.FinishReason = "stop"
@@ -155,7 +155,7 @@ func TestDeepSeekUsage(t *testing.T) {
 	}
 }
 
-// TestDeepSeekUsageTransportError 验证无响应时也计入一次调用。
+// TestDeepSeekUsageTransportError 用途 验证无响应时也计入一次调用。
 // 参数 t 提供已关闭的本地服务和计量断言。
 // 返回值 无。
 func TestDeepSeekUsageTransportError(t *testing.T) {
@@ -170,7 +170,7 @@ func TestDeepSeekUsageTransportError(t *testing.T) {
 	if _, err := model.complete(withUsageStage(ctx, "summary"), []byte("{}"), nil); err == nil {
 		t.Fatal("应返回连接错误")
 	}
-	want := Usage{Model: "deepseek-flash", Stage: "summary", Outcome: "transport_error", ReasoningEffort: "low"}
+	want := Usage{Model: "deepseek-flash", Stage: "summary", Outcome: "transport_error", ReasoningEffort: "high"}
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("传输错误计量不符合预期，实际 %+v，预期 %+v", got, want)
 	}

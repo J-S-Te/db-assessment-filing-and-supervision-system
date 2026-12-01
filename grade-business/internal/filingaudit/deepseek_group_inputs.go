@@ -95,7 +95,7 @@ func (d *DeepSeek) reviewDocumentGroups(ctx context.Context, doc Document, unit 
 			return nil, err
 		}
 		wire, err := json.Marshal(completionInput{d.config.Model, d.config.DocumentReasoningEffort,
-			min(12288, d.outputBudget(doc.Kind)), []aiMessage{{"system", instructions}, {"user", string(input)}},
+			d.outputBudget(doc.Kind), []aiMessage{{"system", instructions}, {"user", string(input)}},
 			map[string]string{"type": "json_object"}})
 		if err != nil {
 			return nil, err
@@ -304,7 +304,8 @@ func (d *DeepSeek) continueGroups(ctx context.Context, file reviewedDocument, fo
 }
 
 // groupFollowupWire 用途为重建只包含当前规则的 user、assistant 和续审上下文。
-// 参数 file、group、rules、unit、own、truncated、last 为单件结论、范围、名录、原件和本轮输入。
+// 参数 file、group、rules、unit 为单件结论、规则组、待审规则和名录，
+// own、truncated、last 为原件依据、正文截断标记和续审输入。
 // 返回值 官方多轮 JSON 格式的请求或编码错误。
 func (d *DeepSeek) groupFollowupWire(file reviewedDocument, group ruleGroup, rules []Rule, unit Unit,
 	own []preparedSource, truncated bool, last reviewFollowup,
@@ -337,5 +338,5 @@ func (d *DeepSeek) groupFollowupWire(file reviewedDocument, group ruleGroup, rul
 	messages := []aiMessage{{"system", instructions}, {"user", string(initial)},
 		{"assistant", string(previous)}, {"user", string(body)}}
 	return json.Marshal(completionInput{d.config.Model, d.config.DocumentReasoningEffort,
-		min(12288, d.outputBudget(file.doc.Kind)), messages, map[string]string{"type": "json_object"}})
+		d.outputBudget(file.doc.Kind), messages, map[string]string{"type": "json_object"}})
 }

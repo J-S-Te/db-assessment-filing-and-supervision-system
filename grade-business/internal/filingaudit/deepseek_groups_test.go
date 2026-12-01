@@ -152,7 +152,7 @@ func writeScopedFixture(w http.ResponseWriter, rules []Rule, compare bool) {
 	fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, body)
 }
 
-// TestTruncatedSummaryUsesRulesAndCurrentEvidence 用途为验证整批终审截断后按组汇总并限制单件上下文。
+// TestTruncatedSummaryUsesRulesAndCurrentEvidence 用途为验证整批终审截断后直接按组汇总并限制单件上下文。
 // 参数 t 提供脱敏材料和本地模型测试上下文。
 // 返回值 无。
 func TestTruncatedSummaryUsesRulesAndCurrentEvidence(t *testing.T) {
@@ -186,7 +186,7 @@ func TestTruncatedSummaryUsesRulesAndCurrentEvidence(t *testing.T) {
 	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
 	model.endpoint = server.URL
 	got, err := model.AssessBatch(t.Context(), checkpointDocuments(), Unit{}, nil)
-	if err != nil || wholeSummary.Load() != 2 || groupedSummary.Load() != int32(len(auditRuleGroups)) ||
+	if err != nil || wholeSummary.Load() != 1 || groupedSummary.Load() != int32(len(auditRuleGroups)) ||
 		!reusableChecks(got.Checks) {
 		t.Fatalf("无完整终审：全量 %d 次，分组 %d 次，得到 %d 项，错误 %v",
 			wholeSummary.Load(), groupedSummary.Load(), len(got.Checks), err)

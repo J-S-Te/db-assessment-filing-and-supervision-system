@@ -1,4 +1,5 @@
 import type { Attachment, FilingReviewItem, FilingRuleCheck, FilingRuleEvidence } from './domain'
+import { filingDocumentKind } from './materialIssues.ts'
 
 export interface FilingTextDocument {
   fileName: string
@@ -29,7 +30,7 @@ const rulesByMaterial = new Map<string, readonly string[]>([
 ])
 
 /**
- * 用途 按附件和归档成员筛选批注，并保留适用材料的缺项检查。
+ * 用途 按附件和归档成员筛选批注，直传原件保留没有原文出处的审核项。
  * 参数 items、checks 为审核表及预审结论，attachment、member 为可选的当前原件与归档成员。
  * 返回值 按审核表顺序排列的条目及其原始出处索引，未选择附件时返回全部条目。
  */
@@ -42,7 +43,8 @@ export function reviewRows<T extends FilingReviewItem>(items: readonly T[],
     const citations = (check?.evidence ?? []).map((evidence, index) => ({ evidence, index }))
     if (!attachment) return [{ item, check, citations }]
     if (!citations.length) {
-      return applicable?.includes(item.ruleId) ? [{ item, check, citations }] : []
+      return attachment.kind === filingDocumentKind || applicable?.includes(item.ruleId)
+        ? [{ item, check, citations }] : []
     }
     const matches = citations.filter(({ evidence }) => evidence.attachmentId === attachment.id &&
       (!member || evidence.fileName === `${attachment.fileName} / ${member}`))

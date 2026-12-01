@@ -15,7 +15,8 @@ import AsyncState from '../components/AsyncState.vue'
 import ScopedBusinessCorrection from '../components/ScopedBusinessCorrection.vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import { filingReviewLabel, formatSize, formatTime, knownActions, levels, materials, risks, type CaseAttachmentPage, type Page, type Review } from '../lib/domain'
-import { canPreviewFilingWord, filingPackageKind, isFilingWordKind, materialRecoveryErrors, missingCaseMaterials } from '../lib/materialIssues'
+import { canPreviewFilingWord, filingDocumentKind, filingDocumentLabel, filingPackageKind,
+  isFilingWordKind, materialRecoveryErrors, missingCaseMaterials } from '../lib/materialIssues'
 import { applicationMaterials, applicationTypes, displayFilingValue, filingFields, type FilingApplicationReview } from '../lib/filingApplications'
 import { hazardEventLabel, hazardSources, type HazardEvent } from '../lib/hazards'
 import { formatImplementationRuleTime, implementationActionLabel, implementationStatuses, implementationTypes,
@@ -90,7 +91,10 @@ const phaseLabel = computed(() => {
   }
 })
 const applicationType = computed(() => record.value?.resource === 'filing-applications' ? record.value.detail.type : undefined)
-const fileOptions = computed(() => {
+const directFiling = computed(() => record.value?.resource === 'filings' &&
+  record.value.detail.requiredMaterials?.includes(filingDocumentKind))
+const fileOptions = computed<Record<string, string> | undefined>(() => {
+  if (directFiling.value) return { [filingDocumentKind]: filingDocumentLabel }
   if (resource.value === 'filing-applications' && (operator.value
     || (record.value?.resource === 'filing-applications' && record.value.detail.requiredMaterials?.length))) {
     return applicationType.value === 'cancel'
@@ -382,7 +386,8 @@ function upload() {
   }
   const institutionFiling = !operator.value && record.value.resource === 'filings'
   const legacyWord = record.value.resource === 'filings' && isFilingWordKind(kind.value)
-  const accepted = /\.(pdf|docx|xlsx|zip)$/i.test(file.name) || legacyWord && /\.doc$/i.test(file.name)
+  const accepted = directFiling.value ? /\.(pdf|docx?)$/i.test(file.name)
+    : /\.(pdf|docx|xlsx|zip)$/i.test(file.name) || legacyWord && /\.doc$/i.test(file.name)
   if (!institutionFiling && (!file.size || !accepted)) {
     actionError.value = legacyWord ? '请选择非空的 PDF、DOC 或 DOCX 备案材料。'
       : '请选择非空的 PDF、DOCX、XLSX 或 ZIP 文件。'
@@ -703,7 +708,7 @@ onScopeDispose(() => {
 
           <section v-if="fileOptions && !editing" class="panel detail-panel">
             <header class="panel-heading panel-compact">
-              <h2>{{ resource === 'hazards' ? '整改证据' : '业务材料' }}</h2>
+              <h2>{{ directFiling ? filingDocumentLabel : resource === 'hazards' ? '整改证据' : '业务材料' }}</h2>
             </header>
             <RemediationMaterialTemplates v-if="operator && record.resource === 'remediations'"
               :base-path="path" :organization="scope" />
@@ -725,19 +730,19 @@ onScopeDispose(() => {
             <form v-if="canUpload" class="scoped-upload" @submit.prevent="upload">
               <p v-if="resource === 'hazards'" class="muted">请上传本轮整改证据后申请机构复测。</p>
               <p v-if="replacingMaterial" class="muted">上传成功后将替换「{{ replacingMaterial.fileName }}」。</p>
-              <p v-else-if="filingMaterialUpload" class="muted">每个材料类别仅保留一份有效文件。</p>
+              <p v-else-if="filingMaterialUpload && !directFiling" class="muted">每个材料类别仅保留一份有效文件。</p>
               <p v-if="kind === filingPackageKind" class="muted">
                 ZIP 包须包含备案表和定级报告，支持 PDF、DOC 和 DOCX，通过校验后可一并满足两项必传材料。
               </p>
               <fieldset class="form-grid" :disabled="locked">
-                <label v-if="resource !== 'hazards'" class="field"><span>材料类别</span>
+                <label v-if="resource !== 'hazards' && !directFiling" class="field"><span>材料类别</span>
                   <select v-model="kind" required>
                     <option v-for="[value, label] in uploadCategories" :key="value" :value="value">{{ label }}</option>
                   </select>
                 </label>
                 <label class="field"><span>选择文件</span>
                   <input ref="fileInput" @change="uploadVersion = record.detail.version" type="file"
-                    :accept="kind === filingPackageKind ? '.zip'
+                    :accept="directFiling ? '.pdf,.doc,.docx' : kind === filingPackageKind ? '.zip'
                       : resource === 'filings' && isFilingWordKind(kind) ? '.pdf,.doc,.docx,.xlsx,.zip'
                       : '.pdf,.docx,.xlsx,.zip'" required>
                 </label>

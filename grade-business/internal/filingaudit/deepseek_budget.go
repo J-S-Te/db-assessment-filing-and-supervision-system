@@ -2,7 +2,7 @@ package filingaudit
 
 import "encoding/json"
 
-// outputBudget 用途为在同一配置下给长报告和汇总分配更高的默认输出额度。
+// outputBudget 用途为按阶段读取显式输出额度，未设置时沿用通用配置。
 // 参数 phase 为材料类别或汇总阶段。
 // 返回值 本次调用的最大输出 token 数。
 func (d *DeepSeek) outputBudget(phase string) int {
@@ -11,15 +11,12 @@ func (d *DeepSeek) outputBudget(phase string) int {
 		if d.config.ReportMaxTokens > 0 {
 			return d.config.ReportMaxTokens
 		}
-		return max(d.config.MaxTokens, 32768)
 	case SummarizingReview:
 		if d.config.SummaryMaxTokens > 0 {
 			return d.config.SummaryMaxTokens
 		}
-		return max(d.config.MaxTokens, 32768)
-	default:
-		return d.config.MaxTokens
 	}
+	return d.config.MaxTokens
 }
 
 // increaseOutputBudget 用途为重试一次输出截断，保留原件及校验协议并精简生成内容。

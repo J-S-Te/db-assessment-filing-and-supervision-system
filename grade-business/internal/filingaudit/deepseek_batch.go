@@ -15,10 +15,27 @@ const (
 )
 
 const documentReviewPrompt = `
-本轮只审核这一份材料。先完成本材料可独立判断的检查，并保留能用于终审比对的原文出处。
-本材料已有可核实的明确问题时标为 fail。本材料未涉及该规则或必要的跨材料比较仍待确认时，在没有明确问题的前提下标为 manual。
-单件结论为 manual 时也保留已核对字段的原文。按规则优先引用能识别对象、单位、分项等级、日期、业务、部署或数据关系的实际填写值，
-必要时另引显示适用条件或问题的邻近原文。只引用本件实际可读的内容，字段标签本身不能证明已经填写。`
+
+【逐份审核】
+本轮只审核当前文件。区分本件可确认的事实、本件已证实的问题和需要其他材料才能判断的事项。
+本件有原件证据支持的明确缺陷时使用 fail，待跨材料确认不抵消已证实的缺陷。当前材料不承担该项检查时用 manual 并写【本件无对应内容】。
+只有本件可承担且已有充分证据、无需跨材料确认时，才给该规则 pass。专家签字项通过须有对应签字图像，主管人员姓名及职责使用文字证据。
+需跨材料比对的规则用【待比对】。单件结论为 manual 时也保留已核对字段的原文。优先记录对象、单位、日期和各类等级，
+以及本件承载的网络性质、业务或服务范围、数据及流转、责任主体、新技术和备案证明字段。写清待比对的文件和字段。
+报告自身的正文、图像、矩阵等尚未核实的事项用【待核实】。只有确认相关范围已完整覆盖，才可根据未出现的内容判定缺项。
+textExcerptTruncated 为 true 时，按实际可见范围审查并指出未覆盖的内容。
+可见空项、确属未填的占位或直接矛盾可以作为明确缺陷。摘录截断、未提供图像或表格不可读时，具体说明待核验范围。
+审核备案表时，在本件完成行政区划代码的四位数字校验及隶属关系的勾选计数。核对隶属关系全部选项，包括换行的县和其他。
+仅列出选项、抽取结果出现普通括号或图像看不清时，视为勾选状态不明。单位类型、行业类别等其他栏的勾选不计入。
+按同一个表三核对定级时间和填表日期，清晰且日期不同就判本件缺陷。两栏一致时记录已核对事实。缺少其他材料不影响这项表内核对。
+投入运行日期、审核日期和专家评审日期不得代替填表日期。
+备案表保留第 08 栏网络安全责任部门联系人姓名，定级报告保留 R05 直接负责的主管人员姓名，各自引用姓名和所在栏或句子。
+跨材料姓名一致性留给汇总核对。职务称谓、部门写法和身份证号码不作为本项姓名一致性的前提。
+备案表「网络服务情况」的服务对象按原件勾选核对。看到 ☑3 两者均包括，须记录这项实选及原文，解释为同时覆盖内部人员和社会公众。
+服务范围是地理范围，按它自己的选中项单独记录。确认不了勾选符号时只说明读不到标记，不从选项排版猜测未勾选。
+对表四云计算、大数据的「是／否」以及责任主体、服务模式、部署模式，逐栏读取明确选中的记号并分别保留引文。
+来源 certificateImageFor 为 cloud 或 bigdata 时，表示对应证明栏的原件内嵌图位置。含文字的该类来源只证明图片存在；带图像的来源可继续核对内容。
+仅当本件原文足以判断云计算和大数据均未采用时，备案证明规则才可给 not_applicable。`
 
 const summaryReviewPrompt = `
 本轮终审汇总定级报告、备案表及本批检出的专家意见和委托书，按 rules 输出列明的结论。fileReviews 是单件和跨材料核对结果，sources 是本轮可引用的已脱敏摘录及结构证据。
@@ -26,6 +43,9 @@ kind=image 是经过批准的图像区域的可见观察，只能用于其 ruleI
 fileReviews 的 topologyStatus 是系统记录的图像核验状态。image_location 仅说明本地发现了内嵌图。certificateImageFor 标记原件证明栏内已附图片，只用于证明提供情况，图片内容另按经过批准的图像观察或对应独立证明核对。OCR补读标签只证明可见文字。连线、边界和定级范围依据实际图像观察核对。
 已发现图像时依据实际状态写待送检、部分可读、未读清或请求失败。已取得观察时使用实际观察，原件存在时不要建议重新上传拓扑图。保留未验证的具体图文关系。
 先用 sources 核对单件摘要中的事实，再判断跨材料是否一致。摘要、模板说明、选项标签和文件名不能替代实际填报值。
+无标签的单件意见按实际文字及原件证据判断，证据不足时保留具体疑点和原位置。已证实的缺陷始终保留。
+跨材料字段一致只能结清对应比对项。定级报告内部的明确缺陷、尚未核实的图像和不适用条件须分别保留。
+对建议完善、明确缺陷及待核实事项分别判断。同一缺陷且一次补正能解决时合并并保留全部关联 R 编号和证据。
 只引用本轮 sources 的标识。unit 是系统名录，可用于已知值对照，在 message 说明其来源，不当作材料原文引用。
 confirmedFindings 列出服务端已经保留的问题。本轮只核对尚未覆盖的子项，发现其他矛盾或证据缺口时明确写出位置。服务端负责合并原有问题。本轮写 pass 时仍须有足够依据支持其余适用子项。
 
@@ -56,10 +76,10 @@ system_and_unit。先按表二 01 与报告对象名称关联同一定级对象�
 表一 02 信用代码逐一比较填报值、unit.Code 及本轮实际提供且能核实同一主体的登记查询值。缺查询结果仍做名录比对；三方不一致时写明差异来源，不猜测正确值。
 表一 05 只核对四位数字（如 0576），表一 11 只核对五项中恰好勾选一项。按名称、类型、行业、信用代码、代码位数及实际勾选分别说明结论，保留已证实差异和准确原文位置，单列待核的值或依据。系统名录、查询值与材料原文须标明各自来源，只把实际原文放入 evidence。
 classification_date。按同一对象分别核对表三 04 定级时间、表二 08 实际投入运行日期及填表日期。系统可以先投入运行、后定级。同一表三 04 定级时间与填表日期必须为同一公历日期。不同日期判 fail，首先写明错误位置和两个实填日期。书写格式和空格差异不影响比对。
-只有报告明确记载同口径的定级或实际投运日期时才比对。备案表两个日期独立核对，报告缺失只影响跨材料比较。报告只写建设时间或落款、缺少模板未要求重复填报的日期时，不据此判不一致或要求补写。若备案表某日期不可读，明确指出该字段及无法核验的关系。
+定级报告或专家意见明确记载同口径的定级日期时逐份比对。报告只有明确记载实际投运日期时才比较投运日期。备案表两个日期独立核对，报告缺失只影响跨材料比较。报告只写建设时间或落款、缺少模板未要求重复填报的日期时，不据此判不一致或要求补写。若备案表某日期不可读，明确指出该字段及无法核验的关系。
 seals。检查主材料与已检出的专家意见、委托书的适用签章。按文件性质、阶段及明确等级条件判断，缺少适用依据或仅有占位时列人工复核，真实性由人工判断。
 responsible_person。以定级报告 R05 直接负责的主管人员与备案表表一 08“网络安全责任部门联系人”为对应人员，仅比对两处姓名。直接负责的主管人员姓名写在 R05 叙述句中时，引用关联该角色的实际原文。
-两处姓名明确且一致时，本项姓名比对通过。部门、职务、身份证号码和联系方式与本项姓名比对无关。
+姓名相同即满足本项姓名比对。职务、部门称谓和身份证号码的写法不得导致本项转人工。专家签字单独按图像核验。
 姓名明确不一致时判 fail，引用 R05 和表一 08 的真实位置并分别写明姓名。仅在对应人员无法识别或真实归属有疑问时标明具体待核点。
 表一 06 单位负责人、表一 10 数据安全管理部门联系人及表六数据安全负责人按各自字段独立审核。其他岗位在 R05 未出现或与 08 姓名不同，不影响本项人员一致性结论。
 responsible_entity。对 R01 保留各责任主体子项及定级责任单位与 unit.Name 的核对结果。报告写下属部门时，先证实上级法人全称再比较。
@@ -156,7 +176,7 @@ func (d *DeepSeek) AssessBatch(ctx context.Context, docs []Document, unit Unit,
 	return d.AssessWithCheckpoints(ctx, docs, unit, progress, nil)
 }
 
-// AssessWithCheckpoints 用途 逐件审核并汇总，复用相同输入对应的已核验结论。
+// AssessWithCheckpoints 用途 用本批次的独立请求名额逐件审核、续审和汇总。
 // 参数 ctx、docs、unit 为批次上下文、原件与单位名录，progress 记录进度，
 // store 为本备案的可选检查点存储。
 // 返回值 本次材料状态、终审结论及任何中断原因。
@@ -170,6 +190,9 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	if len(docs) == 0 {
 		return batch, ErrNoReviewMaterials
 	}
+	batchModel := *d
+	batchModel.slots = make(chan struct{}, maxConcurrentModelRequests)
+	d = &batchModel
 	if progress == nil {
 		progress = func(string, []MaterialReview, int) error { return nil }
 	}
@@ -547,7 +570,7 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	return results, err
 }
 
-// requestSummary 请求完整终审，超时或截断时通过同一证据和结论分组续审。
+// requestSummary 用途 请求完整终审，记录截断和已核验结果，仅对缺项规则分组续审。
 // 参数 ctx、reviews、sources、rules、confirmed、unit、store 分别为任务、前序结论、证据、待核规则、已确认问题、名录和检查点。
 // 返回值 已通过校验的终审项及模型、检查点或任务中断原因。
 func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, sources []preparedSource,
@@ -596,20 +619,22 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 		return nil, err
 	}
 	accepted := make(map[string]Result, len(rules))
+	var resumeGroups bool
 	if store != nil {
 		saved, hit, err := store.Load(ctx, partialKey)
 		if err != nil {
 			return nil, err
 		}
 		if hit {
+			resumeGroups = true
 			putRuleResults(accepted, saved.Checks)
 			results = orderedRules(accepted, rules)
 		}
 	}
 	const earlySummaryGroupBytes = 64 << 10
-	plannedGroups := len(payload) > summaryInputLimit ||
+	plannedGroups := resumeGroups || len(payload) > summaryInputLimit ||
 		(len(rules) > 3 && (len(payload) >= earlySummaryGroupBytes || complexSummaryMaterials(reviews)))
-	grouped, err := useGroupedReview(ctx, store, scope, plannedGroups || len(results) != 0)
+	grouped, err := useGroupedReview(ctx, store, scope, plannedGroups)
 	if err == nil && !grouped {
 		err = d.runConversationRequest(ctx, SummarizingReview, request, store, func(raw []byte) (bool, error) {
 			items, validationErr := validateScopedItems(raw, sources, rules)
@@ -620,17 +645,18 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 			}
 			return hasInvalidReviewEvidence(items), validationErr
 		})
-		if store != nil && err != nil && len(results) != 0 && !errors.Is(ctx.Err(), context.Canceled) {
+		if store != nil && (len(results) != 0 || errors.Is(err, modelOutputLimit)) {
 			if saveErr := store.Save(ctx, partialKey, BatchResult{Checks: results}); saveErr != nil {
 				return results, saveErr
 			}
 		}
 	}
+	if len(results) == len(rules) && len(rules) != 0 {
+		return results, nil
+	}
 	if ctx.Err() == nil && (grouped || errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout) ||
 		errors.Is(err, modelInvalid) || errors.Is(err, modelIncomplete)) {
 		grouped = true
-		accepted := make(map[string]Result, len(rules))
-		putRuleResults(accepted, results)
 		missing := slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool { return accepted[rule.ID].RuleID != "" })
 		var followup []Result
 		followup, err = d.summarizeGroups(ctx, reviews, sources, missing, confirmed, unit, scope, store)

@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { api, errorText, isAbort } from '../lib/api'
 import type { Attachment, CaseAttachmentPage, CaseDetail } from '../lib/domain'
-import { hasPermission } from '../lib/session'
 import FilingMaterialReview from '../components/FilingMaterialReview.vue'
 import PrecheckPanel from '../components/PrecheckPanel.vue'
 
@@ -11,7 +10,6 @@ const path = computed(() => '/filings/' + encodeURIComponent(props.id))
 const record = shallowRef<CaseDetail>()
 const attachments = shallowRef<Attachment[]>([])
 const revision = computed(() => `${record.value?.version ?? ''}:${attachments.value.map(item => item.id).join(',')}`)
-const canReviewIssues = computed(() => hasPermission('admin.grade.filing.audit'))
 const failure = ref('')
 let request: AbortController | undefined
 
@@ -70,7 +68,6 @@ onBeforeUnmount(() => request?.abort())
       class="hint-row" role="status">正在读取或等待预审结果…</p>
     <p v-else-if="!precheck.checks?.length" class="hint-row">暂无预审结果，可返回备案详情发起或重试预审。</p>
     <FilingMaterialReview :path="path" :revision="revision" :attachments="attachments"
-      :job-id="canReviewIssues && precheck.job?.status === 'succeeded' && !precheck.job.stale ? precheck.job.id : undefined"
       :record="record" :checks="precheck.checks" :source="precheck.job?.checkSource" @refresh="precheck.refresh(); load()" />
   </PrecheckPanel>
 </template>

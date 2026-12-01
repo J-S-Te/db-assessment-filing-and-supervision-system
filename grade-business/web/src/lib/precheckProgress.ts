@@ -63,7 +63,7 @@ function activePrecheckDuration(job: Precheck, now: number) {
  * 返回值 可见的状态、计数和进度值。未计量的阶段只提供当前状态。
  */
 export function precheckProgress(job?: Precheck, now = Date.now()) {
-  if (!job || job.stale || job.status === 'failed') return
+  if (!job || job.stale || job.status === 'failed' || job.status === 'cancelled') return
   const elapsed = activePrecheckDuration(job, now)
   const elapsedSeconds = elapsed === undefined ? undefined : Math.floor(elapsed / 1000)
   if (job.status === 'queued') {

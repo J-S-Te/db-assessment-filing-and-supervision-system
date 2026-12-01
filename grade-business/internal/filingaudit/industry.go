@@ -11,12 +11,12 @@ const filingIndustryPrompt = `
 【备案表行业类别】
 如原件表一明确填写了行业类别（旧表也可能写为行业类型），或有唯一可辨认的已选行业选项，
 在 items 同级额外返回 "filingIndustry":{"sourceId":"S1","quote":"行业类别：022银行"}。
-填写值引用含字段名的整条原文。选项引用包含勾选标记、三位行业代码和完整名称的连续原文，
+填写值引用含字段名的整条原文。选项引用包含勾选标记、行业代码（现行三位，旧表可用两位）和完整名称的连续原文，
 例如 "☑022银行"。原件被分段时，仅引用当前分段内可定位的原文。仅有备选项、选中状态不可辨认、存在冲突或字段无值时省略。
 不得从单位名称、单位类型、主管部门或业务描述推断。该字段不影响 11 项审核状态。`
 
 var filledIndustry = regexp.MustCompile(`^行业(?:类别|类型)\s*[：:]\s*(?:[0-9]{3}\s*)?([\p{Han}]{1,40})$`)
-var selectedIndustry = regexp.MustCompile(`[☑☒✓✔√]\s*[0-9]{3}\s*([\p{Han}]{1,40})`)
+var selectedIndustry = regexp.MustCompile(`[☑☒✓✔√]\s*([0-9]{2,3})\s*(\p{Han}[\p{Han}（）()·]{0,39})`)
 
 // verifiedFilingIndustry 用途 从模型给出的引文核对备案表实际填写或勾选的行业类别。
 // 参数 raw 为可选结构化引文，sources 为本轮可引用的材料原文。
@@ -53,7 +53,7 @@ func verifiedFilingIndustry(raw []byte, sources []preparedSource) string {
 	if industry == "" {
 		matches := selectedIndustry.FindAllStringSubmatch(text, 2)
 		if len(matches) == 1 && quote == matches[0][0] {
-			industry = matches[0][1]
+			industry = matches[0][2]
 		}
 	}
 	switch industry {

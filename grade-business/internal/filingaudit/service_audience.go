@@ -64,6 +64,29 @@ func serviceAudienceEvidence(doc Document) []Evidence {
 	return refs
 }
 
+// serviceAudienceReportRefs 用途 选取本份定级报告中经原文核验的正文引文。
+// 参数 doc 为定级报告，refs 为模型引用通过逐字检查的原件证据。
+// 返回值 同一报告的引文，能定位原句时保留范围限定词。
+func serviceAudienceReportRefs(doc Document, refs []Evidence) []Evidence {
+	var reportRefs []Evidence
+	for _, ref := range refs {
+		if ref.AttachmentID == doc.AttachmentID && ref.FileName == doc.FileName && ref.Kind == "" && ref.Quote != "" {
+			for _, line := range doc.Lines {
+				if line.Location != ref.Location {
+					continue
+				}
+				fullQuote := evidenceQuote(line.Text)
+				if strings.Contains(fullQuote, ref.Quote) {
+					ref.Quote = fullQuote
+					break
+				}
+			}
+			reportRefs = append(reportRefs, ref)
+		}
+	}
+	return reportRefs
+}
+
 // excludesServiceAudience 用途 从实际引文确认限制为单一群体或明确排除一类人群。
 // 参数 ref 为已经核实为报告原文的引文。
 // 返回值 含清晰排他表述时为真。

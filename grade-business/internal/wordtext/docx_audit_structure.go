@@ -15,7 +15,7 @@ type ParagraphStructure struct {
 // Symbol 保留 Word 私有字形的原始字体与编码。
 type Symbol struct{ Font, Code string }
 
-// recordParagraphStructure 用途 在同一次解析中记录标题级别和原始字形。
+// recordParagraphStructure 用途 在同一次解析中记录标题级别和仍在正文中显示的原始字形。
 // 参数 structures、node、state 为按段号索引的结果、正文元素和当前解析位置。
 // 返回值 无，普通文本和既有段号保持由原解析器生成。
 func recordParagraphStructure(structures map[int]ParagraphStructure, node xml.StartElement, state *paragraphReader) {
@@ -26,7 +26,7 @@ func recordParagraphStructure(structures map[int]ParagraphStructure, node xml.St
 	item := structures[index]
 	parent := state.stack[len(state.stack)-2]
 	switch {
-	case node.Name.Local == "sym":
+	case node.Name.Local == "sym" && !state.checkboxes.hidesSavedValue() && !insideRemovedDOCXRun(state.stack):
 		if len(item.Symbols) < 32 {
 			item.Symbols = append(item.Symbols, Symbol{wordAttribute(node, "font"), wordAttribute(node, "char")})
 		}

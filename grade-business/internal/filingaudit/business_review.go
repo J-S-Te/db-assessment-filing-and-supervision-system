@@ -222,11 +222,7 @@ func verifyServiceAudienceFact(finding reviewFinding, index map[string]preparedS
 	for _, doc := range docs {
 		refs = append(refs, serviceAudienceEvidence(doc)...)
 		if doc.Kind == report {
-			for _, ref := range finding.Evidence {
-				if sameFilingEvidenceDocument(ref, Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName}) {
-					reportRefs = append(reportRefs, ref)
-				}
-			}
+			reportRefs = append(reportRefs, serviceAudienceReportRefs(doc, finding.Evidence)...)
 		}
 	}
 	if !supportsFilingFact(finding.Field, refs, finding.Evidence) || len(refs) != 1 {

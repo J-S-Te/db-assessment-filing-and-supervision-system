@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,18 +21,23 @@ import (
 
 var ErrNotFound = errors.New("precheck filing or job not found")
 var errPrecheckInProgress = errors.New("existing precheck is already running")
+var errPrecheckEnded = errors.New("precheck already ended")
 var errResumeTimedOutReview = errors.New("备案审核超时，等待自动续审")
 
 const maxPrecheckAttempts = jobqueue.DefaultMaxAttempts
 
-var precheckQueue = jobqueue.Table{Name: "filing_prechecks", Key: "id", EnqueuedAt: "created_at"}
+var precheckQueue = jobqueue.Table{
+	Name: "filing_prechecks", Key: "id", EnqueuedAt: "created_at", Partition: "filing_id",
+}
 
 var expirePrechecksSQL = precheckQueue.ExpireSQL(
-	",failure='处理超时，可以重新发起预审',progress_stage='',progress_started_at=NULL")
+	",failure='处理超时，可以重新发起预审',progress_stage='',progress_started_at=NULL," +
+		"progress_observed_at=NULL,stage_durations_ms=" + stageDurationsThroughSQL("progress_observed_at"))
 
-var claimPrecheckSQL = precheckQueue.ClaimSQL(`,progress_stage='materials',progress_started_at=clock_timestamp(),
-	fallback_reason='',stage_durations_ms=j.stage_durations_ms || jsonb_build_object('queued',
-		COALESCE(j.stage_durations_ms->'queued',
+var claimPrecheckSQL = precheckQueue.ClaimSQL(`,progress_stage='materials',
+	progress_started_at=statement_timestamp(),progress_observed_at=statement_timestamp(),
+	fallback_reason='',stage_durations_ms=`+stageDurationsThroughSQL("progress_observed_at")+` ||
+		jsonb_build_object('queued',COALESCE(j.stage_durations_ms->'queued',
 			to_jsonb(GREATEST(0, (extract(epoch FROM (statement_timestamp()-j.created_at))*1000)::bigint))))`,
 	`j.id::text,j.filing_id::text,j.revision,j.claim_token::text,j.materials,j.policy_rules,
 	 j.policy_version,j.force_ai,j.stage_durations_ms,j.attempt`)
@@ -85,11 +91,12 @@ type Job struct {
 	IndustryType        string                       `json:"industryType,omitempty"`
 }
 type Service struct {
-	pool     *pgxpool.Pool
-	source   Source
-	content  ContentSource
-	unit     func(context.Context, string) (filingaudit.Unit, error)
-	assessor Assessor
+	pool          *pgxpool.Pool
+	source        Source
+	content       ContentSource
+	unit          func(context.Context, string) (filingaudit.Unit, error)
+	assessor      Assessor
+	cancellations sync.Map
 }
 
 // New 创建负责持久化备案预审任务的服务。
@@ -128,11 +135,12 @@ func (s *Service) profile() string {
 	return ""
 }
 
-// Register 注册预审创建、轮询与近期结果查询接口。
+// Register 注册预审创建、结束和结果查询接口。
 // 参数 mux 为业务路由表。
 // 返回值 无。
 func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/filings/{id}/prechecks", s.startHTTP)
+	mux.HandleFunc("POST /api/v1/filings/{id}/prechecks/{jobId}/cancel", s.cancelHTTP)
 	mux.HandleFunc("GET /api/v1/filings/{id}/prechecks/{jobId}", s.getHTTP)
 }
 
@@ -179,7 +187,7 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
 	}
 	var job Job
 	var unitKey string
-	err = s.pool.QueryRow(ctx, `SELECT id::text,status,
+	err = s.pool.QueryRow(ctx, `SELECT id::text,CASE WHEN cancelled_at IS NOT NULL THEN 'cancelled' ELSE status END,
  revision<>$2 OR policy_version<>(SELECT version FROM filing_material_policy WHERE singleton) OR check_profile<>$4,
  findings,check_results,check_source,fallback_reason,failure,progress_stage,material_reviews,material_review_total,
  unit_fingerprint,stage_durations_ms,
@@ -253,6 +261,10 @@ func (s *Service) getHTTP(w http.ResponseWriter, r *http.Request) {
 // 参数 w 为响应对象，status 为成功状态，job 和 err 是查询结果。
 // 返回值 无。
 func reply(w http.ResponseWriter, status int, job Job, err error) {
+	if errors.Is(err, errPrecheckEnded) {
+		httpx.Error(w, http.StatusConflict, "precheck_already_ended", "本次预审已结束，请查看最新状态")
+		return
+	}
 	if errors.Is(err, errPrecheckInProgress) {
 		httpx.Error(w, http.StatusConflict, "precheck_in_progress", "普通预审正在执行，完成后可发起强制重审")
 		return
@@ -272,38 +284,35 @@ func reply(w http.ResponseWriter, status int, job Job, err error) {
 	httpx.JSON(w, status, job)
 }
 
-// Run 在应用生命周期内轮询并计算待办预审。
-// 参数 ctx 用于停止任务循环或取消当前数据库操作。
-// 返回值 无。
-func (s *Service) Run(ctx context.Context) {
-	jobqueue.Run(ctx, 2, 250*time.Millisecond, s.runOne, func(error) {
-		slog.Warn("预审任务暂时无法处理，将在下轮继续")
-	})
-}
-
-// runOne 领取一个任务并以租约轮次保证只有当前执行者能保存结果。
-// 参数 ctx 控制数据库操作。
-// 返回值 任务结果保存错误，成功或无待办任务返回空值。
-func (s *Service) runOne(ctx context.Context) error {
-	if _, err := s.pool.Exec(ctx, expirePrechecksSQL, maxPrecheckAttempts); err != nil {
-		return err
-	}
-	run := aiExecution{service: s}
-	var materials []Material
-	var rules []filingpolicy.Rule
-	run.lease = 60 * time.Second
-	if s.assessor != nil {
-		run.lease += s.assessor.Timeout()
-	}
-	var durations map[string]int64
-	err := s.pool.QueryRow(ctx, claimPrecheckSQL, maxPrecheckAttempts, int(run.lease.Seconds())).
-		Scan(&run.job, &run.filing, &run.revision, &run.claim, &materials, &rules, &run.policy, &run.force, &durations, &run.attempt)
+// runOne 用途 领取和处理指定备案的一个批次，单独跟踪其取消及租约。
+// 参数 serviceCtx 用于关停后台处理，filing 为已调度的备案标识。
+// 返回值 领取或处理失败的原因，无待办或已成功则为空。
+func (s *Service) runOne(serviceCtx context.Context, filing string) error {
+	claimed, err := s.claimFiling(serviceCtx, filing)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	run := &claimed.run
+	materials, rules, durations := claimed.materials, claimed.rules, claimed.durations
+	ctx, cancel := context.WithCancel(serviceCtx)
+	signal := &cancellationSignal{cancel: cancel}
+	s.cancellations.Store(run.job, signal)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.watchClaim(ctx, run, cancel)
+	}()
+	defer func() {
+		cancel()
+		<-done
+		s.cancellations.CompareAndDelete(run.job, signal)
+		if serviceCtx.Err() != nil {
+			s.releaseStoppedReview(serviceCtx, run)
+		}
+	}()
 	run.summaryElapsed = time.Duration(durations[filingaudit.SummarizingReview]) * time.Millisecond
 	phase, started := "materials", time.Now()
 	recordProgress := func(stage string, reviews []filingaudit.MaterialReview, total int) error {
@@ -314,10 +323,10 @@ func (s *Service) runOne(ctx context.Context) error {
 		}
 		return s.advanceProgress(ctx, run.job, run.claim, stage, reviews, total, run.lease, durations)
 	}
-	result, err := s.checkContents(ctx, run.filing, run.revision, materials, &run, recordProgress)
+	result, err := s.checkContents(ctx, run.filing, run.revision, materials, run, recordProgress)
 	if errors.Is(err, errResumeTimedOutReview) {
 		durations[phase] += time.Since(started).Milliseconds()
-		return s.scheduleTimedOutReview(ctx, &run, durations)
+		return s.scheduleTimedOutReview(ctx, run, durations)
 	}
 	if err != nil {
 		return err
@@ -332,7 +341,8 @@ func (s *Service) runOne(ctx context.Context) error {
 	durations[phase] += time.Since(started).Milliseconds()
 	_, err = s.pool.Exec(ctx, `UPDATE filing_prechecks SET status=$3,findings=$4,
 		check_results=$5,check_source=$6,check_profile=$7,failure=$8,fallback_reason=$9,unit_fingerprint=$10,
-		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,industry_type=$14,lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL
+		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,industry_type=$14,
+		lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL,progress_observed_at=NULL
 		`+currentPrecheckClaim,
 		run.job, run.claim, status, evaluateWithPolicy(materials, rules), result.checks, result.source,
 		s.profile(), result.failure, result.fallback, run.unitKey, durations, result.coverage, result.issues, result.industryType)
@@ -344,15 +354,16 @@ func (s *Service) runOne(ctx context.Context) error {
 // 返回值 更新失败时返回数据库错误。
 func (s *Service) scheduleTimedOutReview(ctx context.Context, run *aiExecution, durations map[string]int64) error {
 	_, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET claim_token=NULL,progress_started_at=NULL,
-		stage_durations_ms=$4,lease_until=clock_timestamp()+$3::integer*interval '1 second',fallback_reason=$5
+		progress_observed_at=NULL,stage_durations_ms=$4,lease_until=clock_timestamp()+$3::integer*interval '1 second',fallback_reason=$5
 		`+currentPrecheckClaim,
 		run.job, run.claim, 5*run.attempt, durations, errResumeTimedOutReview.Error())
 	return err
 }
 
 // advanceProgress 写入当前领取者的阶段和逐件结果并续租。
-// 参数 ctx、id、claim、stage、reviews、total、lease 为执行上下文、批次、领取凭据、阶段、逐件记录、总数、租期和已结束阶段的耗时。
-// 返回值 阶段写入错误，或租约失效错误。
+// 参数 ctx、id、claim、stage 分别为执行上下文、批次、领取凭据、阶段，
+// reviews、total、lease、durations 分别为逐件记录、总数、租期和已结束阶段的耗时。
+// 返回值 阶段、已累计耗时和观测写入错误，或租约失效错误。
 func (s *Service) advanceProgress(ctx context.Context, id, claim, stage string,
 	reviews []filingaudit.MaterialReview, total int, lease time.Duration, durations map[string]int64,
 ) error {
@@ -361,7 +372,8 @@ func (s *Service) advanceProgress(ctx context.Context, id, claim, stage string,
 	}
 	tag, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET progress_stage=$3,
 		progress_started_at=CASE WHEN progress_stage=$3 AND progress_started_at IS NOT NULL
-			THEN progress_started_at ELSE clock_timestamp() END,
+			THEN progress_started_at ELSE statement_timestamp() END,
+		progress_observed_at=statement_timestamp(),
 		material_reviews=CASE WHEN $5>0 AND $3='deepseek' AND material_review_total=$5
 			AND jsonb_array_length(material_reviews)=jsonb_array_length($4::jsonb)
 			THEN (SELECT COALESCE(jsonb_agg(
@@ -432,7 +444,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	}
 	var batch filingaudit.BatchResult
 	var complete bool
-	// 本机 OCR 只在结论即将返回时补入，避免进入模型请求和模型检查点。
+	// 本机原件证据在结果保存前补入，避免进入模型请求和模型检查点。
 	defer func() {
 		if resultErr != nil || result.source == "" || result.failure != "" {
 			return
@@ -441,6 +453,9 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		filingaudit.AppendLocalTopologyEvidence(result.checks, docs)
 		result.coverage = filingaudit.AuditCoverage(includeUnreadableMaterials(docs, materials), batch, result.checks, complete)
 		result.issues = filingaudit.AuditIssues(result.checks, result.coverage)
+		if result.source == "deepseek" {
+			result.industryType = filingaudit.AttachFilingIndustry(result.checks, docs, batch.IndustryType)
+		}
 	}()
 	if run != nil {
 		run.unit, run.unitKey = unit, unitFingerprint(unit)
@@ -514,10 +529,14 @@ func localChecks(docs []filingaudit.Document, unit filingaudit.Unit) []filingaud
 	return filingaudit.Evaluate(docs, unit, time.Now().In(time.FixedZone("UTC+8", 8*60*60)))
 }
 
-// evaluateWithPolicy 合并基础备案材料规则和已锁定版本的附加规则。
+// evaluateWithPolicy 用途 核对直传文档，或按已锁定版本检查其他备案的基础和附加规则。
 // 参数 materials 为任务附件快照，rules 为发起预审时的附加规则。
 // 返回值 携带真实附件标识的核对结果。
 func evaluateWithPolicy(materials []Material, rules []filingpolicy.Rule) []Finding {
+	direct := filingpolicy.Rule{Kind: filingpolicy.DirectDocumentKind, Label: filingpolicy.DirectDocumentLabel}
+	if document, present := filingpolicy.Match(direct, materials); present {
+		return []Finding{{RuleID: direct.Kind + ".present", Message: "已上传" + direct.Label, AttachmentID: document.ID}}
+	}
 	findings := evaluate(materials)
 	for i, rule := range rules {
 		id := "configured." + strconv.Itoa(i+1)

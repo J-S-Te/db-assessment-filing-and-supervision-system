@@ -12,7 +12,7 @@ import (
 const firstImplementationPath = "/api/v1/institution/implementations"
 const firstImplementationInstitution = "备案测评机构"
 
-// TestInstitutionFirstImplementationOptions 验证机构只能查询和使用本机构当前有效的备案。
+// TestInstitutionFirstImplementationOptions 用途 验证候选查询和仅凭备案标识新建的机构权限。
 // 参数 t 为隔离 PostgreSQL 测试上下文。
 // 返回值 无。
 func TestInstitutionFirstImplementationOptions(t *testing.T) {
@@ -104,36 +104,41 @@ func TestInstitutionFirstImplementationProgression(t *testing.T) {
 	assertInstitutionFirstAudit(t, mux, submittedRecord.ID, item.Plan)
 }
 
-// TestInstitutionImplementationRechecksFiling 校验备案重新分配后无法提交旧草稿或篡改关联机构。
+// TestInstitutionImplementationRechecksFiling 用途 验证机构送审重查已关联备案，按当前状态和三项信息办理。
 // 参数 t 为隔离 PostgreSQL 测试上下文。
 // 返回值 无。
 func TestInstitutionImplementationRechecksFiling(t *testing.T) {
 	pool := isolatedImplementationPool(t)
 	mux := implementationTestMux(t, pool)
 	filing := implementationTestFiling(t, pool, "首次报备-备案改派", approved)
-	newFiling := implementationTestFiling(t, pool, "首次报备-有效替换备案", approved)
 	item := testInput(filing, routine)
 	record := createInstitutionImplementation(t, mux, item)
 	setImplementationFilingInstitution(t, pool, filing, "另一家机构")
 	resource := firstImplementationPath + "/" + record.ID
 	scope := firstImplementationScope()
-	for _, attempted := range []struct {
-		method, endpoint string
-		payload          any
-	}{
-		{http.MethodPatch, resource + scope, patchInput{input: item, ExpectedVersion: record.Version}},
-		{http.MethodPost, resource + "/actions" + scope, command{Action: "submit", ExpectedVersion: record.Version}},
-	} {
-		result := decodeResponse[map[string]string](t, callImplementation(mux, attempted.method, attempted.endpoint, attempted.payload), 400)
-		if result["code"] != "invalid_filing" {
-			t.Fatalf("备案改派后的操作结果 = %+v", result)
-		}
-	}
-	item.FilingID = newFiling
+	item.Plan = "修订测评实施计划。"
 	updated := decodeResponse[mutation](t, callImplementation(mux, http.MethodPatch, resource+scope,
 		patchInput{input: item, ExpectedVersion: record.Version}), 200)
+	for _, change := range []string{
+		"UPDATE business_cases SET status='pending_initial' WHERE id=$1",
+		"UPDATE business_cases SET status='approved',cancelled_at=now() WHERE id=$1",
+		"UPDATE business_cases SET cancelled_at=NULL,system_name='备案更名' WHERE id=$1",
+	} {
+		setOperatorFilingField(t, pool, change, filing)
+		result := decodeResponse[map[string]string](t, callImplementation(mux, http.MethodPost, resource+"/actions"+scope,
+			command{Action: "submit", ExpectedVersion: updated.Version}), 400)
+		if result["code"] != "invalid_filing" {
+			t.Fatalf("备案提交前失效或更名的结果 = %+v", result)
+		}
+	}
+	updated = decodeResponse[mutation](t, callImplementation(mux, http.MethodPatch, resource+scope,
+		patchInput{input: item, ExpectedVersion: updated.Version}), 200)
 	if result := institutionImplementationAction(t, mux, updated, "submit", 200); result.Status != submitted {
-		t.Fatalf("有效新备案的提交 = %+v", result)
+		t.Fatalf("同步有效备案后的提交 = %+v", result)
+	}
+	result := decodeResponse[detail](t, callImplementation(mux, http.MethodGet, resource+scope, nil), 200)
+	if result.FilingID != filing || result.SystemName != "备案更名" || result.AssessmentOrg != firstImplementationInstitution {
+		t.Fatalf("备案快照和报备机构 = %+v", result)
 	}
 }
 
@@ -166,7 +171,7 @@ func TestInstitutionFirstImplementationSharesAnnualQuota(t *testing.T) {
 	}
 }
 
-// assertInstitutionFilingRejected 核对禁止使用取消、未通过或其他机构备案。
+// assertInstitutionFilingRejected 用途 核对超出范围的备案标识在新建和额度查询时均被拒绝。
 // 参数 t 为测试上下文，mux 为业务路由，filing 为不应关联的备案标识。
 // 返回值 无。
 func assertInstitutionFilingRejected(t *testing.T, mux *http.ServeMux, filing string) {

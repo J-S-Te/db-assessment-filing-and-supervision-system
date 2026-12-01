@@ -28,7 +28,7 @@ type operatorFilingInput struct {
 
 const filingReceiptEvent = "(e.action='submit' OR e.to_status='approved')"
 
-// RegisterOperatorFilingRoutes 挂载运营者自主备案及办理进度接口。
+// RegisterOperatorFilingRoutes 用途为挂载运营者自主备案、原件直传和办理进度接口。
 // 参数 mux 为管理端共用 HTTP 路由。
 // 返回值 无。
 func (s *Service) RegisterOperatorFilingRoutes(mux *http.ServeMux) {
@@ -37,6 +37,7 @@ func (s *Service) RegisterOperatorFilingRoutes(mux *http.ServeMux) {
 	h := endpoint{service: s, kind: filing}
 	mux.HandleFunc("GET "+collection, h.operatorFilingList)
 	mux.HandleFunc("POST "+collection, withOperatorFiling(h.createOperatorFiling))
+	mux.HandleFunc("POST "+collection+"/submissions", withOperatorFiling(h.submitOperatorFilingDocument))
 	mux.HandleFunc("GET "+detail, withOperatorFiling(h.operatorFilingDetail))
 	mux.HandleFunc("PATCH "+detail, withOperatorFiling(h.updateOperatorFiling))
 	mux.HandleFunc("POST "+detail+"/submit", withOperatorFiling(h.submit))
@@ -113,7 +114,7 @@ func (h endpoint) operatorFilingList(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, result, err)
 }
 
-// operatorFilingDetail 只展示该运营单位可办理的详情及回执状态。
+// operatorFilingDetail 用途为展示本单位可办理的备案详情、材料要求及回执状态。
 // 参数 w 为响应，r 为包含备案标识和本地运营单位的请求。
 // 返回值 无。
 func (h endpoint) operatorFilingDetail(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +123,9 @@ func (h endpoint) operatorFilingDetail(w http.ResponseWriter, r *http.Request) {
 	if caseEditable(r.Context(), filing, item.Status, item.operatorOrigin) {
 		item.AllowedActions = allowedActions(draft)
 	}
-	item.RequiredMaterials = requiredCaseMaterials(filing, legacySubmissionProfile, false)
+	if len(item.RequiredMaterials) == 0 {
+		item.RequiredMaterials = requiredCaseMaterials(filing, legacySubmissionProfile, false)
+	}
 	item.AssessmentOrgOptional = item.operatorOrigin
 	respond(w, http.StatusOK, item, err)
 }

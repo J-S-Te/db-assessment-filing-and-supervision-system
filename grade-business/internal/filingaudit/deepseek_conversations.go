@@ -486,7 +486,7 @@ func hasInvalidReviewEvidence(checks []Result) bool {
 
 // runConversationRequest 用途为在任务租约和模型并发限制内执行续审，空白或无效 JSON 最多重试一次。
 // 参数 ctx、stage、wire、store、validate 为上下文、阶段、请求、检查点和结果校验。
-// 返回值 请求、租约、取消或响应校验错误。
+// 返回值 请求、租约、取消或响应校验错误，终审截断交由规则组拆分处理。
 func (d *DeepSeek) runConversationRequest(ctx context.Context, stage string, wire []byte,
 	store ReviewCheckpoints, validate func([]byte) (bool, error),
 ) error {
@@ -519,7 +519,8 @@ func (d *DeepSeek) runConversationRequest(ctx context.Context, stage string, wir
 			}
 		}
 		_, err = d.complete(withUsageStage(callCtx, stage), wire, validate)
-		if callCtx.Err() != nil || attempt == 1 {
+		if callCtx.Err() != nil || attempt == 1 ||
+			stage == SummarizingReview && errors.Is(err, modelOutputLimit) {
 			return err
 		}
 		switch {
