@@ -163,6 +163,6 @@ func aiSource(ordinal int, doc Document, location string) preparedSource {
 		OriginalText: doc.Lines,
 		Prompt: promptSource{ID: "S" + strconv.Itoa(ordinal), Category: doc.Kind,
 			File: maskPersonalData(doc.FileName), Location: maskPersonalData(location)},
-		Ref: Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName, Location: location},
+		Ref: doc.evidenceAt(location, ""),
 	}
 }

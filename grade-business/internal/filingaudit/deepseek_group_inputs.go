@@ -223,7 +223,8 @@ func selectGroupReviews(reviews []summaryFile, rules []Rule) ([]summaryFile, map
 	refs := make(map[string]bool)
 	scoped := make([]summaryFile, 0, len(reviews))
 	for _, review := range reviews {
-		copy := summaryFile{Name: review.Name, Category: review.Category, attachmentID: review.attachmentID}
+		copy := summaryFile{Name: review.Name, Category: review.Category,
+			attachmentID: review.attachmentID, ScopeID: review.ScopeID}
 		for _, item := range review.Checks {
 			if !slices.ContainsFunc(rules, func(r Rule) bool { return r.ID == item.RuleID }) {
 				continue

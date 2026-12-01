@@ -39,8 +39,7 @@ func businessPassages(doc Document) []businessPassage {
 		if section == "" || !filled(text) || strings.HasPrefix(text, "表") || count >= 8 {
 			continue
 		}
-		ref := Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
-			Location: line.Location, Quote: evidenceQuote(line.Text)}
+		ref := doc.evidenceAt(line.Location, evidenceQuote(line.Text))
 		found = append(found, businessPassage{section, i, value{text, ref}})
 		count++
 		if doc.Kind == form {

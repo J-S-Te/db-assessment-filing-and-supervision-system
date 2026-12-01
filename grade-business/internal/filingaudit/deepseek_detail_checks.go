@@ -120,7 +120,7 @@ func filingDetailPage(doc Document, table int, refs []Evidence) (Document, bool)
 		pages[row.Page] = true
 		for _, cell := range row.Cells {
 			if slices.ContainsFunc(refs, func(ref Evidence) bool {
-				return ref.AttachmentID == doc.AttachmentID && ref.FileName == doc.FileName &&
+				return ref.materialKey() == doc.materialKey() &&
 					ref.Location != "" && ref.Location == cell.Location
 			}) {
 				cited[row.Page] = true
@@ -159,11 +159,11 @@ func filingDetailDocument(index map[string]preparedSource, refs []Evidence) (Doc
 		if source.Prompt.Category != form || len(source.OriginalText) == 0 {
 			continue
 		}
-		if formDoc.Lines != nil && (formDoc.AttachmentID != source.Ref.AttachmentID || formDoc.FileName != source.Ref.FileName) {
+		if formDoc.Lines != nil && formDoc.materialKey() != source.Ref.materialKey() {
 			return Document{}, false
 		}
 		formDoc = Document{Kind: form, AttachmentID: source.Ref.AttachmentID,
-			FileName: source.Ref.FileName, Lines: source.OriginalText}
+			FileName: source.Ref.FileName, ScopeID: source.Ref.ScopeID, Lines: source.OriginalText}
 	}
 	for _, doc := range docs {
 		if doc.Kind == report && !comparableServiceAudienceDocuments([]Document{formDoc, doc}) {

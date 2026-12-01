@@ -49,27 +49,41 @@ type VisionImageReader func(context.Context, VisionRegion) (Image, bool)
 func (d *DeepSeek) ApprovedVisualImages(ctx context.Context, source io.ReaderAt, size int64,
 	read VisionImageReader,
 ) []Image {
+	var images []Image
+	d.VisitApprovedVisualImages(ctx, source, size, read, func(_ VisionRegion, approved Image, ok bool) {
+		if ok {
+			images = append(images, approved)
+		}
+	})
+	return images
+}
+
+// VisitApprovedVisualImages 用途为逐一提供与原件摘要匹配的批准区域及其裁切结果。
+// 参数 ctx、source、size 为读取上下文和原件，read 读取批准位置，visit 接收区域及其成功状态。
+// 返回值 无，只有校验成功的区域才具有可转发的图像数据。
+func (d *DeepSeek) VisitApprovedVisualImages(ctx context.Context, source io.ReaderAt, size int64,
+	read VisionImageReader, visit func(VisionRegion, Image, bool),
+) {
 	if d == nil || len(d.config.VisionRegions) == 0 || size <= 0 || size > 80<<20 || ctx.Err() != nil {
-		return nil
+		return
 	}
 	hash := sha256.New()
 	if count, err := io.Copy(hash, io.NewSectionReader(source, 0, size)); err != nil || count != size {
-		return nil
+		return
 	}
 	fingerprint := hex.EncodeToString(hash.Sum(nil))
-	var images []Image
 	for _, region := range d.config.VisionRegions {
 		if region.SHA256 != fingerprint || ctx.Err() != nil {
 			continue
 		}
-		full, ok := read(ctx, region)
-		if ok {
-			if approved, cropped := cropApprovedRegion(full, region); cropped {
-				images = append(images, approved)
-			}
+		full, readOK := read(ctx, region)
+		if !readOK {
+			visit(region, Image{}, false)
+			continue
 		}
+		approved, ok := cropApprovedRegion(full, region)
+		visit(region, approved, ok)
 	}
-	return images
 }
 
 // validateVisionRegions 用途为拒绝未绑定原件、读取位置不明确或像素范围无效的批准配置。

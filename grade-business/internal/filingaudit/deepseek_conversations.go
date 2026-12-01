@@ -342,8 +342,8 @@ func verifiedFormFacts(forms []reviewedDocument, sources []preparedSource) []rev
 				continue
 			}
 			i := slices.IndexFunc(sources, func(source preparedSource) bool {
-				return source.Ref.Kind != "image" && source.Ref.AttachmentID == value.source.AttachmentID &&
-					source.Ref.FileName == value.source.FileName && source.Ref.Location == value.source.Location &&
+				return source.Ref.Kind != "image" && source.Ref.materialKey() == value.source.materialKey() &&
+					source.Ref.Location == value.source.Location &&
 					strings.Contains(source.Prompt.Text, normalized)
 			})
 			if i >= 0 {
@@ -367,7 +367,7 @@ func historyItems(checks []Result, sources []preparedSource) []aiItem {
 		for _, evidence := range check.Evidence {
 			quote := maskPersonalData(evidence.Quote)
 			index := slices.IndexFunc(sources, func(source preparedSource) bool {
-				return source.Ref.AttachmentID == evidence.AttachmentID && source.Ref.FileName == evidence.FileName &&
+				return source.Ref.materialKey() == evidence.materialKey() &&
 					source.Ref.Location == evidence.Location && quote != "" && strings.Contains(source.Prompt.Text, quote)
 			})
 			if index >= 0 {
@@ -455,7 +455,7 @@ func checkedComparison(item aiItem, index map[string]preparedSource) (Result, er
 	if result.Status == "manual" {
 		return result, nil
 	}
-	formSide, reportSide := false, false
+	var formRefs, reportRefs []Evidence
 	cited := 0
 	for _, citation := range item.Evidence {
 		source, known := index[citation.SourceID]
@@ -469,15 +469,33 @@ func checkedComparison(item aiItem, index map[string]preparedSource) (Result, er
 			break
 		}
 		if source.Ref.Kind == "" {
-			formSide = formSide || source.Prompt.Category == form
-			reportSide = reportSide || source.Prompt.Category == report
+			switch source.Prompt.Category {
+			case form:
+				formRefs = append(formRefs, source.Ref)
+			case report:
+				reportRefs = append(reportRefs, source.Ref)
+			}
 		}
 	}
-	if !formSide || !reportSide {
+	if !hasSeparateMaterialSides(formRefs, reportRefs) {
 		result.Status, result.Message = "manual", invalidEvidenceMessage
 	}
 	result.CrossMaterial = result.Status == "fail"
 	return result, nil
+}
+
+// hasSeparateMaterialSides 用途为核实对照确有备案表和定级报告的独立原件依据。
+// 参数 formRefs、reportRefs 为两类材料经校验的原文引用。
+// 返回值 可从两类材料各取一处不同来源的依据时为真。
+func hasSeparateMaterialSides(formRefs, reportRefs []Evidence) bool {
+	for _, formRef := range formRefs {
+		if slices.ContainsFunc(reportRefs, func(reportRef Evidence) bool {
+			return separateMaterialSources(formRef, reportRef)
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 // preserveInitialChecks 用途为防止续审覆盖已验证的单件缺陷或用无效引用替代有效结论。
@@ -554,15 +572,15 @@ func mergeProvenIssues(primary, other Result) Result {
 
 // sameIssueMaterialScope 用途 区分使用不同原件组合的独立问题。
 // 参数 first、second 为两项结论各自引用的原件。
-// 返回值 两侧引用的附件及归档成员相同时为真。
+// 返回值 两侧引用的附件、归档成员及合订材料范围相同时为真。
 func sameIssueMaterialScope(first, second []Evidence) bool {
-	scope := make(map[[2]string]bool)
+	scope := make(map[materialKey]bool)
 	for _, ref := range first {
-		scope[[2]string{ref.AttachmentID, ref.FileName}] = true
+		scope[ref.materialKey()] = true
 	}
-	matched := make(map[[2]string]bool)
+	matched := make(map[materialKey]bool)
 	for _, ref := range second {
-		key := [2]string{ref.AttachmentID, ref.FileName}
+		key := ref.materialKey()
 		if !scope[key] {
 			return false
 		}

@@ -17,16 +17,19 @@ type Document struct {
 	AttachmentID      string
 	FileName          string
 	Kind              string
+	ScopeID           string `json:"scopeId,omitempty"`
 	Lines             []Line
 	Images            []Image
 	LocalTopologyText []TopologyText `json:"-"`
+	VisualGaps        []CoverageGap  `json:"-"`
 	UnreadableReason  string         `json:",omitempty"`
 }
 
-// TopologyText 保存本机识别出的图中文字及其原件位置。
+// TopologyText 保存本机图像读取结果及其原件位置。
 type TopologyText struct {
 	Location string
 	Text     string
+	Failure  string
 }
 
 // Line 指向原件的物理页、文档段落或表格行。
@@ -36,6 +39,7 @@ type Line struct {
 	Matrix                *matrixCell
 	FormRow               *filingFormRow
 	TopologyImages        []string      `json:",omitempty"`
+	WordImages            []string      `json:"-"`
 	Structure             *wordLocation `json:",omitempty"`
 	CertificateTechnology string        `json:",omitempty"`
 	CertificateSlot       string        `json:",omitempty"`
@@ -51,9 +55,48 @@ type Unit struct {
 type Evidence struct {
 	AttachmentID string `json:"attachmentId"`
 	FileName     string `json:"fileName"`
+	ScopeID      string `json:"scopeId,omitempty"`
 	Location     string `json:"location"`
 	Quote        string `json:"quote"`
 	Kind         string `json:"kind,omitempty"`
+}
+
+type materialKey struct {
+	attachmentID string
+	fileName     string
+	scopeID      string
+}
+
+// materialKey 用途为区分同一附件中的归档成员或合订材料。
+// 参数 无。
+// 返回值 当前材料的完整归属。
+func (doc Document) materialKey() materialKey {
+	return materialKey{doc.AttachmentID, doc.FileName, doc.ScopeID}
+}
+
+// materialKey 用途为识别出处所属的材料范围。
+// 参数 无。
+// 返回值 证据的完整材料归属。
+func (ref Evidence) materialKey() materialKey {
+	return materialKey{ref.AttachmentID, ref.FileName, ref.ScopeID}
+}
+
+// separateMaterialSources 用途为核实双边引文来自两个可区分的材料。
+// 参数 first、second 分别为参与比较的两条原件证据。
+// 返回值 两处物理来源不同，或同一原件的两个明确范围不同时为真。
+func separateMaterialSources(first, second Evidence) bool {
+	if first.AttachmentID != second.AttachmentID || first.FileName != second.FileName {
+		return true
+	}
+	return first.ScopeID != "" && second.ScopeID != "" && first.ScopeID != second.ScopeID
+}
+
+// evidenceAt 用途为给原件位置附上其材料范围。
+// 参数 location 和 quote 分别为原始定位与可核对的引文。
+// 返回值 可在原附件中复查的材料证据。
+func (doc Document) evidenceAt(location, quote string) Evidence {
+	return Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
+		ScopeID: doc.ScopeID, Location: location, Quote: quote}
 }
 
 // Result 保存一条规则的独立结论、理由和出处。
@@ -144,8 +187,7 @@ func collect(docs []Document) entries {
 				(key != "relation" && !filled(text)) {
 				continue
 			}
-			e := Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
-				Location: line.Location, Quote: evidenceQuote(quote)}
+			e := doc.evidenceAt(line.Location, evidenceQuote(quote))
 			group[key] = append(group[key], value{strings.TrimSpace(text), e})
 		}
 	}

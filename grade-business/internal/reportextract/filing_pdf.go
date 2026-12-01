@@ -3,6 +3,7 @@ package reportextract
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"strconv"
 	"strings"
@@ -26,6 +27,24 @@ func FilingImageText(ctx context.Context, image []byte) (string, error) {
 	text, err := runPDFTool(deadline, "tesseract", bytes.NewReader(image), 16<<10, errOCRUnavailable,
 		"stdin", "stdout", "-l", ocrLanguages, "--psm", "11", "--dpi", "150")
 	return strings.TrimSpace(string(text)), err
+}
+
+// FilingImageTextFailure 将本机图像转写错误转换成可展示的受控原因。
+// 参数 err 为本机图像转写返回的错误。
+// 返回值 依赖、期限或执行失败的中文说明，成功时为空。
+func FilingImageTextFailure(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, errOCRUnavailable):
+		return "本机 OCR 缺少 Tesseract 或所需的中英文语言包"
+	case errors.Is(err, errPDFTimeout), errors.Is(err, context.DeadlineExceeded):
+		return "本机拓扑 OCR 超时"
+	case errors.Is(err, context.Canceled):
+		return "本机拓扑 OCR 已取消"
+	default:
+		return "本机拓扑 OCR 执行失败"
+	}
 }
 
 // FilingPDFText 读取备案 PDF 的文字层与物理页，不对图形补写内容。

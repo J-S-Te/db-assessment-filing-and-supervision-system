@@ -56,6 +56,7 @@ func ruleExecutions(rules []Rule, checks []Result) []RuleExecution {
 type CoverageGap struct {
 	AttachmentID string `json:"attachmentId,omitempty"`
 	FileName     string `json:"fileName,omitempty"`
+	ScopeID      string `json:"scopeId,omitempty"`
 	Location     string `json:"location,omitempty"`
 	Reason       string `json:"reason"`
 }
@@ -66,7 +67,7 @@ type CoverageGap struct {
 func (coverage *Coverage) Add(doc Document, location, reason string) {
 	coverage.Status = "partial"
 	gap := CoverageGap{AttachmentID: doc.AttachmentID, FileName: maskPersonalData(doc.FileName),
-		Location: maskPersonalData(location), Reason: maskPersonalData(reason)}
+		ScopeID: doc.ScopeID, Location: maskPersonalData(location), Reason: maskPersonalData(reason)}
 	if !slices.Contains(coverage.Gaps, gap) {
 		coverage.Gaps = append(coverage.Gaps, gap)
 	}
@@ -101,14 +102,19 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 // 参数 coverage、doc、batch、checks 为覆盖记录、原件、逐件过程及终审结论。
 // 返回值 无。
 func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult, checks []Result) {
+	for _, gap := range doc.VisualGaps {
+		coverage.Add(doc, gap.Location, gap.Reason)
+	}
 	if doc.UnreadableReason != "" {
 		coverage.Add(doc, "", doc.UnreadableReason)
-		return
+		if len(doc.Lines) == 0 && len(doc.Images) == 0 {
+			return
+		}
 	}
 	pdf := strings.HasSuffix(strings.ToLower(doc.FileName), ".pdf")
 	if slices.ContainsFunc(doc.Lines, func(line Line) bool { return strings.TrimSpace(line.Text) != "" }) {
 		recordDocumentReviewCoverage(coverage, doc, batch.Materials)
-	} else if !pdf || len(doc.Lines) == 0 {
+	} else if doc.UnreadableReason == "" && (!pdf || len(doc.Lines) == 0) {
 		coverage.Add(doc, "", "未取得可读取的原件正文")
 	}
 	if pdf {
@@ -116,7 +122,7 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 	}
 	for _, check := range checks {
 		for _, ref := range check.Evidence {
-			if ref.AttachmentID == doc.AttachmentID && ref.FileName == doc.FileName && ref.Kind == "image_location" &&
+			if ref.materialKey() == doc.materialKey() && ref.Kind == "image_location" &&
 				!hasVisualEvidence(doc, ref.Location, check.RuleID, checks) {
 				coverage.Add(doc, ref.Location, "此处图像仍需核验，原图位置可供人工查阅")
 			}
@@ -134,7 +140,7 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 // 返回值 无，有未核范围时记入覆盖缺口。
 func recordDocumentReviewCoverage(coverage *Coverage, doc Document, reviews []MaterialReview) {
 	index := slices.IndexFunc(reviews, func(review MaterialReview) bool {
-		return review.AttachmentID == doc.AttachmentID && review.FileName == doc.FileName
+		return (materialKey{review.AttachmentID, review.FileName, review.ScopeID}) == doc.materialKey()
 	})
 	if index < 0 {
 		coverage.Add(doc, "", "该份材料未完成模型审核")
@@ -183,7 +189,7 @@ func hasVisualEvidence(doc Document, location, rule string, checks []Result) boo
 			continue
 		}
 		if slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
-			return ref.AttachmentID == doc.AttachmentID && ref.FileName == doc.FileName &&
+			return ref.materialKey() == doc.materialKey() &&
 				ref.Kind == "image" && ref.Quote != "" &&
 				(ref.Location == location || strings.HasPrefix(ref.Location, location+" · "))
 		}) {

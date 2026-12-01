@@ -25,6 +25,20 @@ test('按附件标识和归档成员完整路径定位同名 Word 的原文段�
   { attachment: chosen, member: '定稿/备案表.docx', paragraph: 5, quote: '系统名称：平台' })
 })
 
+test('表四的内嵌证明可定位合订原件及归档成员的实际段号', () => {
+  const direct = { id: 'direct', fileName: '合订件.docx', kind: 'filing_document' }
+  const archive = { id: 'archive', fileName: '材料.zip', kind: 'filing_package' }
+  const proof = { attachmentId: direct.id, fileName: direct.fileName, scopeId: 'filing_form',
+    location: '第 18 段', kind: 'embedded_certificate_image_cloud', quote: '已附内嵌图片。' }
+  assert.deepEqual(wordEvidenceTarget(proof, [direct]), {
+    attachment: direct, member: undefined, paragraph: 18, quote: undefined,
+  })
+  assert.deepEqual(wordEvidenceTarget({ ...proof, scopeId: undefined, attachmentId: archive.id,
+    fileName: '材料.zip / 定稿/备案表.docx', kind: 'embedded_certificate_image_bigdata' }, [archive]), {
+    attachment: archive, member: '定稿/备案表.docx', paragraph: 18, quote: undefined,
+  })
+})
+
 test('仅使用解析器返回的原始段号，图片、缺失和跳过的段落不产生定位', () => {
   const source = { id: 'word', fileName: '材料.DOC', kind: 'filing_form' }
   const evidence = { attachmentId: source.id, fileName: source.fileName, location: '第 2 段' }

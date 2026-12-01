@@ -37,7 +37,12 @@ func Parse(ctx context.Context, name string, source io.ReaderAt, size int64, pdf
 		attachWordStructure(lines, tables, structure)
 		var locations []int
 		for _, picture := range pictures {
-			if picture.VerifiedImage {
+			if !picture.VerifiedImage || picture.Paragraph < 0 || picture.Paragraph >= len(lines) {
+				continue
+			}
+			line := &lines[picture.Paragraph]
+			if !slices.Contains(line.WordImages, picture.Name) {
+				line.WordImages = append(line.WordImages, picture.Name)
 				locations = append(locations, picture.Paragraph)
 			}
 		}
@@ -72,15 +77,44 @@ func attachTopologyPictures(lines []Line, pictures []wordtext.Picture) {
 		if index < 0 || index >= len(lines) {
 			continue
 		}
-		nearby := lines[max(0, index-2):min(len(lines), index+2)]
-		if !slices.ContainsFunc(nearby, func(line Line) bool {
-			text := comparable(line.Text)
-			return len([]rune(text)) <= 120 && strings.Contains(text, "拓扑图")
-		}) || slices.Contains(lines[index].TopologyImages, picture.Name) {
+		if !nearbyTopologyCaption(lines, index) || slices.Contains(lines[index].TopologyImages, picture.Name) {
 			continue
 		}
 		lines[index].TopologyImages = append(lines[index].TopologyImages, picture.Name)
 	}
+}
+
+// LimitWordEvidenceToScope 用途为按划分后的 Word 正文核实附图及表格关键信息。
+// 参数 lines 为一个材料范围内保留原始段落位置的连续正文。
+// 返回值 无，取证只读取当前范围，保留原件的段落编号。
+func LimitWordEvidenceToScope(lines []Line) {
+	locations := make(map[string]int, len(lines))
+	for index, line := range lines {
+		locations[line.Location] = index
+	}
+	for index := range lines {
+		line := &lines[index]
+		if line.FormRow != nil {
+			line.FormRow = scopedFilingFormRow(line.FormRow, locations, len(lines))
+		}
+		if len(line.TopologyImages) > 0 && !nearbyTopologyCaption(lines, index) {
+			line.TopologyImages = nil
+		}
+		if _, sameScope := locations[line.CertificateSlot]; line.CertificateSlot != "" && !sameScope {
+			line.CertificateSlot, line.CertificateTechnology, line.CertificateImages = "", "", nil
+		}
+	}
+}
+
+// nearbyTopologyCaption 用途为检查原图附近是否存在报告拓扑图图题或引用。
+// 参数 lines 和 index 分别为可核对的连续正文及内嵌图段落下标。
+// 返回值 找到同范围内短图题或图文引用时为真。
+func nearbyTopologyCaption(lines []Line, index int) bool {
+	nearby := lines[max(0, index-2):min(len(lines), index+2)]
+	return slices.ContainsFunc(nearby, func(line Line) bool {
+		text := comparable(line.Text)
+		return len([]rune(text)) <= 120 && strings.Contains(text, "拓扑图")
+	})
 }
 
 // wordLines 将 Word 正文及表格段落保留为从一开始的定位。

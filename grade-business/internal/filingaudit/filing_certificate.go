@@ -52,8 +52,9 @@ func certificateImageEvidence(doc Document, technology string) []Evidence {
 		if tech == "bigdata" {
 			label = "大数据平台的备案证明"
 		}
-		refs = append(refs, Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
-			Location: line.Location, Quote: label + "栏已附内嵌图片。", Kind: certificateImageKind + tech})
+		ref := doc.evidenceAt(line.Location, label+"栏已附内嵌图片。")
+		ref.Kind = certificateImageKind + tech
+		refs = append(refs, ref)
 	}
 	if slices.ContainsFunc(refs, func(ref Evidence) bool {
 		return ref.Kind == certificateImageKind+"bigdata"

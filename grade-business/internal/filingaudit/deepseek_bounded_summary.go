@@ -257,7 +257,7 @@ func summaryMaterialSources(sources []preparedSource, files []summaryFile, rules
 	return slices.DeleteFunc(slices.Clone(sources), func(source preparedSource) bool {
 		return !needed[source.Prompt.ID] && !slices.ContainsFunc(files, func(file summaryFile) bool {
 			return file.attachmentID == source.Ref.AttachmentID && file.Name == source.Prompt.File &&
-				file.Category == source.Prompt.Category
+				file.Category == source.Prompt.Category && file.ScopeID == source.Ref.ScopeID
 		})
 	})
 }

@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
+import { filingAuditScopeLabels } from '../lib/domain'
 import type { Precheck } from '../lib/domain'
 import { formatPrecheckDuration, precheckProgress, precheckTotalDuration } from '../lib/precheckProgress'
 
@@ -255,8 +256,10 @@ onBeforeUnmount(() => {
             </span>
           </summary>
           <ul class="finding-list" aria-live="polite">
-            <li v-for="review in latest.materialReviews" :key="review.attachmentId + ':' + review.fileName">
-              <span>{{ review.fileName }} · {{ review.failureReason || reviewStates[review.status] }}</span>
+            <li v-for="review in latest.materialReviews"
+              :key="review.attachmentId + ':' + review.fileName + ':' + (review.scopeId ?? '')">
+              <span>{{ review.fileName }}<template v-if="review.scopeId"> · {{ filingAuditScopeLabels[review.scopeId] }}</template>
+                · {{ review.failureReason || reviewStates[review.status] }}</span>
               <span v-if="review.failedChecks"> · {{ review.failedChecks }} 项异常</span>
               <span v-if="review.manualChecks"> · {{ review.manualChecks }} 项待核实</span>
               <span v-if="review.activeGroup"> · 当前 {{ review.activeGroup }}</span>
@@ -272,7 +275,8 @@ onBeforeUnmount(() => {
             <summary>待核验范围 · {{ latest.coverage.gaps.length }} 处</summary>
             <ul class="finding-list">
               <li v-for="(gap, index) in latest.coverage.gaps" :key="index">
-                <span>{{ [gap.fileName, gap.location, gap.reason].filter(Boolean).join(' · ') }}</span>
+                <span>{{ [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location, gap.reason]
+                  .filter(Boolean).join(' · ') }}</span>
                 <a v-if="gap.attachmentId" class="text-action" :href="attachmentURL(path, gap.attachmentId)">查看材料</a>
               </li>
             </ul>

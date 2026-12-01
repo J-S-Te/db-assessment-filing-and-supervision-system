@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { api, errorText, isAbort, params } from '../lib/api'
+import { filingAuditScopeLabels } from '../lib/domain'
 import type { Attachment, FilingAuditIssue, FilingAuditIssuePage, FilingIssueDecision,
   FilingReviewItem, FilingRuleEvidence } from '../lib/domain'
 
@@ -149,7 +150,8 @@ onBeforeUnmount(() => requests.abort())
         <template v-for="(evidence, index) in item.evidence" :key="index">
           <button v-if="evidence.attachmentId" type="button" class="text-action"
             @click="emit('evidence', evidence, $event.currentTarget as HTMLElement)">
-            {{ [evidence.fileName, evidence.location].filter(Boolean).join(' · ') || '查看原件' }}
+            {{ [evidence.fileName, evidence.scopeId && filingAuditScopeLabels[evidence.scopeId], evidence.location]
+              .filter(Boolean).join(' · ') || '查看原件' }}
           </button>
           <small v-else-if="evidence.location" class="muted">{{ evidence.location }}</small>
         </template>

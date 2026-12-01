@@ -18585,6 +18585,10 @@ components:
             - cover_basic_statement
           minItems: 1
           maxItems: 5
+    FilingAuditMaterialScope:
+      type: string
+      enum: [filing_form, classification_report]
+      description: 同一合订附件内的材料范围。独立附件及其他未拆分材料省略。
     Precheck:
       type: object
       additionalProperties: false
@@ -18661,6 +18665,7 @@ components:
                 properties:
                   attachmentId: {type: string, format: uuid}
                   fileName: {type: string}
+                  scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
                   location: {type: string}
                   reason: {type: string}
         fallbackReason:
@@ -18690,7 +18695,7 @@ components:
         materialReviewTotal:
           type: integer
           minimum: 1
-          description: 当前批次要逐份审核的材料数，归档按可读取的成员分别审核
+          description: 当前批次要逐份审核的材料数，归档成员和合订材料范围分别审核
         materialReviews:
           type: array
           description: 当前批次的逐件状态及可用的规则组进度
@@ -18701,6 +18706,7 @@ components:
             properties:
               attachmentId: {type: string, format: uuid}
               fileName: {type: string}
+              scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
               status: {type: string, enum: [pending, reviewing, retrying, reviewed, unreadable, failed]}
               failureReason: {type: string}
               failedChecks: {type: integer, minimum: 1}
@@ -18754,6 +18760,7 @@ components:
             properties:
               attachmentId: {type: string}
               fileName: {type: string}
+              scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
               location: {type: string}
               quote: {type: string}
               kind: {type: string}
@@ -18776,6 +18783,10 @@ components:
         crossMaterial:
           type: boolean
           description: 已引用并核验备案表与定级报告双方原文的跨材料矛盾
+        topologyStatus:
+          type: string
+          enum: [pending, observed, partial, unreadable, failed]
+          description: 拓扑图像核验过程的状态，本机 OCR 标签作为原件依据另列。
         industry:
           type: object
           required: [status]
@@ -18789,6 +18800,7 @@ components:
               properties:
                 attachmentId: {type: string, format: uuid}
                 fileName: {type: string}
+                scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
                 location: {type: string}
                 quote: {type: string}
         evidence:
@@ -18799,9 +18811,10 @@ components:
             properties:
               attachmentId: {type: string, format: uuid}
               fileName: {type: string}
+              scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
               location: {type: string}
               quote: {type: string}
-              kind: {type: string, enum: [image]}
+              kind: {type: string, enum: [image, image_location, embedded_certificate_image_cloud, embedded_certificate_image_bigdata]}
     FilingMaterialReviewItem:
       type: object
       required: [ruleId, title, method]

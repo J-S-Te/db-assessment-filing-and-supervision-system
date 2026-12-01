@@ -423,6 +423,7 @@ func (s *Service) advanceProgress(ctx context.Context, id, claim, stage string,
 			THEN (SELECT COALESCE(jsonb_agg(
 				CASE WHEN old.item->>'attachmentId'=incoming.item->>'attachmentId'
 					AND old.item->>'fileName'=incoming.item->>'fileName' AND old.item->>'status'='reviewed'
+					AND (old.item->>'scopeId') IS NOT DISTINCT FROM (incoming.item->>'scopeId')
 					AND incoming.item->>'status' IN ('pending','reviewing','retrying')
 					THEN old.item ELSE incoming.item END ORDER BY incoming.ord), '[]'::jsonb)
 				FROM jsonb_array_elements($4::jsonb) WITH ORDINALITY AS incoming(item,ord)

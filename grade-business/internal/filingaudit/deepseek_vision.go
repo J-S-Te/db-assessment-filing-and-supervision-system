@@ -96,7 +96,8 @@ func (d *DeepSeek) observeImages(ctx context.Context, doc Document, images []Ima
 func (d *DeepSeek) observeImage(ctx context.Context, doc Document, image Image, ordinal int,
 	store ReviewCheckpoints,
 ) (*preparedSource, error) {
-	key, err := fingerprint(checkpointProtocol, visualPrompt, d.config.Model, d.config.DocumentReasoningEffort, d.config.MaxTokens,
+	key, err := materialFingerprint(doc.ScopeID, checkpointProtocol, visualPrompt,
+		d.config.Model, d.config.DocumentReasoningEffort, d.config.MaxTokens,
 		doc.AttachmentID, doc.FileName, image)
 	if err != nil {
 		return nil, err

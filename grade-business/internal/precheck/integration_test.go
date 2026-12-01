@@ -18,6 +18,47 @@ import (
 	"grade-business/migrations"
 )
 
+// TestResumeProgressKeepsMaterialScope 验证续审只沿用同一范围的逐件结果。
+// 参数 t 为隔离 PostgreSQL 验证上下文。
+// 返回值 无。
+func TestResumeProgressKeepsMaterialScope(t *testing.T) {
+	pool := isolatedPool(t)
+	const filing = "00000000-0000-4000-8000-000000000003"
+	ctx := t.Context()
+	service := New(pool, func(context.Context, string) (Snapshot, error) {
+		return Snapshot{Revision: 1}, nil
+	})
+	job, err := service.Start(ctx, filing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := service.claimFiling(ctx, filing)
+	if err != nil || claimed.run.job != job.ID {
+		t.Fatalf("领取测试批次失败：%v", err)
+	}
+	reviews := []filingaudit.MaterialReview{
+		{AttachmentID: "combined", FileName: "合订件.docx", ScopeID: "filing_form", Status: "reviewed"},
+		{AttachmentID: "old", FileName: "分件.docx", Status: "reviewed"},
+	}
+	writeProgress := func() {
+		t.Helper()
+		err := service.advanceProgress(ctx, job.ID, claimed.run.claim, filingaudit.ReviewingMaterials,
+			reviews, len(reviews), claimed.run.lease, map[string]int64{})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeProgress()
+	reviews[0].ScopeID = "classification_report"
+	reviews[0].Status, reviews[1].Status = "pending", "pending"
+	writeProgress()
+	got, err := service.Get(ctx, filing, job.ID)
+	if err != nil || len(got.MaterialReviews) != 2 ||
+		got.MaterialReviews[0] != reviews[0] || got.MaterialReviews[1].Status != "reviewed" {
+		t.Fatalf("续审进度须保留新范围和原分件审核结果，实际为 %+v：%v", got.MaterialReviews, err)
+	}
+}
+
 // TestStoredJobRevision 验证真实 PostgreSQL 中的预审队列、去重和版本变化。
 // 参数 t 为隔离测试上下文。
 // 返回值 无。

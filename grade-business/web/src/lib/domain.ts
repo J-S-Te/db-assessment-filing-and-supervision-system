@@ -79,6 +79,13 @@ export interface RuleFinding {
   attachmentId?: string
 }
 
+export type FilingAuditMaterialScope = 'filing_form' | 'classification_report'
+
+export const filingAuditScopeLabels = {
+  filing_form: '备案表',
+  classification_report: '定级报告',
+} satisfies Record<FilingAuditMaterialScope, string>
+
 export interface Precheck {
   id: string
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
@@ -89,7 +96,13 @@ export interface Precheck {
   industryType?: string
   coverage?: {
     status: 'complete' | 'partial' | 'unknown'
-    gaps?: { attachmentId?: string; fileName?: string; location?: string; reason: string }[]
+    gaps?: {
+      attachmentId?: string
+      fileName?: string
+      scopeId?: FilingAuditMaterialScope
+      location?: string
+      reason: string
+    }[]
     ruleExecutions?: {
       ruleId: string
       title: string
@@ -105,6 +118,7 @@ export interface Precheck {
   materialReviews?: {
     attachmentId: string
     fileName: string
+    scopeId?: FilingAuditMaterialScope
     status: 'pending' | 'reviewing' | 'retrying' | 'reviewed' | 'unreadable' | 'failed'
     failureReason?: string
     failedChecks?: number
@@ -129,9 +143,10 @@ export interface Precheck {
 export interface FilingRuleEvidence {
   attachmentId: string
   fileName: string
+  scopeId?: FilingAuditMaterialScope
   location: string
   quote: string
-  kind?: 'image' | 'image_location'
+  kind?: 'image' | 'image_location' | 'embedded_certificate_image_cloud' | 'embedded_certificate_image_bigdata'
 }
 
 export interface FilingRuleCheck {
@@ -139,6 +154,7 @@ export interface FilingRuleCheck {
   status: 'pass' | 'fail' | 'manual' | 'not_applicable'
   message: string
   crossMaterial?: boolean
+  topologyStatus?: 'pending' | 'observed' | 'partial' | 'unreadable' | 'failed'
   evidence?: FilingRuleEvidence[]
   industry?: { status: 'verified' | 'manual'; code?: string; label?: string; evidence?: FilingRuleEvidence }
 }
