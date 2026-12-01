@@ -65,11 +65,12 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 			checks, err := d.followupDocument(ctx, file, forms, unit, store, func(stage string) error {
 				return progress(stage, batch.Materials, len(files))
 			})
-			if err != nil {
-				return err
-			}
 			if kind == report && len(forms) != 0 {
 				guardReportedLevelComparison(checks, append(forms, file))
+			}
+			if err != nil {
+				files[index].checks = retainFollowupChecks(file, checks)
+				return err
 			}
 			files[index].checks = checks
 			previous := batch.Materials[index]
@@ -79,6 +80,21 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 		}
 	}
 	return d.observeSupplementalMaterials(ctx, files, progress, batch, store)
+}
+
+// retainFollowupChecks 用途 补跑中断时保留已核验结果和未参与续审的单件结论。
+// 参数 file 为首轮材料及审核结果，updates 为本轮已取得的续审结果。
+// 返回值 用于不完整批次汇总的规则结论。
+func retainFollowupChecks(file reviewedDocument, updates []Result) []Result {
+	if len(updates) == 0 {
+		return file.checks
+	}
+	retained := make(map[string]Result, len(file.checks))
+	for _, check := range file.checks {
+		retained[check.RuleID] = check
+	}
+	putRuleResults(retained, preserveInitialChecks(file.checks, updates))
+	return orderedRules(retained, documentRules(file.doc.Kind))
 }
 
 // observeSupplementalMaterials 给终审补充辅助原件中已获授权的签章等可见依据。
@@ -170,13 +186,14 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	}
 	scope := legacyScope
 	if len(forms) > 0 {
-		// 原件和规则决定是否可复用。另一个规则新增批注不应使整份跨材料检查点失效。
+		// 新增可核验的原文或图像证据需要重新审核，单纯的批注变化可继续复用。
 		formDocs := make([]Document, 0, len(forms))
 		for _, upstream := range forms {
 			formDocs = append(formDocs, upstream.doc)
 		}
+		_, formSources := summarySources(forms)
 		scope, err = fingerprint(checkpointProtocol, "cross-material", d.Profile(), followupPrompt,
-			Rules(), file.doc, formDocs, unit)
+			Rules(), file.doc, formDocs, observations, formSources, unit)
 	}
 	if err != nil {
 		return nil, err
@@ -208,6 +225,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	}
 	own, truncated := prepareAISources(file.doc)
 	inputs, sources := comparisonInput(own, observations, forms)
+	inputs.Rules = catalog
 	body, err := json.Marshal(inputs)
 	if err != nil {
 		return nil, err
@@ -246,7 +264,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, nil)
 	}
 	if err != nil {
-		return nil, err
+		return checks, err
 	}
 	return preserveInitialChecks(file.checks, checks), nil
 }
@@ -380,7 +398,7 @@ func validateFollowupRules(raw []byte, sources []preparedSource, cross bool, rul
 	var checks []Result
 	var err error
 	if rules == nil {
-		checks, err = validateAIItems(raw, own)
+		checks, err = validateAIItems(raw, own, cross)
 	} else {
 		checks, err = validateScopedItems(raw, own, rules)
 	}

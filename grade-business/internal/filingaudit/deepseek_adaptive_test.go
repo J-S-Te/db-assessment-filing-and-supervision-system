@@ -68,6 +68,54 @@ func TestComparisonResumesOnlyUnverifiedRule(t *testing.T) {
 	}
 }
 
+// TestComparisonRefreshesWhenVisualEvidenceArrives 用途 验证新证据触发重审且只补跑缺项。
+// 参数 t 为两份合成材料、图像观察和本地模型替身的测试上下文。
+// 返回值 无。
+func TestComparisonRefreshesWhenVisualEvidenceArrives(t *testing.T) {
+	var whole, missing atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		input, grouped := readGroupFixture(t, raw)
+		if grouped {
+			if len(input.Rules) != 1 || input.Rules[0].ID != "classification_date" {
+				t.Errorf("应只补跑缺少的日期规则，实际 %+v", input.Rules)
+			}
+			missing.Add(1)
+		} else if len(input.Rules) != len(Rules()) {
+			t.Errorf("整轮跨材料请求缺少审核目录，实际 %d 项", len(input.Rules))
+		} else if whole.Add(1) == 2 {
+			input.Rules = slices.DeleteFunc(input.Rules, func(rule Rule) bool {
+				return rule.ID == "classification_date"
+			})
+		}
+		writeScopedFixture(w, input.Rules, true)
+	}))
+	defer server.Close()
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	model.endpoint = server.URL
+	docs := checkpointDocuments()
+	file, forms := reviewedDocument{doc: docs[1]}, []reviewedDocument{{doc: docs[0]}}
+	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
+	image := Image{RuleID: "seals", Location: "第 3 段", Approved: true}
+	observation := imageObservationSource(file.doc, image, 0, visualObservation{
+		Status: topologyObserved, Value: "签章栏可见盖章",
+	})
+	for _, sources := range [][]preparedSource{nil, {*observation}} {
+		checks, err := model.continueDocument(t.Context(), file, forms, Unit{}, sources, store,
+			"合成原件续审", func(string) error { return nil })
+		if err != nil || len(checks) != len(Rules()) {
+			t.Fatalf("跨材料核验结果 %d 项，错误 %v", len(checks), err)
+		}
+	}
+	if whole.Load() != 2 || missing.Load() != 1 {
+		t.Fatalf("图像证据补齐后应重新核验并只续审缺项，整轮 %d 次，缺项 %d 次", whole.Load(), missing.Load())
+	}
+}
+
 // TestGroupedComparisonSplitsTimeout 用途 验证组超时后只拆未完成项，领取恢复后复用已核验的单项。
 // 参数 t 为旧版 Word 合成原件及本地模型替身的测试上下文。
 // 返回值 无。

@@ -821,7 +821,7 @@ func (d *DeepSeek) completeReview(ctx context.Context, stage string,
 	_, err := d.complete(withUsageStage(ctx, stage), request, func(raw []byte) (bool, error) {
 		var validationErr error
 		if len(rules) == len(catalog) {
-			results, validationErr = validateAIItems(raw, sources)
+			results, validationErr = validateAIItems(raw, sources, false)
 		} else {
 			results, validationErr = validateScopedItems(raw, sources, rules)
 			if validationErr == nil && len(results) != len(rules) {
