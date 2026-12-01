@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// TestDeepSeekAssessment 用途 检查真实 HTTP 契约及单项结论的原件依据。
+// TestDeepSeekAssessment 用途 检查 HTTP 请求中的推理档位及逐项结论的原件依据。
 // 参数 t 提供本地模型替身和合成材料。
 // 返回值 无。
 func TestDeepSeekAssessment(t *testing.T) {
@@ -34,12 +34,15 @@ func TestDeepSeekAssessment(t *testing.T) {
 		request, grouped := readGroupFixture(t, wire)
 		expectedEffort := "low"
 		payload := string(input.Messages[1].Content)
-		if strings.Contains(payload, "fileReviews") {
-			expectedEffort = "max"
+		if strings.Contains(payload, "fileReviews") &&
+			(len(request.Rules) != 1 || request.Rules[0].ID != "object_number") {
+			expectedEffort = "high"
 		}
-		if input.Model != "deepseek-flash" || input.ReasoningEffort != expectedEffort ||
-			(!grouped && !strings.Contains(payload, "盖章状态：未盖章")) {
-			t.Error("请求未携带配置的模型、思考程度和该轮必要原文")
+		if input.ReasoningEffort != expectedEffort {
+			t.Errorf("推理档位为 %q，预期为 %q", input.ReasoningEffort, expectedEffort)
+		}
+		if input.Model != "deepseek-flash" || (!grouped && !strings.Contains(payload, "盖章状态：未盖章")) {
+			t.Error("请求未携带配置的模型和该轮必要原文")
 		}
 		rows := make([]map[string]any, 0, len(request.Rules))
 		for _, rule := range request.Rules {
