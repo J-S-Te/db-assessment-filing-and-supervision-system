@@ -283,7 +283,7 @@ func (model *checkpointTimeoutProbe) AssessWithCheckpoints(ctx context.Context,
 	return result, err
 }
 
-// TestCheckpointTimeoutRetriesUntilSuccess 用途 验证连续超时不消耗崩溃尝试次数，能从原批次继续。
+// TestCheckpointTimeoutRetriesUntilSuccess 用途 验证连续超时有界退避且能从原批次继续。
 // 参数 t 提供隔离 PostgreSQL 与合成材料。
 // 返回值 无。
 func TestCheckpointTimeoutRetriesUntilSuccess(t *testing.T) {
@@ -315,6 +315,14 @@ func TestCheckpointTimeoutRetriesUntilSuccess(t *testing.T) {
 		if err != nil || waiting.Status != "running" || waiting.Stage != "" ||
 			waiting.StageStartedAt != nil || waiting.Fallback != errResumeTimedOutReview.Error() {
 			t.Fatalf("第 %d 次超时应保留原批次等待续审：%+v，%v", attempt, waiting, err)
+		}
+		var delay float64
+		err = pool.QueryRow(t.Context(), `SELECT extract(epoch FROM lease_until-statement_timestamp())
+			FROM filing_prechecks WHERE id=$1`, job.ID).Scan(&delay)
+		expected := float64(15 * (int(1) << min(attempt-1, 3)))
+		if err != nil || delay < expected-3 || delay > expected {
+			t.Fatalf("第 %d 次无新增核验结果时应等待约 %g 秒，实际 %g 秒：%v",
+				attempt, expected, delay, err)
 		}
 		tag, err := pool.Exec(t.Context(), `UPDATE filing_prechecks SET lease_until=now()-interval '1 second'
 			WHERE id=$1 AND claim_token IS NULL AND attempt=0 AND lease_until>statement_timestamp()`, job.ID)

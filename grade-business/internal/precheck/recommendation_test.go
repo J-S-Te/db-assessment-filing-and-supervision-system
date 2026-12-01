@@ -10,6 +10,28 @@ import (
 	"grade-business/internal/filingaudit"
 )
 
+// TestRecommendationUsesRuleExecution 用途 防止证据未核实的规则被计为通过。
+// 参数 t 为 11 条规则及执行状态的测试上下文。
+// 返回值 无。
+func TestRecommendationUsesRuleExecution(t *testing.T) {
+	coverage := &filingaudit.Coverage{Status: "complete"}
+	var results []filingaudit.Result
+	for _, rule := range filingaudit.Rules() {
+		results = append(results, filingaudit.Result{RuleID: rule.ID, Status: "pass"})
+		state := "checked"
+		if rule.ID == "classification_date" {
+			state = "insufficient_evidence"
+		}
+		coverage.RuleExecutions = append(coverage.RuleExecutions, filingaudit.RuleExecution{
+			RuleID: rule.ID, Title: rule.Title, Status: state,
+		})
+	}
+	got := recommendReview(Job{Status: "succeeded", Source: "deepseek", Coverage: coverage, Checks: results})
+	if got == nil || got.Action != "manual_review" || got.RuleCounts.Verified != 10 || got.RuleCounts.Pending != 1 {
+		t.Fatalf("证据不足应列为待复核，实际 %+v", got)
+	}
+}
+
 // TestCompletedPrecheckRecommendation 核对建议优先级、依据及过期状态。
 // 参数 t 为合成材料结果及响应断言的上下文。
 // 返回值 无。

@@ -105,8 +105,7 @@ func readProtectionFields(doc Document, lines []Line) []protectionField {
 				text = levelValue(text)
 			}
 			if key != "" && filled(text) {
-				ref := Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
-					Location: line.Location, Quote: evidenceQuote(quote)}
+				ref := doc.evidenceAt(line.Location, evidenceQuote(quote))
 				fields = append(fields, protectionField{key, index, value{text, ref}})
 			}
 		}
@@ -578,8 +577,7 @@ func readMatrixSelection(doc Document, table int) (selection matrixSelection) {
 // 返回值 可参与等级比较并定位原件的值。
 func reportGradeValue(doc Document, item levelCriterion) value {
 	line := doc.Lines[item.line]
-	return value{levelLabel(item.index), Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
-		Location: line.Location, Quote: evidenceQuote(line.Text)}}
+	return value{levelLabel(item.index), doc.evidenceAt(line.Location, evidenceQuote(line.Text))}
 }
 
 // levelLabel 用途 生成模板中的保护等级名称。

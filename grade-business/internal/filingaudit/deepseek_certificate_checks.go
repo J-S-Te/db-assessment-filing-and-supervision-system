@@ -128,7 +128,7 @@ func filingCertificateImages(index map[string]preparedSource, technology string,
 
 // filingTechnologyChoice 用途 读取所核对备案表中采用栏实际勾选。
 // 参数 index、technology、refs 为原件索引、技术类别和模型已核验引用。
-// 返回值 选项原文和 yes、no 或不确定时的空值。
+// 返回值 带材料范围的选项原文，以及 yes、no 或不确定时的空值。
 func filingTechnologyChoice(index map[string]preparedSource, technology string, refs []Evidence) ([]Evidence, string) {
 	identity, ok := uniqueCertificateDocument(index, refs)
 	if !ok {
@@ -139,7 +139,7 @@ func filingTechnologyChoice(index map[string]preparedSource, technology string, 
 			continue
 		}
 		doc := Document{Kind: form, AttachmentID: identity.AttachmentID,
-			FileName: identity.FileName, Lines: source.OriginalText}
+			FileName: identity.FileName, ScopeID: identity.ScopeID, Lines: source.OriginalText}
 		choices, evidence := valuesFor(collect([]Document{doc})[form][technology], technologyChoice)
 		if len(choices) == 1 && len(evidence) != 0 {
 			return evidence, choices[0]

@@ -65,8 +65,7 @@ func serviceAudienceEvidence(doc Document) []Evidence {
 			}
 		}
 		if selectedBothAudiences.MatchString(options) {
-			refs = append(refs, Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
-				Location: location, Quote: evidenceQuote(quote)})
+			refs = append(refs, doc.evidenceAt(location, evidenceQuote(quote)))
 		}
 	}
 	return refs
@@ -78,7 +77,7 @@ func serviceAudienceEvidence(doc Document) []Evidence {
 func serviceAudienceReportRefs(doc Document, refs []Evidence) []Evidence {
 	var reportRefs []Evidence
 	for _, ref := range refs {
-		if ref.AttachmentID == doc.AttachmentID && ref.FileName == doc.FileName && ref.Kind == "" && ref.Quote != "" {
+		if ref.materialKey() == doc.materialKey() && ref.Kind == "" && ref.Quote != "" {
 			for _, line := range doc.Lines {
 				if line.Location != ref.Location {
 					continue

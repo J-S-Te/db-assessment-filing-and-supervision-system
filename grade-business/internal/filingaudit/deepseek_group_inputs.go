@@ -79,7 +79,10 @@ func (d *DeepSeek) reviewDocumentGroups(ctx context.Context, doc Document, unit 
 ) (BatchResult, error) {
 	checks, err := assessGroups(ctx, store, scope, documentRules(doc.Kind), progress,
 		func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
-			return d.assessDocumentGroup(callCtx, doc, unit, group, rules, scope, store)
+			return assessSplittableGroup(callCtx, group, rules, scope, store,
+				func(ctx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
+					return d.requestDocumentGroup(ctx, doc, unit, group, rules, store)
+				})
 		})
 	review := BatchResult{Checks: checks}
 	for i := range review.Checks {
@@ -91,14 +94,14 @@ func (d *DeepSeek) reviewDocumentGroups(ctx context.Context, doc Document, unit 
 	return review, err
 }
 
-// assessDocumentGroup 用途 当备案表的规则组仍超时时，缩小到未完成的单条规则。
-// 参数 ctx、doc、unit、group、rules、scope、store 为任务、原件、名录、范围、规则、指纹和检查点。
+// assessSplittableGroup 用途 当单件或跨材料规则组超时或截断时，缩小到未完成的单条规则。
+// 参数 ctx、group、rules、scope、store、assess 为任务、组、待审规则、阶段指纹、检查点和模型调用。
 // 返回值 已核验的规则结果及未完成的原因。
-func (d *DeepSeek) assessDocumentGroup(ctx context.Context, doc Document, unit Unit,
-	group ruleGroup, rules []Rule, scope string, store ReviewCheckpoints,
+func assessSplittableGroup(ctx context.Context, group ruleGroup, rules []Rule, scope string,
+	store ReviewCheckpoints, assess groupedAssessment,
 ) ([]Result, error) {
-	if doc.Kind != form || len(rules) == 1 {
-		return d.requestDocumentGroup(ctx, doc, unit, group, rules, store)
+	if len(rules) == 1 {
+		return assess(ctx, group, rules)
 	}
 	splitKey, err := fingerprint(checkpointProtocol, "document-group-split", scope, group.id)
 	if err != nil {
@@ -113,8 +116,8 @@ func (d *DeepSeek) assessDocumentGroup(ctx context.Context, doc Document, unit U
 		}
 	}
 	if !split {
-		partial.Checks, err = d.requestDocumentGroup(ctx, doc, unit, group, rules, store)
-		if ctx.Err() != nil || (!errors.Is(err, modelTimeout) && !errors.Is(err, modelOutputLimit)) {
+		partial.Checks, err = assess(ctx, group, rules)
+		if !IsReviewTimeout(err) && !errors.Is(err, modelOutputLimit) {
 			return partial.Checks, err
 		}
 		if store != nil {
@@ -123,14 +126,14 @@ func (d *DeepSeek) assessDocumentGroup(ctx context.Context, doc Document, unit U
 			}
 		}
 	}
-	return d.assessDocumentRules(ctx, doc, unit, group, rules, splitKey, store, partial.Checks)
+	return assessSeparateRules(ctx, group, rules, splitKey, store, partial.Checks, assess)
 }
 
-// assessDocumentRules 用途 单独核验仍缺少结果的规则，保留已通过校验的规则检查点。
-// 参数 ctx、doc、unit、group、rules、scope、store、checks 为任务、原件、名录、组、规则、拆分指纹、存储和已有结果。
+// assessSeparateRules 用途 单独核验仍缺少结果的规则，保留已通过校验的规则检查点。
+// 参数 ctx、group、rules、scope、store、checks、assess 为任务、组、规则、拆分指纹、存储、已有结果和模型调用。
 // 返回值 当前组已核验结果及可重试或阻断原因。
-func (d *DeepSeek) assessDocumentRules(ctx context.Context, doc Document, unit Unit,
-	group ruleGroup, rules []Rule, scope string, store ReviewCheckpoints, checks []Result,
+func assessSeparateRules(ctx context.Context, group ruleGroup, rules []Rule, scope string,
+	store ReviewCheckpoints, checks []Result, assess groupedAssessment,
 ) ([]Result, error) {
 	accepted := make(map[string]Result, len(rules))
 	putRuleResults(accepted, checks)
@@ -143,10 +146,7 @@ func (d *DeepSeek) assessDocumentRules(ctx context.Context, doc Document, unit U
 			return orderedRules(accepted, rules), err
 		}
 		group.rules = []string{rule.ID}
-		items, err := assessOneGroup(ctx, store, scope, group, 0, nil,
-			func(callCtx context.Context, single ruleGroup, missing []Rule) ([]Result, error) {
-				return d.requestDocumentGroup(callCtx, doc, unit, single, missing, store)
-			})
+		items, err := assessOneGroup(ctx, store, scope, group, 0, nil, assess)
 		putRuleResults(accepted, items)
 		if err != nil && !recoverableGroupError(err) {
 			return orderedRules(accepted, rules), err
@@ -182,7 +182,7 @@ func (d *DeepSeek) requestDocumentGroup(ctx context.Context, doc Document, unit 
 	if err != nil {
 		return nil, err
 	}
-	wire, err := json.Marshal(completionInput{d.config.Model, d.config.DocumentReasoningEffort,
+	wire, err := json.Marshal(completionInput{d.config.Model, d.reasoningForRules(ReviewingMaterials, rules),
 		d.outputBudget(doc.Kind), []aiMessage{{"system", instructions}, {"user", string(input)}},
 		map[string]string{"type": "json_object"}})
 	if err != nil {
@@ -223,7 +223,8 @@ func selectGroupReviews(reviews []summaryFile, rules []Rule) ([]summaryFile, map
 	refs := make(map[string]bool)
 	scoped := make([]summaryFile, 0, len(reviews))
 	for _, review := range reviews {
-		copy := summaryFile{Name: review.Name, Category: review.Category, attachmentID: review.attachmentID}
+		copy := summaryFile{Name: review.Name, Category: review.Category,
+			attachmentID: review.attachmentID, ScopeID: review.ScopeID}
 		for _, item := range review.Checks {
 			if !slices.ContainsFunc(rules, func(r Rule) bool { return r.ID == item.RuleID }) {
 				continue
@@ -385,57 +386,129 @@ func (guard *serializedReviewCheckpoints) BeforeRequest(ctx context.Context) err
 }
 
 // continueGroups 用途为用当前规则的首轮结论及双方必要依据分组续审。
-// 参数 ctx、file、forms、unit、observations、stage、scope、store 为上下文、首轮材料、备案表、名录、视觉信息、阶段、范围与检查点。
+// 参数 ctx、file、forms、unit、observations、stage、scope、store 为上下文、首轮材料、备案表、名录、视觉信息、阶段、范围与检查点，previous 为已核验项。
 // 返回值 完整续审时合并已证实的独立结论，未覆盖全部规则时返回已保存部分与错误。
 func (d *DeepSeek) continueGroups(ctx context.Context, file reviewedDocument, forms []reviewedDocument,
-	unit Unit, observations []preparedSource, stage, scope string, store ReviewCheckpoints,
+	unit Unit, observations []preparedSource, stage, scope string, store ReviewCheckpoints, previous []Result,
 ) ([]Result, error) {
-	checks, err := assessGroups(ctx, store, scope, nil, nil, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
-		own, truncated := prepareDocumentSources(file.doc, &group)
-		observed := selectGroupSources(observations, group, nil)
-		last, allSources := comparisonInput(own, observed, forms)
-		last.RuleGroup, last.Rules = group.id, rules
-		var needed map[string]bool
-		last.FormReviews, needed = selectGroupReviews(last.FormReviews, rules)
-		for _, source := range own {
-			needed[source.Prompt.ID] = true
-		}
-		for _, fact := range last.FormFacts {
-			needed[fact.SourceID] = true
-		}
-		sources := selectGroupSources(allSources, group, needed)
-		last.Sources = sourcePrompts(sources)
-		wire, err := d.groupFollowupWire(file, group, rules, unit, own, truncated, last)
-		if err != nil {
-			return nil, err
-		}
-		var results []Result
-		err = d.runConversationRequest(callCtx, stage, wire, store, func(raw []byte) (bool, error) {
-			var validationErr error
-			results, validationErr = validateFollowupRules(raw, sources, len(forms) > 0, rules)
-			return hasInvalidReviewEvidence(results), validationErr
+	accepted := make(map[string]Result, len(catalog))
+	putRuleResults(accepted, previous)
+	remaining := slices.DeleteFunc(Rules(), func(rule Rule) bool { return accepted[rule.ID].RuleID != "" })
+	if len(remaining) == 0 {
+		return preserveInitialChecks(file.checks, orderedRules(accepted, catalog)), nil
+	}
+	checks, err := assessGroups(ctx, store, scope, remaining, nil,
+		func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
+			return assessSplittableGroup(callCtx, group, rules, scope, store,
+				func(ctx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
+					return d.requestFollowupGroup(ctx, file, forms, unit, observations, stage, store, group, rules)
+				})
 		})
-		return results, err
-	})
+	putRuleResults(accepted, checks)
+	checks = orderedRules(accepted, catalog)
 	if err != nil {
 		return checks, err
 	}
 	return preserveInitialChecks(file.checks, checks), nil
 }
 
-// groupFollowupWire 用途为重建只包含当前规则的 user、assistant 和续审上下文。
-// 参数 file、group、rules、unit 为单件结论、规则组、待审规则和名录，
-// own、truncated、last 为原件依据、正文截断标记和续审输入。
+// requestFollowupGroup 用途 用当前待核规则、单件结论和双方相关原文进行一组续审。
+// 参数 ctx、file、forms、unit、observations、stage、store 为批次资料及状态，group、rules 为实际请求范围。
+// 返回值 经过原件复核的结果和请求错误。
+func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocument, forms []reviewedDocument,
+	unit Unit, observations []preparedSource, stage string, store ReviewCheckpoints,
+	group ruleGroup, rules []Rule,
+) ([]Result, error) {
+	group.rules = slices.DeleteFunc(slices.Clone(group.rules), func(id string) bool {
+		return !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == id })
+	})
+	if len(group.rules) == 1 {
+		group.keywords = followupRuleKeywords(group.rules[0], group.keywords)
+	}
+	own, truncated := prepareDocumentSources(file.doc, &group)
+	observed := selectGroupSources(observations, group, nil)
+	last, allSources := comparisonInput(own, observed, forms)
+	last.RuleGroup, last.Rules = group.id, rules
+	var needed map[string]bool
+	last.FormReviews, needed = selectGroupReviews(last.FormReviews, rules)
+	for _, source := range own {
+		needed[source.Prompt.ID] = true
+	}
+	last.FormFacts = slices.DeleteFunc(last.FormFacts, func(fact reviewedFact) bool {
+		return !followupFactRelevant(fact.Field, group.rules)
+	})
+	for _, fact := range last.FormFacts {
+		needed[fact.SourceID] = true
+	}
+	sources := selectGroupSources(allSources, group, needed)
+	last.Sources = sourcePrompts(sources)
+	body, err := json.Marshal(last)
+	if err != nil {
+		return nil, err
+	}
+	wire, err := d.followupWire(file, &group, rules, unit, own, truncated, body, stage)
+	if err != nil {
+		return nil, err
+	}
+	var results []Result
+	err = d.runConversationRequest(ctx, stage, wire, store, func(raw []byte) (bool, error) {
+		var validationErr error
+		results, validationErr = validateFollowupRules(raw, sources, len(forms) > 0, rules)
+		return hasInvalidReviewEvidence(results), validationErr
+	})
+	return results, err
+}
+
+// followupRuleKeywords 用途 单项续审时只检索该规则所需字段和必要关联内容。
+// 参数 id 为待审规则，keywords 为未单独配置取证范围的规则使用的组内词。
+// 返回值 原件选段使用的字段名和关联词。
+func followupRuleKeywords(id string, keywords []string) []string {
+	switch id {
+	case "object_number":
+		return slices.Concat(labels["object"], labels["current_count"], labels["total_count"])
+	case "system_and_unit":
+		return slices.Concat(labels["system"], labels["unit"], labels["district_code"], labels["credit"], labels["relation"])
+	case "classification_date":
+		return slices.Concat(labels["classification_date"], labels["commission_date"], labels["form_filled_date"],
+			[]string{"建设年月", "评审日期", "报告落款", "投运时间"})
+	case "responsible_person":
+		return slices.Concat(labels["person"], []string{"网络安全责任部门", "联系人", "专家签字"})
+	case "responsible_entity":
+		return slices.Concat(labels["responsible"], labels["maintenance"], []string{"运行维护", "安全主管", "定级责任", "委托"})
+	case "seals":
+		return slices.Concat(labels["seal"], []string{"签章", "签字", "用章", "盖章", "公章"})
+	}
+	return keywords
+}
+
+// followupFactRelevant 用途 保留对象关联字段及当前规则需要的备案表实填值。
+// 参数 field 为已核验字段，rules 为本轮审核规则。
+// 返回值 字段属于本轮核对范围时为真。
+func followupFactRelevant(field string, rules []string) bool {
+	switch field {
+	case "object", "system":
+		return true
+	case "unit":
+		return slices.Contains(rules, "system_and_unit") || slices.Contains(rules, "responsible_entity") ||
+			slices.Contains(rules, "filing_certificate")
+	case "classification_date", "commission_date", "form_filled_date":
+		return slices.Contains(rules, "classification_date")
+	case "level":
+		return slices.Contains(rules, "protection_level") || slices.Contains(rules, "seals")
+	}
+	return false
+}
+
+// followupWire 用途为重建仅发送一次原文依据的续审会话。
+// 参数 file、group、rules、unit、own、truncated、body、stage 为单件结论、范围、名录、原件、本轮证据及审核阶段。
 // 返回值 官方多轮 JSON 格式的请求或编码错误。
-func (d *DeepSeek) groupFollowupWire(file reviewedDocument, group ruleGroup, rules []Rule, unit Unit,
-	own []preparedSource, truncated bool, last reviewFollowup,
+func (d *DeepSeek) followupWire(file reviewedDocument, group *ruleGroup, rules []Rule, unit Unit,
+	own []preparedSource, truncated bool, body []byte, stage string,
 ) ([]byte, error) {
 	initial, err := json.Marshal(struct {
-		Rules     []Rule         `json:"rules"`
-		Unit      Unit           `json:"unit"`
-		Sources   []promptSource `json:"sources"`
-		Truncated bool           `json:"textExcerptTruncated,omitempty"`
-	}{rules, maskedUnit(unit), sourcePrompts(own), truncated})
+		Unit      Unit `json:"unit"`
+		Truncated bool `json:"textExcerptTruncated,omitempty"`
+	}{maskedUnit(unit), truncated})
 	if err != nil {
 		return nil, err
 	}
@@ -446,17 +519,16 @@ func (d *DeepSeek) groupFollowupWire(file reviewedDocument, group ruleGroup, rul
 	if err != nil {
 		return nil, err
 	}
-	body, err := json.Marshal(last)
-	if err != nil {
-		return nil, err
-	}
 	specialty := documentSpecialtyPrompt(file.doc.Kind)
-	if file.doc.Kind == report {
-		specialty = reportPromptForGroup(group)
+	if group != nil && file.doc.Kind == report {
+		specialty = reportPromptForGroup(*group)
 	}
-	instructions := groupedSystemPrompt(auditSystemPrompt + documentReviewPrompt + specialty + followupPrompt)
+	instructions := auditSystemPrompt + documentReviewPrompt + specialty + followupPrompt
+	if group != nil {
+		instructions = groupedSystemPrompt(instructions)
+	}
 	messages := []aiMessage{{"system", instructions}, {"user", string(initial)},
 		{"assistant", string(previous)}, {"user", string(body)}}
-	return json.Marshal(completionInput{d.config.Model, d.config.DocumentReasoningEffort,
+	return json.Marshal(completionInput{d.config.Model, d.reasoningForRules(stage, rules),
 		d.outputBudget(file.doc.Kind), messages, map[string]string{"type": "json_object"}})
 }

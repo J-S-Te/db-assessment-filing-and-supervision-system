@@ -37,6 +37,46 @@ ensure_word_preview_runtime() {
   soffice --version || fail 'LibreOffice Writer 的 soffice 无法启动'
 }
 
+# 用途 为裸机发布节点准备 Tesseract 及拓扑图识别所需语料。
+# 参数 无，先复用现有安装，缺少组件时从发行版仓库补齐。
+# 返回值 安装并核实中英文语料后返回 0，否则中止发布。
+ensure_topology_ocr_runtime() {
+  local languages pid runtime_dir service_path tessdata_prefix
+  local -a ocr_env=("PATH=$PATH" LANG=C LC_ALL=C)
+  runtime_dir=.
+  if systemctl is-active --quiet "$service"; then
+    pid=$(systemctl show "$service" -p MainPID --value) || pid=""
+    if [[ "$pid" =~ ^[1-9][0-9]*$ && -r "/proc/$pid/environ" ]]; then
+      runtime_dir="/proc/$pid/cwd"
+      service_path=$(tr '\0' '\n' < "/proc/$pid/environ" |
+        sed -n 's/^PATH=//p') || service_path=""
+      tessdata_prefix=$(tr '\0' '\n' < "/proc/$pid/environ" |
+        sed -n 's/^TESSDATA_PREFIX=//p') || tessdata_prefix=""
+      [[ -n "$service_path" ]] && ocr_env[0]="PATH=$service_path"
+      if [[ -n "$tessdata_prefix" ]]; then
+        ocr_env+=("TESSDATA_PREFIX=$tessdata_prefix")
+      fi
+    fi
+  fi
+
+  if languages=$(cd -- "$runtime_dir" && env -i "${ocr_env[@]}" timeout 5s \
+      tesseract --list-langs 2>/dev/null) &&
+    grep -Fxq chi_sim <<<"$languages" && grep -Fxq eng <<<"$languages"; then
+    return 0
+  fi
+
+  echo '服务器缺少 Tesseract 或中英文语料，安装拓扑 OCR 运行时'
+  apt-get -o Acquire::Retries=2 update || fail '无法更新 Tesseract 软件包索引'
+  DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y \
+    --no-install-recommends tesseract-ocr tesseract-ocr-chi-sim \
+    tesseract-ocr-eng || fail '无法安装 Tesseract 及中英文语料'
+
+  languages=$(cd -- "$runtime_dir" && env -i "${ocr_env[@]}" timeout 5s \
+    tesseract --list-langs 2>/dev/null) || fail 'Tesseract 安装后无法读取语言列表'
+  grep -Fxq chi_sim <<<"$languages" && grep -Fxq eng <<<"$languages" ||
+    fail 'Tesseract 安装后仍缺少中英文语料'
+}
+
 # 用途 选用 Ubuntu 网卡上配置的私有 IPv4 地址和前缀。
 # 参数 无，优先选与 Gitea 通信的网卡，其次使用默认路由。
 # 返回值 内网地址及前缀，无法唯一识别且无适用路由时返回非零。
@@ -148,7 +188,7 @@ EOF
 
 # 用途 记录已上线服务是否具备本机拓扑文字识别所需的中英文语料。
 # 参数 $1 为服务进程 ID，$2 为服务进程的 PATH。
-# 返回值 无，识别工具缺失时记录实际状态，保留预审的文字审核能力。
+# 返回值 中英文语料可用时返回 0，否则输出故障并返回非零。
 report_topology_ocr_runtime() {
   local prefix languages
   local -a ocr_env=("PATH=$2" LANG=C LC_ALL=C)
@@ -156,12 +196,29 @@ report_topology_ocr_runtime() {
   if [[ -n "$prefix" ]]; then
     ocr_env+=("TESSDATA_PREFIX=$prefix")
   fi
-  if languages=$(env -i "${ocr_env[@]}" timeout 5s tesseract --list-langs 2>/dev/null) &&
+  if languages=$(cd -- "/proc/$1/cwd" && env -i "${ocr_env[@]}" timeout 5s \
+      tesseract --list-langs 2>/dev/null) &&
     grep -Fxq chi_sim <<<"$languages" && grep -Fxq eng <<<"$languages"; then
     printf '%s\n' '本机拓扑 OCR 可用，已确认中英文语料。'
+    return 0
   else
     printf '%s\n' '本机拓扑 OCR 暂不可用，请核对 Tesseract 及中英文语料。' >&2
+    return 1
   fi
+}
+
+# 用途 核实重启后的实际服务进程可访问 Tesseract 和所需语料。
+# 参数 无，读取当前服务进程 ID、PATH 及可选语料路径。
+# 返回值 OCR 可用时返回 0，否则回滚本次发布。
+verify_topology_ocr_runtime() {
+  local pid service_path
+  pid=$(systemctl show "$service" -p MainPID --value) || fail '无法读取 OCR 服务进程'
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || fail 'OCR 服务进程尚未启动'
+  service_path=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^PATH=//p') ||
+    fail '无法读取 OCR 服务 PATH'
+  [[ -n "$service_path" ]] || fail 'OCR 服务 PATH 为空'
+  report_topology_ocr_runtime "$pid" "$service_path" ||
+    fail '发布节点缺少本机拓扑 OCR 所需的中英文语料'
 }
 
 # 用途 检查本次构建的进程、数据库和前端首页均可用。
@@ -195,7 +252,6 @@ check_release() {
     cmp -s "$transaction/index" "$web/index.html" &&
     curl "${scheme_check[@]}" --noproxy '*' -fsS --max-time 3 "$endpoint$entry" -o "$transaction/entry" 2>/dev/null &&
     cmp -s "$transaction/entry" "$web$entry" || return 1
-  report_topology_ocr_runtime "$pid" "$service_path"
 }
 
 # 用途 发布失败时恢复原有业务进程和前端配置，并清理本次临时文件。
@@ -255,6 +311,7 @@ if [[ -n "$repository" ]]; then
   fi
 fi
 ensure_word_preview_runtime
+ensure_topology_ocr_runtime
 transaction=$(mktemp -d "$root/.deploy.XXXXXX")
 switched=0
 previously_active=0
@@ -328,6 +385,7 @@ systemctl restart "$service"
 
 for attempt in {1..30}; do
   if check_release; then
+    verify_topology_ocr_runtime
     if (( managed_database == 1 )); then
       systemctl enable "$service"
     fi

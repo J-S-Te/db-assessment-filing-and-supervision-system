@@ -166,8 +166,7 @@ func filingDateFieldAt(doc Document, index int) (string, *value) {
 		return "", nil
 	}
 	_, raw, quote := fieldAt(doc.Lines, index, auditFieldLabels)
-	return key, &value{raw, Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
-		Location: line.Location, Quote: evidenceQuote(quote)}}
+	return key, &value{raw, doc.evidenceAt(line.Location, evidenceQuote(quote))}
 }
 
 // checkFilingDatePair 用途 按日比较同一对象的定级时间和填表日期。

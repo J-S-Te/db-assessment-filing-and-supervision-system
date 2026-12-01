@@ -30,6 +30,7 @@ import (
 	"grade-business/internal/dashboard"
 	"grade-business/internal/directory"
 	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingpolicy"
 	"grade-business/internal/hazards"
 	"grade-business/internal/httpx"
 	"grade-business/internal/implementations"
@@ -406,31 +407,21 @@ func materialSource(records *cases.Service) precheck.Source {
 func materialContent(records *cases.Service, model *filingaudit.DeepSeek) precheck.ContentSource {
 	return func(ctx context.Context, id string, materials []precheck.Material) ([]filingaudit.Document, filingaudit.Unit, error) {
 		topologyBudget := 3
+		// 每次解析后可能立即对同一原件取证；下一个原件始终替换前次锚点。
+		var originals []filingaudit.Line
 		return records.FilingAuditContent(ctx, id, materials, func(ctx context.Context,
 			doc filingaudit.Document, name string, source io.ReaderAt, size int64,
 		) (filingaudit.Document, error) {
+			originals = nil
 			lines, err := filingaudit.Parse(ctx, name, source, size, reportextract.FilingPDFText)
 			doc.Lines = lines
-			if err == nil && doc.Kind == "classification_report" {
-				doc.LocalTopologyText = readLocalTopologyText(ctx, lines, source, size, &topologyBudget)
-			}
-			images := model.ApprovedVisualImages(ctx, source, size, func(ctx context.Context, region filingaudit.VisionRegion) (filingaudit.Image, bool) {
-				image, ok := filingVisionImage(ctx, name, source, size, region)
-				if location := filingaudit.FilingTopologyImageLocation(lines, region.WordImage); ok && location != "" {
-					image.Topology, image.Location = true, location+" · "+image.Location
-				}
-				if doc.Kind == "filing_form" && region.RuleID == "filing_certificate" && ok {
-					if technology, location := filingaudit.FilingCertificateImageLocation(lines, region.WordImage); technology != "" {
-						image.CertificateTechnology, image.Location = technology, location+" · "+image.Location
-					}
-				}
-				return image, ok
-			})
-			if len(images) > 0 {
-				doc.Images = images
-				return doc, nil
+			if err == nil && doc.Kind == filingpolicy.DirectDocumentKind {
+				originals = lines
 			}
 			return doc, err
+		}, func(ctx context.Context, docs []filingaudit.Document, name string, source io.ReaderAt, size int64) {
+			readFilingEvidence(ctx, docs, originals, name, source, size, model, &topologyBudget)
+			originals = nil
 		})
 	}
 }

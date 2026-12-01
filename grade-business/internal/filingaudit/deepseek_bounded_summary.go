@@ -228,7 +228,7 @@ func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
 	sources []preparedSource, rules []Rule, store ReviewCheckpoints,
 ) ([]Result, error) {
 	instructions := groupedSystemPrompt(auditSystemPrompt + summaryPromptForRules(rules))
-	wire, err := json.Marshal(completionInput{d.config.Model, d.config.ReasoningEffort,
+	wire, err := json.Marshal(completionInput{d.config.Model, d.reasoningForRules(SummarizingReview, rules),
 		d.outputBudget(SummarizingReview), []aiMessage{{"system", instructions}, {"user", string(input)}},
 		map[string]string{"type": "json_object"}})
 	if err != nil {
@@ -257,7 +257,7 @@ func summaryMaterialSources(sources []preparedSource, files []summaryFile, rules
 	return slices.DeleteFunc(slices.Clone(sources), func(source preparedSource) bool {
 		return !needed[source.Prompt.ID] && !slices.ContainsFunc(files, func(file summaryFile) bool {
 			return file.attachmentID == source.Ref.AttachmentID && file.Name == source.Prompt.File &&
-				file.Category == source.Prompt.Category
+				file.Category == source.Prompt.Category && file.ScopeID == source.Ref.ScopeID
 		})
 	})
 }

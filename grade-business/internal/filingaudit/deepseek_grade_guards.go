@@ -126,7 +126,7 @@ func verifiedGradeDefect(issue string, sources []preparedSource) string {
 	var lines []Line
 	floor := ""
 	for _, source := range sources {
-		if source.Ref.AttachmentID != first.AttachmentID || source.Ref.FileName != first.FileName {
+		if source.Ref.materialKey() != first.materialKey() {
 			return ""
 		}
 		if source.Ref.Kind != "" || source.Prompt.Matrix != nil {

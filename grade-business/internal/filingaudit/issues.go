@@ -61,7 +61,8 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 		for _, gap := range coverage.Gaps {
 			issue := Issue{Kind: "coverage", Status: "pending", Source: "coverage", Message: gap.Reason}
 			if gap.AttachmentID != "" {
-				issue.Evidence = []Evidence{{AttachmentID: gap.AttachmentID, FileName: gap.FileName, Location: gap.Location}}
+				issue.Evidence = []Evidence{{AttachmentID: gap.AttachmentID, FileName: gap.FileName,
+					ScopeID: gap.ScopeID, Location: gap.Location}}
 			}
 			appendIssue(issue)
 		}
@@ -149,6 +150,7 @@ func skipIssueLine(line string) bool {
 	return IsIncompleteRuleMessage(line) || strings.HasPrefix(line, "怎么处理") ||
 		strings.HasPrefix(line, "【建议") || strings.HasPrefix(line, "【已核对】") ||
 		strings.HasPrefix(line, "建议：") || strings.HasPrefix(line, "已在本机识别拓扑图中的文字标签") ||
+		strings.HasPrefix(line, topologyLocalReadSummary) ||
 		strings.HasSuffix(line, " · "+topologyStatusText(topologyObserved))
 }
 
@@ -171,6 +173,9 @@ func IdentifyIssue(issue Issue) Issue {
 	parts := []string{issue.RuleID, issue.Code, issue.Field, issue.Subject, issue.Place, issue.Kind, issue.Message}
 	for _, evidence := range issue.Evidence {
 		parts = append(parts, evidence.AttachmentID, evidence.FileName, evidence.Location, evidence.Quote)
+		if evidence.ScopeID != "" {
+			parts = append(parts, evidence.ScopeID)
+		}
 	}
 	issue.ID = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(parts, "\x00"))))
 	return issue

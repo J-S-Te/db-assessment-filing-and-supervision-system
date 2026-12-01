@@ -191,7 +191,7 @@ func (d *DeepSeek) requestBodyWithWindow(sources []preparedSource, unit Unit, ki
 		return nil, err
 	}
 	parts := []aiContent{{Type: "text", Text: string(text)}}
-	return json.Marshal(completionInput{d.config.Model, d.config.DocumentReasoningEffort, d.outputBudget(kind),
+	return json.Marshal(completionInput{d.config.Model, d.reasoningForRules(ReviewingMaterials, documentRules(kind)), d.outputBudget(kind),
 		[]aiMessage{{"system", instructions}, {"user", parts}}, map[string]string{"type": "json_object"}})
 }
 
@@ -244,9 +244,13 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 	request.Header.Set("Content-Type", "application/json")
 	stage, _ := ctx.Value(usageStageKey).(string)
 	usage := Usage{Model: d.config.Model, Stage: stage, Outcome: "transport_error"}
-	usage.ReasoningEffort = d.config.DocumentReasoningEffort
-	if stage == SummarizingReview {
-		usage.ReasoningEffort = d.config.ReasoningEffort
+	var requestSettings struct {
+		ReasoningEffort string `json:"reasoning_effort"`
+	}
+	_ = json.Unmarshal(body, &requestSettings)
+	usage.ReasoningEffort = requestSettings.ReasoningEffort
+	if usage.ReasoningEffort == "" {
+		usage.ReasoningEffort = "high" // 未指定档位的请求使用 DeepSeek 的默认思考强度。
 	}
 	started := time.Now()
 	if observe, _ := ctx.Value(usageObserverKey).(func(context.Context, Usage)); observe != nil {
@@ -369,11 +373,12 @@ func readDeepSeekCompletion(body io.Reader, usage *Usage) ([]byte, error) {
 }
 
 // validateAIItems 验证逐项、唯一、合法状态并使用本次输入恢复真实出处。
-// 参数 raw、sources 为模型最终 JSON 及已经发送的依据表。
+// 参数 raw、sources 为模型最终 JSON 及已经发送的依据表，allowPartial 为是否允许缺项续审。
 // 返回值 仅含可信出处的规范化结论，或结构错误。
-func validateAIItems(raw []byte, sources []preparedSource) ([]Result, error) {
-	var response struct{ Items []aiItem }
-	if json.Unmarshal(raw, &response) != nil || len(response.Items) != len(catalog) {
+func validateAIItems(raw []byte, sources []preparedSource, allowPartial bool) ([]Result, error) {
+	var response struct{ Items *[]aiItem }
+	if json.Unmarshal(raw, &response) != nil || response.Items == nil ||
+		len(*response.Items) > len(catalog) || (!allowPartial && len(*response.Items) != len(catalog)) {
 		return nil, errors.New("DeepSeek 返回的检查项数不正确")
 	}
 	index := make(map[string]preparedSource, len(sources))
@@ -381,17 +386,13 @@ func validateAIItems(raw []byte, sources []preparedSource) ([]Result, error) {
 		index[source.Prompt.ID] = source
 	}
 	items := make(map[string]Result, len(catalog))
-	for _, item := range response.Items {
+	for _, item := range *response.Items {
 		if !HasRule(item.RuleID) || items[item.RuleID].RuleID != "" {
 			return nil, errors.New("DeepSeek 返回未知或重复的检查项")
 		}
 		items[item.RuleID] = verifiedAIItem(item, index)
 	}
-	results := make([]Result, 0, len(catalog))
-	for _, rule := range catalog {
-		results = append(results, items[rule.ID])
-	}
-	return results, nil
+	return orderedRules(items, catalog), nil
 }
 
 // verifiedAIItem 保证通过或不通过只能基于可定位证据。

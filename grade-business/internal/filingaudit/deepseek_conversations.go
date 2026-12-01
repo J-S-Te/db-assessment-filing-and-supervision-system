@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -64,11 +65,12 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 			checks, err := d.followupDocument(ctx, file, forms, unit, store, func(stage string) error {
 				return progress(stage, batch.Materials, len(files))
 			})
-			if err != nil {
-				return err
-			}
 			if kind == report && len(forms) != 0 {
 				guardReportedLevelComparison(checks, append(forms, file))
+			}
+			if err != nil {
+				files[index].checks = retainFollowupChecks(file, checks)
+				return err
 			}
 			files[index].checks = checks
 			previous := batch.Materials[index]
@@ -78,6 +80,21 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 		}
 	}
 	return d.observeSupplementalMaterials(ctx, files, progress, batch, store)
+}
+
+// retainFollowupChecks 用途 补跑中断时保留已核验结果和未参与续审的单件结论。
+// 参数 file 为首轮材料及审核结果，updates 为本轮已取得的续审结果。
+// 返回值 用于不完整批次汇总的规则结论。
+func retainFollowupChecks(file reviewedDocument, updates []Result) []Result {
+	if len(updates) == 0 {
+		return file.checks
+	}
+	retained := make(map[string]Result, len(file.checks))
+	for _, check := range file.checks {
+		retained[check.RuleID] = check
+	}
+	putRuleResults(retained, preserveInitialChecks(file.checks, updates))
+	return orderedRules(retained, documentRules(file.doc.Kind))
 }
 
 // observeSupplementalMaterials 给终审补充辅助原件中已获授权的签章等可见依据。
@@ -163,40 +180,60 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	if err := progress(stage); err != nil {
 		return nil, err
 	}
-	scope, err := fingerprint(checkpointProtocol, "continuation", key, observations)
+	legacyScope, err := fingerprint(checkpointProtocol, "continuation", key, observations)
 	if err != nil {
 		return nil, err
 	}
-	useGroups, err := useGroupedReview(ctx, store, scope, groupInitialReview(file.doc))
+	scope := legacyScope
+	if len(forms) > 0 {
+		// 新增可核验的原文或图像证据需要重新审核，单纯的批注变化可继续复用。
+		formDocs := make([]Document, 0, len(forms))
+		for _, upstream := range forms {
+			formDocs = append(formDocs, upstream.doc)
+		}
+		_, formSources := summarySources(forms)
+		scope, err = fingerprint(checkpointProtocol, "cross-material", d.Profile(), followupPrompt,
+			Rules(), file.doc, formDocs, observations, formSources, unit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var partial BatchResult
+	var resumed bool
+	if len(forms) > 0 && store != nil {
+		partial, resumed, err = store.Load(ctx, scope)
+		if err != nil {
+			return nil, err
+		}
+		if !resumed {
+			partial, resumed, err = restoreLegacyComparison(ctx, legacyScope, scope, store)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	legacyComparison := len(forms) > 0 && (strings.EqualFold(path.Ext(file.doc.FileName), ".doc") ||
+		slices.ContainsFunc(forms, func(form reviewedDocument) bool {
+			return strings.EqualFold(path.Ext(form.doc.FileName), ".doc")
+		}))
+	useGroups, err := useGroupedReview(ctx, store, scope, resumed || legacyComparison || groupInitialReview(file.doc))
 	if err != nil {
 		return nil, err
 	}
 	if useGroups {
-		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store)
+		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, partial.Checks)
 	}
 	own, truncated := prepareAISources(file.doc)
-	initial, err := d.requestBody(own, unit, file.doc.Kind, truncated)
-	if err != nil {
-		return nil, err
-	}
-	var request completionInput
-	if err := json.Unmarshal(initial, &request); err != nil {
-		return nil, err
-	}
-	previous, err := json.Marshal(struct {
-		Items []aiItem `json:"items"`
-	}{historyItems(file.checks, own)})
-	if err != nil {
-		return nil, err
-	}
 	inputs, sources := comparisonInput(own, observations, forms)
+	inputs.Rules = catalog
 	body, err := json.Marshal(inputs)
 	if err != nil {
 		return nil, err
 	}
-	request.Messages[0].Content = auditSystemPrompt + documentReviewPrompt + documentSpecialtyPrompt(file.doc.Kind) + followupPrompt
-	request.Messages = append(request.Messages, aiMessage{"assistant", string(previous)}, aiMessage{"user", string(body)})
-	wire, err := json.Marshal(request)
+	if len(forms) > 0 && len(body) > 24<<10 {
+		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, nil)
+	}
+	wire, err := d.followupWire(file, nil, catalog, unit, own, truncated, body, stage)
 	if err != nil {
 		return nil, err
 	}
@@ -206,13 +243,58 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		checks, validationErr = validateFollowup(raw, sources, len(forms) > 0)
 		return hasInvalidReviewEvidence(checks), validationErr
 	})
-	if ctx.Err() == nil && (errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout)) {
-		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store)
+	if len(forms) > 0 && (err == nil || recoverableGroupError(err) || IsReviewTimeout(err)) {
+		accepted := make(map[string]Result, len(checks))
+		putRuleResults(accepted, checks)
+		partial.Checks = orderedRules(accepted, catalog)
+		partial.Coverage = &Coverage{Status: "partial", RuleExecutions: ruleExecutions(catalog, checks)}
+		if len(accepted) == len(catalog) {
+			partial.Coverage.Status = "complete"
+		}
+		if store != nil {
+			if saveErr := store.Save(ctx, scope, partial); saveErr != nil {
+				return nil, saveErr
+			}
+		}
+		if ctx.Err() == nil && (err != nil || len(accepted) != len(catalog)) {
+			return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, partial.Checks)
+		}
+	}
+	if len(forms) == 0 && ctx.Err() == nil && (errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout)) {
+		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, nil)
 	}
 	if err != nil {
-		return nil, err
+		return checks, err
 	}
 	return preserveInitialChecks(file.checks, checks), nil
+}
+
+// restoreLegacyComparison 用途 旧版按完整续审输入保存的规则组在同一证据范围下继续复用。
+// 参数 ctx 为任务上下文，legacyScope、scope 为新旧比对指纹，store 为当前备案批次的检查点。
+// 返回值 已核验的规则组结果、是否曾执行分组及读取或持久化错误。
+func restoreLegacyComparison(ctx context.Context, legacyScope, scope string,
+	store ReviewCheckpoints,
+) (BatchResult, bool, error) {
+	grouped, err := useGroupedReview(ctx, store, legacyScope, false)
+	if err != nil || !grouped {
+		return BatchResult{}, false, err
+	}
+	accepted := make(map[string]Result, len(catalog))
+	for _, group := range auditRuleGroups {
+		key, err := ruleGroupCheckpointKey(legacyScope, group)
+		if err != nil {
+			return BatchResult{}, false, err
+		}
+		cached, hit, err := store.Load(ctx, key)
+		if err != nil {
+			return BatchResult{}, false, err
+		}
+		if hit {
+			putRuleResults(accepted, cached.Checks)
+		}
+	}
+	partial := BatchResult{Checks: orderedRules(accepted, catalog)}
+	return partial, true, store.Save(ctx, scope, partial)
 }
 
 // comparisonInput 用途为设定续审输入，并为备案表来源分配与报告互不冲突的编号。
@@ -260,8 +342,8 @@ func verifiedFormFacts(forms []reviewedDocument, sources []preparedSource) []rev
 				continue
 			}
 			i := slices.IndexFunc(sources, func(source preparedSource) bool {
-				return source.Ref.Kind != "image" && source.Ref.AttachmentID == value.source.AttachmentID &&
-					source.Ref.FileName == value.source.FileName && source.Ref.Location == value.source.Location &&
+				return source.Ref.Kind != "image" && source.Ref.materialKey() == value.source.materialKey() &&
+					source.Ref.Location == value.source.Location &&
 					strings.Contains(source.Prompt.Text, normalized)
 			})
 			if i >= 0 {
@@ -285,7 +367,7 @@ func historyItems(checks []Result, sources []preparedSource) []aiItem {
 		for _, evidence := range check.Evidence {
 			quote := maskPersonalData(evidence.Quote)
 			index := slices.IndexFunc(sources, func(source preparedSource) bool {
-				return source.Ref.AttachmentID == evidence.AttachmentID && source.Ref.FileName == evidence.FileName &&
+				return source.Ref.materialKey() == evidence.materialKey() &&
 					source.Ref.Location == evidence.Location && quote != "" && strings.Contains(source.Prompt.Text, quote)
 			})
 			if index >= 0 {
@@ -316,7 +398,7 @@ func validateFollowupRules(raw []byte, sources []preparedSource, cross bool, rul
 	var checks []Result
 	var err error
 	if rules == nil {
-		checks, err = validateAIItems(raw, own)
+		checks, err = validateAIItems(raw, own, cross)
 	} else {
 		checks, err = validateScopedItems(raw, own, rules)
 	}
@@ -373,7 +455,7 @@ func checkedComparison(item aiItem, index map[string]preparedSource) (Result, er
 	if result.Status == "manual" {
 		return result, nil
 	}
-	formSide, reportSide := false, false
+	var formRefs, reportRefs []Evidence
 	cited := 0
 	for _, citation := range item.Evidence {
 		source, known := index[citation.SourceID]
@@ -387,22 +469,44 @@ func checkedComparison(item aiItem, index map[string]preparedSource) (Result, er
 			break
 		}
 		if source.Ref.Kind == "" {
-			formSide = formSide || source.Prompt.Category == form
-			reportSide = reportSide || source.Prompt.Category == report
+			switch source.Prompt.Category {
+			case form:
+				formRefs = append(formRefs, source.Ref)
+			case report:
+				reportRefs = append(reportRefs, source.Ref)
+			}
 		}
 	}
-	if !formSide || !reportSide {
+	if !hasSeparateMaterialSides(formRefs, reportRefs) {
 		result.Status, result.Message = "manual", invalidEvidenceMessage
 	}
 	result.CrossMaterial = result.Status == "fail"
 	return result, nil
 }
 
+// hasSeparateMaterialSides 用途为核实对照确有备案表和定级报告的独立原件依据。
+// 参数 formRefs、reportRefs 为两类材料经校验的原文引用。
+// 返回值 可从两类材料各取一处不同来源的依据时为真。
+func hasSeparateMaterialSides(formRefs, reportRefs []Evidence) bool {
+	for _, formRef := range formRefs {
+		if slices.ContainsFunc(reportRefs, func(reportRef Evidence) bool {
+			return separateMaterialSources(formRef, reportRef)
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
 // preserveInitialChecks 用途为防止续审覆盖已验证的单件缺陷或用无效引用替代有效结论。
 // 参数 initial、updated 为同一材料的前后两轮结果，顺序均来自规则目录。
 // 返回值 合并后的已核验结果。
 func preserveInitialChecks(initial, updated []Result) []Result {
-	for index, check := range initial {
+	for _, check := range initial {
+		index := slices.IndexFunc(updated, func(item Result) bool { return item.RuleID == check.RuleID })
+		if index < 0 {
+			continue
+		}
 		updated[index].findings = mergeReviewFindings(updated[index].findings, check.findings)
 		next := updated[index]
 		if check.Status != "fail" {
@@ -468,15 +572,15 @@ func mergeProvenIssues(primary, other Result) Result {
 
 // sameIssueMaterialScope 用途 区分使用不同原件组合的独立问题。
 // 参数 first、second 为两项结论各自引用的原件。
-// 返回值 两侧引用的附件及归档成员相同时为真。
+// 返回值 两侧引用的附件、归档成员及合订材料范围相同时为真。
 func sameIssueMaterialScope(first, second []Evidence) bool {
-	scope := make(map[[2]string]bool)
+	scope := make(map[materialKey]bool)
 	for _, ref := range first {
-		scope[[2]string{ref.AttachmentID, ref.FileName}] = true
+		scope[ref.materialKey()] = true
 	}
-	matched := make(map[[2]string]bool)
+	matched := make(map[materialKey]bool)
 	for _, ref := range second {
-		key := [2]string{ref.AttachmentID, ref.FileName}
+		key := ref.materialKey()
 		if !scope[key] {
 			return false
 		}

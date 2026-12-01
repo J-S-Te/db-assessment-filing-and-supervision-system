@@ -50,7 +50,7 @@ func TestAuditPackageDetectsOptionalReviewMaterials(t *testing.T) {
 				doc.Lines = []filingaudit.Line{{Text: "其他用途的说明，正文提到专家意见表。"}}
 			}
 			return doc, nil
-		})
+		}, nil)
 	if len(docs) != 4 || !reflect.DeepEqual(parsed[:2], []string{"备案表.pdf", "定级报告.pdf"}) {
 		t.Fatalf("主材料应优先且只有相关辅助材料进入预审：%+v，读取 %v", docs, parsed)
 	}
@@ -91,7 +91,7 @@ func TestAuditPackageKeepsUnclassifiedUnreadableDocument(t *testing.T) {
 				return doc, errors.New("synthetic document reader failure")
 			}
 			return doc, nil
-		})
+		}, nil)
 	if len(docs) != 4 {
 		t.Fatalf("两份辅助附件均应记为覆盖缺口：%+v", docs)
 	}

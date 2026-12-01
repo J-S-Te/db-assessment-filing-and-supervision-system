@@ -124,7 +124,8 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 func (d *DeepSeek) assessDocumentWindow(ctx context.Context, file Document, lines []Line, meta reviewWindow,
 	unit Unit, store ReviewCheckpoints,
 ) (BatchResult, bool, error) {
-	part := Document{AttachmentID: file.AttachmentID, FileName: file.FileName, Kind: file.Kind, Lines: lines}
+	part := Document{AttachmentID: file.AttachmentID, FileName: file.FileName,
+		Kind: file.Kind, ScopeID: file.ScopeID, Lines: lines}
 	sources, truncated := prepareAISources(part)
 	for index := range sources {
 		// 只向模型发送当前分块，服务端仍用同一原件的完整正文复核实际字段。
@@ -140,7 +141,8 @@ func (d *DeepSeek) assessDocumentWindow(ctx context.Context, file Document, line
 	if len(wire) > 240<<10 {
 		return BatchResult{}, true, nil
 	}
-	key, err := fingerprint(checkpointProtocol, "document-window", file.AttachmentID, file.FileName, unit, wire)
+	key, err := materialFingerprint(file.ScopeID, checkpointProtocol, "document-window",
+		file.AttachmentID, file.FileName, unit, wire)
 	if err != nil {
 		return BatchResult{}, truncated, err
 	}

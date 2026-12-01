@@ -54,6 +54,29 @@ func fingerprint(values ...any) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
+// materialFingerprint 用途为区分合订材料的检查点并兼容历史分件指纹。
+// 参数 scopeID 为可选的材料范围标识，values 为原先的核验输入。
+// 返回值 所属范围的摘要或输入编码错误。
+func materialFingerprint(scopeID string, values ...any) (string, error) {
+	if scopeID != "" {
+		values = append(values, scopeID)
+	}
+	return fingerprint(values...)
+}
+
+// summaryFingerprint 用途为绑定合订材料终审检查点及其可信原件出处。
+// 参数 profile、wire、sources 为审核配置、实际输入及按同一编号提交的出处。
+// 返回值 汇总检查点摘要或输入编码错误。
+func summaryFingerprint(profile string, wire []byte, sources []preparedSource) (string, error) {
+	values := []any{checkpointProtocol, "summary", profile, wire}
+	for _, source := range sources {
+		if source.Ref.ScopeID != "" {
+			values = append(values, source.Ref)
+		}
+	}
+	return fingerprint(values...)
+}
+
 // reusableChecks 用途 确认检查项完整，避免复用因模型证据无效而降级的结果。
 // 参数 checks 为原有证据检查完成后的逐项结论。
 // 返回值 允许持久复用时返回真。

@@ -30,6 +30,8 @@ type aiExecution struct {
 	force              bool
 	lease              time.Duration
 	summaryElapsed     time.Duration
+	checkpointRules    map[string]int
+	savedRuleProgress  bool
 	err                error
 }
 
@@ -43,6 +45,9 @@ func (run *aiExecution) Load(ctx context.Context, key string) (filingaudit.Batch
 		run.filing, run.policy, key, run.force, run.job).Scan(&result)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, false, nil
+	}
+	if err == nil {
+		run.observeCheckpointRules(key, result, false)
 	}
 	run.err = err
 	return result, err == nil, err
@@ -65,8 +70,31 @@ func (run *aiExecution) Save(ctx context.Context, key string, result filingaudit
 	if err == nil && tag.RowsAffected() == 0 {
 		err = errAILeaseLost
 	}
+	if err == nil {
+		run.observeCheckpointRules(key, result, true)
+	}
 	run.err = err
 	return err
+}
+
+// observeCheckpointRules 用途 识别当前领取中新入库的有效规则项，避免重复写入重置退避。
+// 参数 key 为检查点指纹，result 为已读取或写入的结果，saved 表示本次写入。
+// 返回值 无，记录本轮可复用结果是否增加。
+func (run *aiExecution) observeCheckpointRules(key string, result filingaudit.BatchResult, saved bool) {
+	if run.checkpointRules == nil {
+		run.checkpointRules = make(map[string]int)
+	}
+	count := 0
+	for _, check := range result.Checks {
+		if check.RuleID != "" && !filingaudit.IsIncompleteRuleMessage(check.Message) &&
+			(check.Status == "manual" || len(check.Evidence) != 0) {
+			count++
+		}
+	}
+	if saved && count > run.checkpointRules[key] {
+		run.savedRuleProgress = true
+	}
+	run.checkpointRules[key] = count
 }
 
 // BeforeRequest 用途 在复用批次和发出付费请求前核对材料版本、规则版本与执行租约。

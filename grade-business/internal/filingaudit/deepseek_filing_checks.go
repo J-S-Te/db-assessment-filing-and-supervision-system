@@ -94,9 +94,9 @@ func citedFilingDocuments(index map[string]preparedSource, refs []Evidence) []Do
 				continue
 			}
 			doc := Document{Kind: source.Prompt.Category, AttachmentID: ref.AttachmentID,
-				FileName: ref.FileName, Lines: source.OriginalText}
+				FileName: ref.FileName, ScopeID: ref.ScopeID, Lines: source.OriginalText}
 			if !slices.ContainsFunc(docs, func(prior Document) bool {
-				return prior.AttachmentID == ref.AttachmentID && prior.FileName == ref.FileName
+				return prior.materialKey() == doc.materialKey()
 			}) {
 				docs = append(docs, doc)
 			}
@@ -108,9 +108,9 @@ func citedFilingDocuments(index map[string]preparedSource, refs []Evidence) []Do
 
 // sameFilingEvidenceDocument 用途 比较两个出处所属的具体原件。
 // 参数 first、second 为审核证据的出处。
-// 返回值 附件及归档成员一致时为真。
+// 返回值 附件、归档成员及合订材料范围一致时为真。
 func sameFilingEvidenceDocument(first, second Evidence) bool {
-	return first.AttachmentID == second.AttachmentID && first.FileName == second.FileName
+	return first.materialKey() == second.materialKey()
 }
 
 // supportsFilingFact 用途 确认证据覆盖被核对字段及必要的对应材料。

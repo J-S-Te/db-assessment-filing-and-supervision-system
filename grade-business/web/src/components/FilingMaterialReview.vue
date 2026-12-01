@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { Download, ListChecks, Quote, RefreshCw } from '@lucide/vue'
 import { api, ApiError, errorText, isAbort } from '../lib/api'
-import { formatTime } from '../lib/domain'
+import { filingAuditScopeLabels, formatTime } from '../lib/domain'
 import type { Attachment, FilingMaterialReview, FilingReviewItem, FilingReviewStatus,
   FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
 import { canPreviewWord, reviewRows, wordEvidenceTarget, wordParagraphKey,
@@ -443,9 +443,10 @@ watch(() => props.checks, () => {
   const chosen = selection.value
   if (!chosen) return
   const current = checks.value.get(chosen.rule)?.evidence?.[chosen.index]
-  const { attachmentId, fileName, location, quote, kind } = chosen.evidence
+  const { attachmentId, fileName, scopeId, location, quote, kind } = chosen.evidence
   if (current?.attachmentId !== attachmentId || current.fileName !== fileName ||
-    current.location !== location || current.quote !== quote || current.kind !== kind) clearCitation()
+    current.scopeId !== scopeId || current.location !== location ||
+    current.quote !== quote || current.kind !== kind) clearCitation()
 })
 onMounted(() => {
   resize = new ResizeObserver(queueHighlights)
@@ -540,7 +541,9 @@ onBeforeUnmount(() => {
                             :data-current-citation="selection?.rule === item.ruleId && selection?.index === index
                               ? '' : undefined"
                             @click="selectEvidence(item.ruleId, index, evidence)">
-                            <strong><Quote :size="14" aria-hidden="true" />{{ evidence.fileName }} · {{ evidence.location }}</strong>
+                            <strong><Quote :size="14" aria-hidden="true" />{{ [evidence.fileName,
+                              evidence.scopeId && filingAuditScopeLabels[evidence.scopeId], evidence.location]
+                              .filter(Boolean).join(' · ') }}</strong>
                             <span>{{ evidence.quote }}</span>
                           </button>
                           <small v-if="selection?.rule === item.ruleId && selection?.index === index && !target"

@@ -96,7 +96,8 @@ func (d *DeepSeek) observeImages(ctx context.Context, doc Document, images []Ima
 func (d *DeepSeek) observeImage(ctx context.Context, doc Document, image Image, ordinal int,
 	store ReviewCheckpoints,
 ) (*preparedSource, error) {
-	key, err := fingerprint(checkpointProtocol, visualPrompt, d.config.Model, d.config.DocumentReasoningEffort, d.config.MaxTokens,
+	key, err := materialFingerprint(doc.ScopeID, checkpointProtocol, visualPrompt,
+		d.config.Model, d.config.DocumentReasoningEffort, d.config.MaxTokens,
 		doc.AttachmentID, doc.FileName, image)
 	if err != nil {
 		return nil, err
@@ -149,7 +150,7 @@ func (d *DeepSeek) readVisualValue(ctx context.Context, image Image, store Revie
 	parts := []visualContent{{Type: "text", Text: "待核对事项：" + image.RuleID + "。" + image.Question},
 		{Type: "image_url", ImageURL: map[string]string{"url": "data:" + image.MIME + ";base64," +
 			base64.StdEncoding.EncodeToString(image.Data), "detail": "original"}}}
-	wire, err := json.Marshal(completionInput{d.config.Model, d.config.DocumentReasoningEffort, d.config.MaxTokens,
+	wire, err := json.Marshal(completionInput{d.config.Model, d.reasoningForRules(ObservingImages, nil), d.config.MaxTokens,
 		[]aiMessage{{"system", visualPrompt}, {"user", parts}}, map[string]string{"type": "json_object"}})
 	if err != nil {
 		return visualObservation{}, err

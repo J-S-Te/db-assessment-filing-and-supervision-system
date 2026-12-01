@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
+import { filingAuditScopeLabels } from '../lib/domain'
 import type { Precheck } from '../lib/domain'
 import { formatPrecheckDuration, precheckProgress, precheckTotalDuration } from '../lib/precheckProgress'
 
@@ -24,6 +25,10 @@ let elapsedTimer: ReturnType<typeof setInterval> | undefined
 const reviewStates = {
   pending: '等待审核', reviewing: '独立审核中', retrying: '正在续审',
   reviewed: '已审核', unreadable: '未读取到可审核内容', failed: 'AI 审核失败',
+}
+const ruleExecutionLabels = {
+  checked: '已检查', issue_found: '发现问题', insufficient_evidence: '证据不足',
+  execution_failed: '执行失败', not_applicable: '不适用',
 }
 const isActive = computed(() => !latest.value?.stale && hasActiveJob.value)
 const activeMaterialCount = computed(() => latest.value?.materialReviews?.filter(item =>
@@ -251,8 +256,10 @@ onBeforeUnmount(() => {
             </span>
           </summary>
           <ul class="finding-list" aria-live="polite">
-            <li v-for="review in latest.materialReviews" :key="review.attachmentId + ':' + review.fileName">
-              <span>{{ review.fileName }} · {{ review.failureReason || reviewStates[review.status] }}</span>
+            <li v-for="review in latest.materialReviews"
+              :key="review.attachmentId + ':' + review.fileName + ':' + (review.scopeId ?? '')">
+              <span>{{ review.fileName }}<template v-if="review.scopeId"> · {{ filingAuditScopeLabels[review.scopeId] }}</template>
+                · {{ review.failureReason || reviewStates[review.status] }}</span>
               <span v-if="review.failedChecks"> · {{ review.failedChecks }} 项异常</span>
               <span v-if="review.manualChecks"> · {{ review.manualChecks }} 项待核实</span>
               <span v-if="review.activeGroup"> · 当前 {{ review.activeGroup }}</span>
@@ -268,12 +275,21 @@ onBeforeUnmount(() => {
             <summary>待核验范围 · {{ latest.coverage.gaps.length }} 处</summary>
             <ul class="finding-list">
               <li v-for="(gap, index) in latest.coverage.gaps" :key="index">
-                <span>{{ [gap.fileName, gap.location, gap.reason].filter(Boolean).join(' · ') }}</span>
+                <span>{{ [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location, gap.reason]
+                  .filter(Boolean).join(' · ') }}</span>
                 <a v-if="gap.attachmentId" class="text-action" :href="attachmentURL(path, gap.attachmentId)">查看材料</a>
               </li>
             </ul>
           </details>
           <p v-else-if="latest.coverage?.status === 'unknown'" class="hint-row">审核覆盖情况待核实，请查看原件。</p>
+          <details v-if="latest.coverage?.ruleExecutions?.length" class="material-checklist">
+            <summary>逐项审核状态</summary>
+            <ul class="finding-list">
+              <li v-for="rule in latest.coverage.ruleExecutions" :key="rule.ruleId">
+                {{ rule.title }} · {{ ruleExecutionLabels[rule.status] }}
+              </li>
+            </ul>
+          </details>
           <details v-if="latest.findings?.length" class="material-checklist">
             <summary>必传材料检查</summary>
             <ul class="finding-list">

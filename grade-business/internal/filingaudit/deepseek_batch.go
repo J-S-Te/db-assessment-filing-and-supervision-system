@@ -133,6 +133,7 @@ message 优先写一句结论，必要时加一条可操作的修改建议。多
 type MaterialReview struct {
 	AttachmentID   string `json:"attachmentId"`
 	FileName       string `json:"fileName"`
+	ScopeID        string `json:"scopeId,omitempty"`
 	Status         string `json:"status"`
 	FailureReason  string `json:"failureReason,omitempty"`
 	FailedChecks   int    `json:"failedChecks,omitempty"`
@@ -164,6 +165,7 @@ type summaryFile struct {
 	attachmentID   string
 	Name           string   `json:"fileName"`
 	Category       string   `json:"category"`
+	ScopeID        string   `json:"scopeId,omitempty"`
 	Checks         []aiItem `json:"checks"`
 	TopologyStatus string   `json:"topologyStatus,omitempty"`
 }
@@ -566,7 +568,8 @@ func (d *DeepSeek) reviewDocument(ctx context.Context, doc Document, unit Unit, 
 // 参数 doc、checks、err 为单件材料、已核验结果和执行错误。
 // 返回值 可存储和展示的单件审核记录。
 func materialOutcome(doc Document, checks []Result, err error) MaterialReview {
-	result := MaterialReview{AttachmentID: doc.AttachmentID, FileName: doc.FileName, Status: "reviewed"}
+	result := MaterialReview{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
+		ScopeID: doc.ScopeID, Status: "reviewed"}
 	switch {
 	case errors.Is(err, ErrNoEvidence):
 		result.Status = "unreadable"
@@ -674,23 +677,22 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 	if err != nil {
 		return nil, err
 	}
-	request, err := json.Marshal(completionInput{d.config.Model, d.config.ReasoningEffort, d.outputBudget(SummarizingReview),
-		[]aiMessage{{"system", instructions + summaryPromptForRules(rules)}, {"user", string(payload)}},
-		map[string]string{"type": "json_object"}})
+	inputSpec := completionInput{d.config.Model, d.config.ReasoningEffort, d.outputBudget(SummarizingReview),
+		[]aiMessage{{"system", instructions + summaryPromptForRules(rules)}, {"user", string(original)}},
+		map[string]string{"type": "json_object"}}
+	// 按原配置计算指纹，让新档位继续复用同一证据的历史终审检查点。
+	scopeWire, err := json.Marshal(inputSpec)
+	if err != nil {
+		return nil, err
+	}
+	inputSpec.ReasoningEffort = d.reasoningForRules(SummarizingReview, rules)
+	inputSpec.Messages[1].Content = string(payload)
+	request, err := json.Marshal(inputSpec)
 	if err != nil {
 		return nil, err
 	}
 	var results []Result
-	scopeWire := request
-	if !slices.Equal(original, payload) {
-		scopeWire, err = json.Marshal(completionInput{d.config.Model, d.config.ReasoningEffort, d.outputBudget(SummarizingReview),
-			[]aiMessage{{"system", instructions + summaryPromptForRules(rules)}, {"user", string(original)}},
-			map[string]string{"type": "json_object"}})
-		if err != nil {
-			return nil, err
-		}
-	}
-	scope, err := fingerprint(checkpointProtocol, "summary", d.Profile(), scopeWire)
+	scope, err := summaryFingerprint(d.Profile(), scopeWire, sources)
 	if err != nil {
 		return nil, err
 	}
@@ -822,7 +824,7 @@ func (d *DeepSeek) completeReview(ctx context.Context, stage string,
 	_, err := d.complete(withUsageStage(ctx, stage), request, func(raw []byte) (bool, error) {
 		var validationErr error
 		if len(rules) == len(catalog) {
-			results, validationErr = validateAIItems(raw, sources)
+			results, validationErr = validateAIItems(raw, sources, false)
 		} else {
 			results, validationErr = validateScopedItems(raw, sources, rules)
 			if validationErr == nil && len(results) != len(rules) {
@@ -846,12 +848,15 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 	var reports []summaryFile
 	var sources []preparedSource
 	index := make(map[Evidence]string)
-	type documentKey struct{ attachment, name string }
-	owners := make(map[documentKey]Document, len(files))
-	matrices := make(map[documentKey]map[string]*matrixCell)
+	owners := make(map[materialKey]Document, len(files))
+	matrices := make(map[materialKey]map[string]*matrixCell)
+	combined := make(map[materialKey]bool)
 	for _, file := range files {
-		key := documentKey{file.doc.AttachmentID, file.doc.FileName}
+		key := file.doc.materialKey()
 		owners[key] = file.doc
+		if key.scopeID != "" {
+			combined[materialKey{attachmentID: key.attachmentID, fileName: key.fileName}] = true
+		}
 		for _, line := range file.doc.Lines {
 			if file.doc.Kind == report && line.Matrix != nil {
 				if matrices[key] == nil {
@@ -862,7 +867,8 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 		}
 	}
 	for _, file := range files {
-		report := summaryFile{attachmentID: file.doc.AttachmentID, Name: maskPersonalData(file.doc.FileName), Category: file.doc.Kind}
+		report := summaryFile{attachmentID: file.doc.AttachmentID, Name: maskPersonalData(file.doc.FileName),
+			Category: file.doc.Kind, ScopeID: file.doc.ScopeID}
 
 		for _, check := range file.checks {
 			if check.RuleID == "assets" {
@@ -872,8 +878,11 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 			for _, ref := range check.Evidence {
 				id, ok := index[ref]
 				if !ok {
-					key := documentKey{ref.AttachmentID, ref.FileName}
-					owner := owners[key]
+					key := ref.materialKey()
+					owner, known := owners[key]
+					if !known && (key.scopeID != "" || combined[key]) {
+						continue
+					}
 					entry := aiSource(len(sources)+1, owner, ref.Location)
 					entry.Prompt.Text = maskPersonalData(ref.Quote)
 					entry.Prompt.Matrix = matrices[key][ref.Location]
@@ -1106,8 +1115,7 @@ func preserveReportGradeConflicts(results []Result, files []reviewedDocument) {
 				}
 				for _, line := range file.doc.Lines {
 					if strings.Contains(line.Text, "表二") && strings.Contains(line.Text, "矩阵") {
-						evidence.addEvidence(Evidence{AttachmentID: file.doc.AttachmentID, FileName: file.doc.FileName,
-							Location: line.Location, Quote: evidenceQuote(line.Text)})
+						evidence.addEvidence(file.doc.evidenceAt(line.Location, evidenceQuote(line.Text)))
 						break
 					}
 				}

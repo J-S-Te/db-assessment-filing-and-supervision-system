@@ -229,8 +229,7 @@ func reportSupervisorNameAt(lines []Line, index int) (string, int, string) {
 // 参数 doc、line 为来源与行，name、quote 为实际姓名和原件文字。
 // 返回值 可用于同对象比对的原件字段。
 func contactValue(doc Document, line Line, name, quote string) value {
-	return value{text: name, source: Evidence{AttachmentID: doc.AttachmentID,
-		FileName: doc.FileName, Location: line.Location, Quote: evidenceQuote(quote)}}
+	return value{text: name, source: doc.evidenceAt(line.Location, evidenceQuote(quote))}
 }
 
 // responsibilityNameKey 用途 归一姓名排版并排除空白、占位和角色名。

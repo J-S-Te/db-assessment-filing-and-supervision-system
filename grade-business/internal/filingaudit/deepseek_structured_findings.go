@@ -151,10 +151,14 @@ func mergeReviewFindings(existing, incoming []reviewFinding) []reviewFinding {
 // 参数 first、second 为两条问题的核验依据。
 // 返回值 即使引用顺序或同位置的摘录不同，实际位置相同也为真。
 func sameIssueEvidenceLocations(first, second []Evidence) bool {
-	locations := func(refs []Evidence) map[[3]string]bool {
-		result := make(map[[3]string]bool)
+	type sourceLocation struct {
+		material materialKey
+		location string
+	}
+	locations := func(refs []Evidence) map[sourceLocation]bool {
+		result := make(map[sourceLocation]bool)
 		for _, ref := range refs {
-			result[[3]string{ref.AttachmentID, ref.FileName, ref.Location}] = true
+			result[sourceLocation{ref.materialKey(), ref.Location}] = true
 		}
 		return result
 	}
@@ -171,7 +175,7 @@ func crossFindingHasDifferentValues(rule string, refs []Evidence) bool {
 			continue
 		}
 		for _, prior := range refs[:i] {
-			if prior.AttachmentID == ref.AttachmentID && prior.FileName == ref.FileName {
+			if !separateMaterialSources(prior, ref) {
 				continue
 			}
 			otherLabel, otherValue := comparableReviewField(rule, prior.Quote)

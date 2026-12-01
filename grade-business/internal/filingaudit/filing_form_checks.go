@@ -24,6 +24,24 @@ type filingFormCell struct {
 	Location string
 }
 
+// scopedFilingFormRow 用途为把原件单元格下标换成当前材料范围内的下标。
+// 参数 row 为原件表格行，locations 为范围内的原始段号索引，lineCount 为范围的行数。
+// 返回值 保留原始出处的独立行。无法完整归属时只保留普通正文。
+func scopedFilingFormRow(row *filingFormRow, locations map[string]int, lineCount int) *filingFormRow {
+	scoped := *row
+	scoped.Cells = slices.Clone(row.Cells)
+	for index := range scoped.Cells {
+		cell := &scoped.Cells[index]
+		start, found := locations[cell.Location]
+		length := cell.End - cell.Line
+		if !found || length < 0 || length > lineCount-start {
+			return nil
+		}
+		cell.Line, cell.End = start, start+length
+	}
+	return &scoped
+}
+
 var tableSixTitle = regexp.MustCompile(`^\s*表六\s*[(（]\s*([0-9]+)\s*[/／]\s*([0-9]+)\s*[)）]\s*数据摸底调查表`)
 
 const filingDataCaptionField = "filing_data_caption"
@@ -265,8 +283,7 @@ func filingCellEvidence(doc Document, cell filingFormCell) Evidence {
 // 参数 doc、line、text 为备案表、实际行和该行可引用的片段。
 // 返回值 对应原件的真实证据。
 func filingLineEvidence(doc Document, line Line, text string) Evidence {
-	return Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
-		Location: line.Location, Quote: evidenceQuote(text)}
+	return doc.evidenceAt(line.Location, evidenceQuote(text))
 }
 
 // preserveFilingFormFindings 将程序能复算的表单问题保留在终审及本地结果。
