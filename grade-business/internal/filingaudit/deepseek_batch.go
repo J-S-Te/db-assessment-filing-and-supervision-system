@@ -145,10 +145,11 @@ type MaterialReview struct {
 
 // BatchResult 承载同一次审核的原件处理记录和终审结论。
 type BatchResult struct {
-	Materials    []MaterialReview
-	Checks       []Result
-	Coverage     *Coverage
-	IndustryType string `json:"industryType,omitempty"`
+	Materials          []MaterialReview
+	Checks             []Result
+	Coverage           *Coverage
+	IndustryType       string `json:"industryType,omitempty"`
+	comparisonFinished bool
 }
 
 // BatchProgress 被同步调用，用于记录当前批次处理阶段和逐件结果。
@@ -246,6 +247,7 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		batch.Checks = retainedTimedOutChecks(reviewed)
 		return batch, err
 	}
+	batch.comparisonFinished = true
 	if err := progress(SummarizingReview, batch.Materials, len(docs)); err != nil {
 		return batch, err
 	}
@@ -752,7 +754,7 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 		return results, errors.Join(ErrSummaryIncomplete, err)
 	}
 	if grouped && !errors.Is(ctx.Err(), context.Canceled) && errors.As(err, &failure) {
-		return results, ErrSummaryIncomplete
+		return results, errors.Join(ErrSummaryIncomplete, err)
 	}
 	return results, err
 }

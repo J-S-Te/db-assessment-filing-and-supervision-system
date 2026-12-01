@@ -82,7 +82,11 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 		coverage.Status, coverage.Gaps = batch.Coverage.Status, slices.Clone(batch.Coverage.Gaps)
 	}
 	if !finished {
-		coverage.Add(Document{}, "跨材料比对", "未完成所有模型跨材料核验")
+		if batch.comparisonFinished {
+			coverage.Add(Document{}, "汇总终审", "部分模型终审规则未完成")
+		} else {
+			coverage.Add(Document{}, "跨材料比对", "未完成所有模型跨材料核验")
+		}
 	}
 	if len(checks) != len(catalog) || slices.ContainsFunc(checks, func(check Result) bool {
 		return check.Status == "manual" && IsIncompleteRuleMessage(check.Message)
@@ -124,7 +128,7 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 		for _, ref := range check.Evidence {
 			if ref.materialKey() == doc.materialKey() && ref.Kind == "image_location" &&
 				!hasVisualEvidence(doc, ref.Location, check.RuleID, checks) {
-				coverage.Add(doc, ref.Location, "此处图像仍需核验，原图位置可供人工查阅")
+				coverage.Add(doc, ref.Location, missingImageCoverageReason(doc, ref.Location, check))
 			}
 		}
 	}
@@ -133,6 +137,28 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 			coverage.Add(doc, image.Location, "该处批准的图像区域缺少可复核的结论")
 		}
 	}
+}
+
+// missingImageCoverageReason 用途 区分拓扑文字已读和设备连线尚未接受图文核验的原因。
+// 参数 doc、location、check 分别为原件、图像证据位置和相关规则结果。
+// 返回值 与该原图可用核验范围一致的覆盖缺口说明。
+func missingImageCoverageReason(doc Document, location string, check Result) string {
+	if doc.Kind != report || check.RuleID != "assets" || check.TopologyStatus != topologyPending {
+		return "此处图像仍需核验，原图位置可供人工查阅"
+	}
+	if slices.ContainsFunc(doc.Images, func(image Image) bool {
+		return image.Approved && isReportTopology(doc, image) &&
+			(image.Location == location || strings.HasPrefix(image.Location, location+" · "))
+	}) {
+		return "此处拓扑图的已批准区域尚未完成视觉核验，设备连线和网络边界待核实"
+	}
+	const noApprovedRegion = "当前原件缺少已批准的视觉核验区域，设备连线和网络边界待核实"
+	if slices.ContainsFunc(doc.LocalTopologyText, func(text TopologyText) bool {
+		return text.Location == location && strings.TrimSpace(text.Text) != ""
+	}) {
+		return "本机已提取拓扑图文字。" + noApprovedRegion
+	}
+	return noApprovedRegion
 }
 
 // recordDocumentReviewCoverage 用途 留存正文可读但模型尚未核定的材料。
