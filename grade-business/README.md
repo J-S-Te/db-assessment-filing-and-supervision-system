@@ -111,7 +111,14 @@ include /etc/nginx/snippets/grade-business-public.conf;
 
 ### GitHub 测试服发布验证
 
-GitHub Actions 在独立 PostgreSQL 环境完成后端和前端检查。合入主线后构建固定摘要的镜像。测试服发布沿用数据库备份、隔离恢复校验、应用就绪探针和首页检查。
+发布脚本先恢复迁移前的数据库备份到隔离容器，再用候选镜像执行 `grade-business migrate`。已有上一版时，启动该版真实镜像访问迁移后的隔离库，使用专用账号检查登录、报告详情和附件元数据。演练通过后，才对测试库执行独立迁移。发布容器以 `GRADE_BUSINESS_RUN_MIGRATIONS=false` 启动并核对迁移记录。迁移应保持上一版业务兼容，待回退窗口结束后再收缩旧字段或旧数据格式。
+
+候选服务通过回环检查后，从部署机访问公网 HTTPS 地址，验证登录会话、合成测评报告详情、指定正文附件的 HTTP 206 分片及 `/review/` 页面。失败会回退旧应用并保留数据库和迁移前备份。隔离演练覆盖该报告读取链路，其他业务接口仍由对应回归用例验证。
+
+GitHub Actions 的 `test` 环境需要预先准备一份包含正文附件的合成报告，以及已完成首次改密、可读取该报告的专用监管账号。单区县账号应选用该辖区内已提交的报告。
+
+- Variables `GRADE_SMOKE_BASE_URL` 为完整公开 HTTPS 源站，`GRADE_SMOKE_AREA_CODE` 为监管账号辖区，`GRADE_SMOKE_REPORT_ID` 和 `GRADE_SMOKE_ATTACHMENT_ID` 为该份合成报告和正文的 UUID。专用系统管理员账号省略辖区。
+- Secrets `GRADE_SMOKE_USERNAME` 和 `GRADE_SMOKE_PASSWORD` 为专用账号凭据。探针完成后注销本次会话。
 
 ### 后端运行观测
 
