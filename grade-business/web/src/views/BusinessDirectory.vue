@@ -11,6 +11,7 @@ import { formatTime, type Page } from '../lib/domain'
 import { queryValue } from '../lib/paging'
 
 type DirectoryRow = DirectoryEntry & { mergedIntoId?: string; mergeId?: string }
+type UnitArea = { code: string; name: string; label: string }
 
 const props = defineProps<{ institutional?: boolean }>()
 const route = useRoute()
@@ -44,6 +45,14 @@ const editor = ref<HTMLDialogElement>()
 const editorVisible = ref(false)
 const historyDialog = ref<HTMLDialogElement>()
 const selected = ref<DirectoryEntry>()
+const defaultUnitType = '网络运营者'
+const unitAreas = shallowRef<UnitArea[]>([])
+const unitAreasLoading = ref(false)
+const unitAreasError = ref('')
+const previousUnitDistrict = computed(() => {
+  const value = selected.value?.district
+  return value && !standardUnitArea(value) ? value : undefined
+})
 const assessorQualifications = ['初级', '中级', '高级'].map(level => '网络安全等级保护测评师（' + level + '）')
 const legacyAssessorQualification = computed(() => {
   const qualification = selected.value?.qualification
@@ -61,9 +70,44 @@ const blank = {
   certificateNo: '',
 }
 const fields = reactive({ ...blank })
+const unitDistrict = computed({
+  get: () => standardUnitArea(fields.district)?.name ?? fields.district,
+  set: (name: string) => { fields.district = name },
+})
 let active: AbortController | undefined
 let historyRequest: AbortController | undefined
 let writeRequest: AbortController | undefined
+let areasRequest: AbortController | undefined
+
+/**
+ * 用途 将可确切对应的历史区划编码、名称或显示标签对应到同一标准选项。
+ * 参数 value 为档案中保存的区县值。
+ * 返回值 唯一对应的区划，缺少明确对应关系时为空。
+ */
+function standardUnitArea(value: string) {
+  return unitAreas.value.find(area => area.name === value || area.code === value || area.label === value)
+}
+
+/**
+ * 用途 加载系统的标准单位区县选项，页面内重复打开时复用成功结果。
+ * 参数 无，辖区名录从当前角色可访问的单位档案接口取得。
+ * 返回值 可取消的区县请求。
+ */
+async function loadUnitAreas() {
+  if (unitAreas.value.length || unitAreasLoading.value) return
+  const request = new AbortController()
+  areasRequest = request
+  unitAreasLoading.value = true
+  unitAreasError.value = ''
+  try {
+    const result = await api<{ items: UnitArea[] }>('/directory/unit-areas', { signal: request.signal })
+    if (areasRequest === request) unitAreas.value = result.items
+  } catch (error) {
+    if (areasRequest === request && !isAbort(error)) unitAreasError.value = errorText(error)
+  } finally {
+    if (areasRequest === request) unitAreasLoading.value = false
+  }
+}
 
 /**
  * 用途 使用当前查询和游标读取一页档案。
@@ -149,6 +193,10 @@ function openEditor(item?: DirectoryEntry, kind: 'edit' | 'status' | 'link' = 'e
       certificateNo: certificateNo ?? '',
     })
   }
+  if (kind === 'edit' && collection.value === 'units' && !props.institutional) {
+    fields.classification = defaultUnitType
+    void loadUnitAreas()
+  }
   editorVisible.value = true
   void nextTick(() => { if (editorVisible.value) editor.value?.showModal() })
 }
@@ -172,7 +220,7 @@ function entryBody(kind: DirectoryCollection) {
   if (kind === 'units') return {
     name: common.name, classification: fields.classification.trim(),
     ...(!selected.value?.codeManaged ? { code: common.code.toUpperCase() } : {}),
-    ...(!props.institutional ? { district: fields.district.trim() } : {}),
+    ...(!props.institutional ? { district: unitDistrict.value.trim() } : {}),
   }
   if (kind === 'institutions') return { ...common, validUntil: fields.validUntil }
   return {
@@ -311,6 +359,7 @@ onScopeDispose(() => {
   active?.abort()
   historyRequest?.abort()
   writeRequest?.abort()
+  areasRequest?.abort()
 })
 </script>
 
@@ -424,11 +473,25 @@ onScopeDispose(() => {
             <small v-if="selected?.codeManaged" class="muted">已核定单位的信用代码由系统管理员维护</small>
           </label>
           <template v-if="collection === 'units'">
-            <label class="field"><span>单位类型</span><input v-model="fields.classification" maxlength="80"></label>
-            <label class="field"><span>所属区县</span>
-              <input v-model="fields.district" maxlength="80" :readonly="institutional"
-                :placeholder="institutional ? '由系统管理员核定' : undefined">
+            <label class="field"><span>单位类型</span>
+              <input v-if="institutional" v-model="fields.classification" maxlength="80">
+              <select v-else v-model="fields.classification" required>
+                <option :value="defaultUnitType">{{ defaultUnitType }}</option>
+              </select>
             </label>
+            <div class="field">
+              <label class="field"><span>所属区县</span>
+                <input v-if="institutional" :value="fields.district" readonly placeholder="由系统管理员核定">
+                <select v-else v-model="unitDistrict" :disabled="unitAreasLoading || !!unitAreasError">
+                  <option value="">{{ unitAreasLoading ? '正在读取区县' : '请选择区县' }}</option>
+                  <option v-if="previousUnitDistrict" :value="previousUnitDistrict">{{ previousUnitDistrict }}（原登记）</option>
+                  <option v-for="area in unitAreas" :key="area.code" :value="area.name">{{ area.label }}</option>
+                </select>
+              </label>
+              <small v-if="!institutional && unitAreasError" class="muted">
+                {{ unitAreasError }} <button class="text-action" type="button" @click="loadUnitAreas">重试读取区县</button>
+              </small>
+            </div>
           </template>
           <template v-else>
             <label v-if="collection === 'people'" class="field">

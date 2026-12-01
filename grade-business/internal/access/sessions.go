@@ -16,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"grade-business/internal/privacy"
 )
 
 const (
@@ -24,6 +26,7 @@ const (
 	maxRateSources = 4096
 	rateDuration   = 5 * time.Minute
 	idleTimeout    = 30 * time.Minute
+	maxTouchStep   = 30 * time.Second
 )
 
 type Service struct {
@@ -59,6 +62,9 @@ const principalJoin = ` LEFT JOIN directory_parties p ON p.id=a.subject_id AND p
 const loginEligible = `a.enabled AND (a.subject_id IS NULL OR
     (p.status='active' AND p.merged_into_id IS NULL
       AND (p.kind='unit' OR p.valid_until >= (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date)))`
+const sessionJoin = ` JOIN access_accounts a ON a.id=t.account_id` + principalJoin
+const sessionActive = `t.expires_at>clock_timestamp()
+    AND t.last_seen_at>clock_timestamp()-make_interval(secs => $2) AND ` + loginEligible
 
 // New 创建基于数据库会话的权限服务。
 // 参数 pool 为账号及名录连接池，options 为 Cookie、空闲超时和可信反代配置，未指定空闲超时采用 30 分钟。
@@ -82,15 +88,16 @@ func fields(actor *Principal) []any {
 	return []any{&actor.ID, &actor.Name, &actor.Role, &actor.AreaCode, &actor.SubjectID, &actor.Subject, &actor.MustChange}
 }
 
-// authenticate 验证凭据、账号可用性和登录辖区。
+// authenticate 用途为通过账号索引验证凭据、账号可用性和登录辖区。
 // 参数 ctx 为请求上下文，input 为提交的账号、密码和登录辖区。
 // 返回值 当前账号身份及校验过的密码哈希，或统一凭据错误。
 func (s *Service) authenticate(ctx context.Context, input loginInput) (Principal, []byte, error) {
 	var actor Principal
 	salt, hash := make([]byte, 16), make([]byte, 32)
+	username := privacy.SearchIdentifier(ctx, accountUsernameDomain, input.Username)
 	err := s.db.QueryRow(ctx, "SELECT "+principalFields+
 		",a.password_salt,a.password_hash FROM access_accounts a"+principalJoin+
-		" WHERE a.username=$1 AND "+loginEligible, input.Username).
+		" WHERE a.username=$1 AND "+loginEligible, username).
 		Scan(append(fields(&actor), &salt, &hash)...)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Principal{}, nil, err
@@ -152,22 +159,48 @@ func sessionToken(r *http.Request) ([32]byte, bool) {
 	return sha256.Sum256(raw), true
 }
 
-// session 核对有效期、账号及名录资格，同时原子记录最近活跃时间。
+// session 逐次从数据库核对会话和账号资格，达到刷新间隔后记录活跃时间。
 // 参数 r 为携带浏览器会话 Cookie 的请求。
 // 返回值 当前身份，或无会话、资格变更、数据库错误。
 func (s *Service) session(r *http.Request) (Principal, error) {
 	var actor Principal
+	var refresh bool
 	hash, ok := sessionToken(r)
 	if !ok {
 		return actor, pgx.ErrNoRows
 	}
-	err := s.db.QueryRow(r.Context(), `
-		UPDATE access_sessions t
-		SET last_seen_at=GREATEST(t.last_seen_at,statement_timestamp())
-		FROM access_accounts a`+principalJoin+`
-		WHERE t.account_id=a.id AND t.token_hash=$1 AND t.expires_at>statement_timestamp()
-		  AND t.last_seen_at>statement_timestamp()-make_interval(secs => $2) AND `+loginEligible+
-		` RETURNING `+principalFields, hash[:], s.options.IdleTimeout.Seconds()).Scan(fields(&actor)...)
+	idle := s.options.IdleTimeout
+	step := min(idle/10, maxTouchStep)
+	err := s.db.QueryRow(r.Context(), `SELECT `+principalFields+`,
+		t.last_seen_at<=statement_timestamp()-make_interval(secs => $3)
+		FROM access_sessions t`+sessionJoin+`
+		WHERE t.token_hash=$1 AND `+sessionActive,
+		hash[:], idle.Seconds(), step.Seconds()).Scan(append(fields(&actor), &refresh)...)
+	if err != nil || !refresh {
+		return actor, err
+	}
+	return s.refreshSession(r.Context(), hash, idle, step)
+}
+
+// refreshSession 在拿到会话行锁后重新校验有效期，并在数据库内合并并发续期。
+// 参数 ctx 为请求期限，hash 为令牌摘要，idle 和 step 分别为空闲超时和刷新间隔。
+// 返回值 当前会话身份、会话无效错误或数据库错误。
+func (s *Service) refreshSession(ctx context.Context, hash [32]byte, idle, step time.Duration) (Principal, error) {
+	var actor Principal
+	err := s.db.QueryRow(ctx, `WITH locked AS MATERIALIZED (
+		SELECT token_hash,account_id,expires_at,last_seen_at
+		FROM access_sessions WHERE token_hash=$1 FOR UPDATE
+	), eligible(token_hash,last_seen_at,id,display_name,role_code,area_code,subject_id,
+		scope_name,must_change_password) AS MATERIALIZED (
+		SELECT t.token_hash,t.last_seen_at,`+principalFields+`
+		FROM locked t`+sessionJoin+` WHERE `+sessionActive+`
+	), refreshed AS (
+		UPDATE access_sessions t SET last_seen_at=GREATEST(t.last_seen_at,clock_timestamp())
+		FROM eligible e WHERE t.token_hash=e.token_hash
+		  AND e.last_seen_at<=statement_timestamp()-make_interval(secs => $3)
+	)
+	SELECT id,display_name,role_code,area_code,subject_id,scope_name,must_change_password
+	FROM eligible`, hash[:], idle.Seconds(), step.Seconds()).Scan(fields(&actor)...)
 	return actor, err
 }
 

@@ -28,13 +28,17 @@ const recordJoin = " FROM business_cases c LEFT JOIN business_cases f ON f.id=c.
 const recordFilters = `
 	 WHERE c.kind=$1 AND c.discarded_at IS NULL
 	   AND ($2='' OR c.status=$2)
-	   AND ($3='' OR strpos(lower(concat_ws(' ',c.number,f.number,
-	     COALESCE(f.system_name,c.system_name),COALESCE(f.organization_name,c.organization_name),
-	     c.assessment_org)),lower($3))>0)
 	   AND ($4='' OR ($4='active' AND c.cancelled_at IS NULL AND c.status<>'withdrawn')
 	      OR ($4='cancelled' AND c.cancelled_at IS NOT NULL))
 	   AND ($5='' OR c.risk=$5)
 `
+
+const recordSearchFields = `c.number,f.number,COALESCE(f.system_name,c.system_name),
+	COALESCE(f.organization_name,c.organization_name),c.assessment_org`
+const recordSearch = ` AND ($3='' OR strpos(lower(concat_ws(' ',` + recordSearchFields + `)),lower($3))>0)`
+const filingListIndustry = `CASE WHEN p.status='succeeded' THEN p.industry_type ELSE '' END`
+const listSearch = ` AND ($3='' OR strpos(lower(concat_ws(' ',` + recordSearchFields + `,
+	NULLIF(` + filingListIndustry + `,''))),lower($3))>0)`
 
 // caseDistrictScope 为备案与测评查询接入名录中的现行辖区。
 // 参数 parameter 为查询中绑定标准区县列表的 SQL 参数位置。
@@ -138,7 +142,7 @@ func scanFields(row *recordRow) []any {
 
 // list 查询指定业务记录，使用稳定游标和最小列表投影。
 // 参数 ctx 携带可选运营单位，kind 为业务类型，input 为筛选与分页条件。
-// 返回值 一页最小业务字段和可选下一页游标。
+// 返回值 一页业务字段、监管备案预审摘要及可选下一页游标。
 func (s *Service) list(ctx context.Context, kind string, input listQuery) (listResponse, error) {
 	var created *time.Time
 	var id *string
@@ -146,13 +150,12 @@ func (s *Service) list(ctx context.Context, kind string, input listQuery) (listR
 		created, id = &input.cursor.CreatedAt, &input.cursor.ID
 	}
 	query := "SELECT " + recordColumns + `,c.created_at,
-	    CASE WHEN $13::bool THEN COALESCE((
-	        SELECT p.status FROM filing_prechecks p
-	        WHERE p.filing_id=c.id AND p.revision=c.material_revision
-	          AND p.policy_version=(SELECT version FROM filing_material_policy WHERE singleton)
-	    ),'') ELSE '' END,
+	    COALESCE(p.status,''),
+	    ` + filingListIndustry + `,
 	    CASE WHEN $9<>'' AND c.kind='filing' AND NOT c.operator_origin
-	         AND c.cancelled_at IS NULL AND c.status<>'withdrawn' THEN c.version END` + recordJoin + recordFilters + `
+	         AND c.cancelled_at IS NULL AND c.status<>'withdrawn' THEN c.version END` + recordJoin + `
+	  LEFT JOIN filing_prechecks p ON $13::bool AND p.filing_id=c.id AND p.revision=c.material_revision
+	    AND p.policy_version=(SELECT version FROM filing_material_policy WHERE singleton)` + recordFilters + listSearch + `
 	   AND ($6::timestamptz IS NULL OR (c.created_at,c.id)<($6,$7::uuid))
 	   AND ($9='' OR c.assessment_org=$9)
 	   AND ($10='' OR (c.kind='filing' AND c.organization_name=$10 AND` + operatorFilingBinding("$14") + `))
@@ -164,7 +167,7 @@ func (s *Service) list(ctx context.Context, kind string, input listQuery) (listR
 	 LIMIT $8`
 	rows, err := s.db.Query(ctx, query, kind, input.status, input.keyword, input.lifecycle, input.risk,
 		created, id, input.limit+1, input.institution, operatorFilingScope(ctx), input.assignedReview,
-		access.Districts(ctx), input.includePrecheckStatus, operatorUnitID(ctx))
+		access.Districts(ctx), input.includePrecheck, operatorUnitID(ctx))
 	if err != nil {
 		return listResponse{}, err
 	}
@@ -174,7 +177,7 @@ func (s *Service) list(ctx context.Context, kind string, input listQuery) (listR
 
 // collectList 将查询记录转换为列表响应并摘取下一页位置。
 // 参数 rows 为已排序查询游标，limit 为最多返回的条数。
-// 返回值 列表响应或数据库迭代错误。
+// 返回值 含当前预审摘要的列表响应或数据库迭代错误。
 func collectList(rows pgx.Rows, limit int) (listResponse, error) {
 	result := listResponse{Items: make([]recordRow, 0, limit)}
 	var last listCursor
@@ -184,7 +187,7 @@ func collectList(rows pgx.Rows, limit int) (listResponse, error) {
 			break
 		}
 		var item recordRow
-		fields := append(scanFields(&item), &last.CreatedAt, &item.PrecheckStatus, &item.BatchVersion)
+		fields := append(scanFields(&item), &last.CreatedAt, &item.PrecheckStatus, &item.IndustryType, &item.BatchVersion)
 		if err := rows.Scan(fields...); err != nil {
 			return listResponse{}, err
 		}
@@ -220,7 +223,7 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 		   ) END,c.directory_person_id::text,c.directory_snapshot,
 		   c.classification_assessment,(c.operator_origin AND EXISTS(SELECT 1 FROM filing_withdrawal_requests w
 		      WHERE w.resource='filings' AND w.resource_id=c.id AND w.status='pending')),
-		   c.filing_number_provisional`+recordJoin+`
+		   c.filing_number_provisional,c.report_implementation_id::text`+recordJoin+`
 		 WHERE c.kind=$1 AND c.id=$2 AND c.discarded_at IS NULL
 		   AND ($3='' OR c.assessment_org=$3)
 		   AND ($4='' OR (c.kind='filing' AND c.organization_name=$4 AND`+operatorFilingBinding("$6")+`))`+
@@ -228,7 +231,7 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 	err := row.Scan(append(scanFields(&item.recordRow),
 		&item.FilingID, &item.Version, &profile, &item.operatorOrigin, &filingSubmittedAt, &item.ReceiptAvailable,
 		&item.AssessmentPersonID, &item.DirectorySnapshot, &item.Classification, &item.withdrawalPending,
-		&item.FilingNumberProvisional)...)
+		&item.FilingNumberProvisional, &item.ImplementationID)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return recordDetail{}, ErrNotFound
 	}
@@ -236,13 +239,14 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 		return recordDetail{}, err
 	}
 	item.AllowedActions = allowedActions(item.Status)
+	item.FilingAssociationLocked = profile == regulatorReportImportProfile
 	actor, authenticated := access.Current(ctx)
 	if item.withdrawalPending ||
 		(item.operatorOrigin && item.Status == pendingInitial && (!authenticated || (actor.Role != access.SystemAdmin && actor.Role != access.Regulator))) {
 		item.AllowedActions = []string{}
 	}
 	if profile == institutionSubmissionProfile {
-		item.RequiredMaterials = institutionReportMaterials
+		item.RequiredMaterials = requiredCaseMaterials(report, profile, item.ImplementationID != nil)
 	}
 	if filingSubmittedAt != nil {
 		item.SubmittedAt = filingSubmittedAt

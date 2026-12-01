@@ -28,14 +28,10 @@ func loginAreas(w http.ResponseWriter, _ *http.Request) {
 		Code  string `json:"code"`
 		Label string `json:"label"`
 	}
-	codes := districtCodes(quzhouCityCode)
-	items := make([]option, 0, len(codes))
-	for _, code := range codes {
-		label := districtNames[code]
-		if len(cityDistricts[code]) > 0 {
-			label += "本级"
-		}
-		items = append(items, option{Code: code, Label: label})
+	areas := geoarea.QuzhouAreaOptions()
+	items := make([]option, 0, len(areas))
+	for _, area := range areas {
+		items = append(items, option{Code: area.Code, Label: area.Label})
 	}
 	httpx.JSON(w, 200, struct {
 		Items []option `json:"items"`

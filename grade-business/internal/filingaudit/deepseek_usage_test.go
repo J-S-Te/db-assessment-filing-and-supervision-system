@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // TestDeepSeekUsage 验证计量只读取响应元数据，保留模型正文和完成校验。
@@ -127,7 +128,7 @@ func TestDeepSeekUsage(t *testing.T) {
 			ctx := WithUsageObserver(t.Context(), func(_ context.Context, usage Usage) {
 				got = append(got, usage)
 			})
-			result, err := model.complete(withUsageStage(ctx, "document"), []byte("{}"))
+			result, err := model.complete(withUsageStage(ctx, "document"), []byte("{}"), nil)
 			if row.want.Outcome == "success" {
 				if err != nil || string(result) != "审核结论" {
 					t.Fatalf("审核正文异常: %q, %v", result, err)
@@ -137,6 +138,16 @@ func TestDeepSeekUsage(t *testing.T) {
 			}
 			row.want.Model = "deepseek-flash"
 			row.want.Stage = "document"
+			row.want.ReasoningEffort = "low"
+			row.want.HTTPStatus = row.code
+			if row.want.Outcome == "success" {
+				row.want.FinishReason = "stop"
+			} else if row.want.Outcome == "incomplete_response" {
+				row.want.FinishReason = "length"
+			}
+			if len(got) > 0 {
+				got[0].DurationMS = 0
+			}
 			if len(got) != 1 || got[0] != row.want {
 				t.Fatalf("计量不符合预期，实际 %+v，预期 %+v", got, row.want)
 			}
@@ -156,11 +167,33 @@ func TestDeepSeekUsageTransportError(t *testing.T) {
 	ctx := WithUsageObserver(t.Context(), func(_ context.Context, usage Usage) {
 		got = append(got, usage)
 	})
-	if _, err := model.complete(withUsageStage(ctx, "summary"), []byte("{}")); err == nil {
+	if _, err := model.complete(withUsageStage(ctx, "summary"), []byte("{}"), nil); err == nil {
 		t.Fatal("应返回连接错误")
 	}
-	want := Usage{Model: "deepseek-flash", Stage: "summary", Outcome: "transport_error"}
+	want := Usage{Model: "deepseek-flash", Stage: "summary", Outcome: "transport_error", ReasoningEffort: "low"}
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("传输错误计量不符合预期，实际 %+v，预期 %+v", got, want)
+	}
+}
+
+// TestDeepSeekUsageResponseTimeout 用途 验证读取响应时超时可区别于模型格式错误。
+// 参数 t 为回环 HTTP 服务和审核超时测试上下文。
+// 返回值 无。
+func TestDeepSeekUsageResponseTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	model := newDeepSeek(defaultDeepSeekConfig(), "synthetic-key")
+	model.endpoint = server.URL
+	model.client.Timeout = 200 * time.Millisecond
+	var got Usage
+	ctx := WithUsageObserver(t.Context(), func(_ context.Context, usage Usage) { got = usage })
+	_, err := model.complete(withUsageStage(ctx, ReviewingMaterials), []byte("{}"), nil)
+	if ModelFailureMessage(err) != "模型请求超时" || got.Outcome != "timeout" ||
+		got.HTTPStatus != http.StatusOK || got.DurationMS <= 0 {
+		t.Fatalf("读响应超时应有独立原因、HTTP 状态和耗时：%+v, %v", got, err)
 	}
 }

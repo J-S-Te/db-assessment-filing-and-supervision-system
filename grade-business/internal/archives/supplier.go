@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"grade-business/internal/privacy"
 )
 
 type supplierFields struct {
@@ -54,6 +56,33 @@ const supplierColumns = `id::text,created_at,name,service_type,COALESCE(unit_id:
 
 const supplierSelect = `SELECT ` + supplierColumns + ` FROM archive_suppliers`
 
+const supplierContactDomain = "archive_suppliers.contact_phone"
+
+// openSupplierContact 用途是还原主档的联系电话供授权业务读取和比较。
+// 参数 ctx 携带个人信息保护器，supplier 为已从数据库读取的主档。
+// 返回值 联系电话无法解密时返回错误。
+func openSupplierContact(ctx context.Context, supplier *supplierRow) error {
+	phone, err := privacy.OpenText(ctx, supplierContactDomain, supplier.ContactPhone)
+	if err == nil {
+		supplier.ContactPhone = phone
+	}
+	return err
+}
+
+// querySupplierRow 用途是查询单条主档并还原其联系电话。
+// 参数 ctx 控制查询和解密，reader 为事务或连接池，query 和 args 为查询模板和参数。
+// 返回值 主档、查询错误或联系电话的解密错误。
+func querySupplierRow(ctx context.Context, reader archiveReader, query string, args ...any) (supplierRow, error) {
+	result, err := queryArchiveRow[supplierRow](ctx, reader, query, args...)
+	if err != nil {
+		return supplierRow{}, err
+	}
+	if err := openSupplierContact(ctx, &result); err != nil {
+		return supplierRow{}, err
+	}
+	return result, nil
+}
+
 // validateSupplierFields 清理主档文字并验证凭据、可选合作日期和服务单位。
 // 参数 input 为可编辑的供应商主档资料。
 // 返回值 资料有效时返回空错误，否则返回参数错误。
@@ -84,7 +113,7 @@ func validateSupplierFields(input *supplierFields) error {
 	return nil
 }
 
-// readSuppliers 按名称或服务类型检索供应商主档及其合作状态。
+// readSuppliers 用途是按名称或服务类型检索供应商主档及其合作状态。
 // 参数 ctx 控制数据库访问，input 为列表查询与分页位置，active 为可空状态条件。
 // 返回值 有界主档列表及查询错误。
 func (s archiveService) readSuppliers(ctx context.Context, input listOptions, active *bool) (page[supplierRow], error) {
@@ -95,10 +124,19 @@ func (s archiveService) readSuppliers(ctx context.Context, input listOptions, ac
 	if err != nil {
 		return page[supplierRow]{}, err
 	}
-	return timedPage[supplierRow](rows, input.limit)
+	result, err := timedPage[supplierRow](rows, input.limit)
+	if err != nil {
+		return page[supplierRow]{}, err
+	}
+	for index := range result.Items {
+		if err := openSupplierContact(ctx, &result.Items[index]); err != nil {
+			return page[supplierRow]{}, err
+		}
+	}
+	return result, nil
 }
 
-// readSupplierProfile 同时读取主档和具备登记来源的备案系统关联。
+// readSupplierProfile 用途是同时读取主档和具备登记来源的备案系统关联。
 // 参数 ctx 控制快照读取，id 为主档标识，input 为关联分页位置。
 // 返回值 主档画像，或未找到和数据库错误。
 func (s archiveService) readSupplierProfile(ctx context.Context, id pgtype.UUID, input listOptions) (supplierProfile, error) {
@@ -106,7 +144,7 @@ func (s archiveService) readSupplierProfile(ctx context.Context, id pgtype.UUID,
 	options := pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}
 	err := pgx.BeginTxFunc(ctx, s.pool, options, func(tx pgx.Tx) error {
 		var err error
-		result.Supplier, err = queryArchiveRow[supplierRow](ctx, tx, supplierSelect+" WHERE id=$1", id)
+		result.Supplier, err = querySupplierRow(ctx, tx, supplierSelect+" WHERE id=$1", id)
 		if err != nil {
 			return err
 		}
@@ -126,7 +164,7 @@ func (s archiveService) readSupplierProfile(ctx context.Context, id pgtype.UUID,
 	return result, err
 }
 
-// createSupplierMaster 依照已核实的主档资料和名称唯一约束登记供应商。
+// createSupplierMaster 用途是依照已核实的主档资料和名称唯一约束登记供应商。
 // 参数 ctx 控制写入，input 为已校验的资料及状态。
 // 返回值 主档、是否新建及重复冲突或数据库错误。
 func (s archiveService) createSupplierMaster(ctx context.Context, input supplierInput) (supplierRow, bool, error) {
@@ -137,18 +175,21 @@ func (s archiveService) createSupplierMaster(ctx context.Context, input supplier
 		if err := checkSupplierUnit(ctx, tx, input.UnitID); err != nil {
 			return err
 		}
-		var err error
-		result, err = queryArchiveRow[supplierRow](ctx, tx, `INSERT INTO archive_suppliers
+		phone, err := privacy.SealText(ctx, supplierContactDomain, input.ContactPhone)
+		if err != nil {
+			return err
+		}
+		result, err = querySupplierRow(ctx, tx, `INSERT INTO archive_suppliers
 		 (name,service_type,unit_id,started_on,contact_name,contact_phone,source,active)
 		 VALUES ($1,$2,NULLIF($3,'')::uuid,NULLIF($4,'')::date,$5,$6,$7,$8)
 		 ON CONFLICT (lower(name)) DO NOTHING RETURNING `+supplierColumns,
 			input.Name, input.ServiceType, input.UnitID, input.StartedOn, input.ContactName,
-			input.ContactPhone, input.Source, active)
+			phone, input.Source, active)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			created = err == nil
 			return err
 		}
-		result, err = queryArchiveRow[supplierRow](ctx, tx, supplierSelect+" WHERE lower(name)=lower($1)", input.Name)
+		result, err = querySupplierRow(ctx, tx, supplierSelect+" WHERE lower(name)=lower($1)", input.Name)
 		if err == nil && (result.supplierFields != input.supplierFields || result.Active != active) {
 			return errRegistrationConflict
 		}
@@ -157,14 +198,14 @@ func (s archiveService) createSupplierMaster(ctx context.Context, input supplier
 	return result, created, err
 }
 
-// updateSupplierMaster 保存期望版本下的主档资料和合作状态，拒绝覆盖并发编辑。
+// updateSupplierMaster 用途是保存期望版本下的主档资料和合作状态，拒绝覆盖并发编辑。
 // 参数 ctx 控制操作，id 指定主档，expected 为旧版本，input 为目标资料及状态。
 // 返回值 确认后的主档，或状态、版本和数据库错误。
 func (s archiveService) updateSupplierMaster(ctx context.Context, id pgtype.UUID, expected int64, input supplierInput) (supplierRow, error) {
 	var result supplierRow
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
-		result, err = queryArchiveRow[supplierRow](ctx, tx, supplierSelect+" WHERE id=$1 FOR UPDATE", id)
+		result, err = querySupplierRow(ctx, tx, supplierSelect+" WHERE id=$1 FOR UPDATE", id)
 		if err != nil {
 			return err
 		}
@@ -179,11 +220,15 @@ func (s archiveService) updateSupplierMaster(ctx context.Context, id pgtype.UUID
 				return err
 			}
 		}
-		result, err = queryArchiveRow[supplierRow](ctx, tx, `UPDATE archive_suppliers SET
+		phone, err := privacy.SealText(ctx, supplierContactDomain, input.ContactPhone)
+		if err != nil {
+			return err
+		}
+		result, err = querySupplierRow(ctx, tx, `UPDATE archive_suppliers SET
 		 name=$2,service_type=$3,unit_id=NULLIF($4,'')::uuid,started_on=NULLIF($5,'')::date,
 		 contact_name=$6,contact_phone=$7,source=$8,active=$9,version=version+1,updated_at=clock_timestamp()
 		 WHERE id=$1 RETURNING `+supplierColumns, id, input.Name, input.ServiceType, input.UnitID,
-			input.StartedOn, input.ContactName, input.ContactPhone, input.Source, *input.Active)
+			input.StartedOn, input.ContactName, phone, input.Source, *input.Active)
 		return err
 	})
 	return result, supplierDBError(err)

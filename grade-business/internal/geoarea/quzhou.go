@@ -2,10 +2,18 @@ package geoarea
 
 import (
 	"maps"
+	"slices"
 	"strings"
 )
 
 const QuzhouCityCode = "330800"
+
+// QuzhouAreaOption 提供衢州区划的编码、标准名称和表单显示名称。
+type QuzhouAreaOption struct {
+	Code  string `json:"code"`
+	Name  string `json:"name"`
+	Label string `json:"label"`
+}
 
 var quzhou = map[string]string{
 	QuzhouCityCode: "衢州市",
@@ -60,6 +68,22 @@ func RegulatorAreaCode(value string) string {
 // 返回值 可安全传给辖区查询使用的独立映射。
 func QuzhouAreas() map[string]string {
 	return maps.Clone(quzhou)
+}
+
+// QuzhouAreaOptions 用途为从驾驶舱使用的衢州区划生成统一的下拉选项。
+// 参数 无。
+// 返回值 按区划编码排序的市本级和下辖区县选项。
+func QuzhouAreaOptions() []QuzhouAreaOption {
+	items := make([]QuzhouAreaOption, 0, len(quzhou))
+	for _, code := range slices.Sorted(maps.Keys(quzhou)) {
+		name := quzhou[code]
+		label := name
+		if code == QuzhouCityCode {
+			label += "本级"
+		}
+		items = append(items, QuzhouAreaOption{Code: code, Name: name, Label: label})
+	}
+	return items
 }
 
 // QuzhouAreaCode 将衢州市或区县的标准名称和代码归一为区划代码。

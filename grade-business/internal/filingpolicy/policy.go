@@ -3,6 +3,7 @@ package filingpolicy
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -10,9 +11,12 @@ import (
 )
 
 const (
-	Initial = "initial"
-	Change  = "change"
-	Cancel  = "cancel"
+	Initial                   = "initial"
+	Change                    = "change"
+	Cancel                    = "cancel"
+	PackageKind               = "filing_package"
+	FormLabel                 = "备案表"
+	ClassificationReportLabel = "定级报告"
 )
 
 var ErrInvalid = errors.New("请核对材料规则的事项、材料类别、名称和文件名关键词")
@@ -23,6 +27,28 @@ type Rule struct {
 	Label            string `json:"label"`
 	FilenameContains string `json:"filenameContains,omitempty"`
 	Disabled         bool   `json:"disabled,omitempty"`
+}
+
+// InitialRules 用途为统一备案首报的基础必传材料规则。
+// 参数 无。
+// 返回值 独立的有序规则清单，包含经校验的备案 ZIP 必须覆盖的两类材料。
+func InitialRules() []Rule {
+	return []Rule{
+		{Stage: Initial, Kind: "filing_form", Label: FormLabel},
+		{Stage: Initial, Kind: "classification_report", Label: ClassificationReportLabel},
+	}
+}
+
+// InitialKinds 用途为读取备案首报必传类别及合格 ZIP 的覆盖范围。
+// 参数 无。
+// 返回值 依照基础规则顺序排列的附件类别。
+func InitialKinds() []string {
+	rules := InitialRules()
+	kinds := make([]string, 0, len(rules))
+	for _, rule := range rules {
+		kinds = append(kinds, rule.Kind)
+	}
+	return kinds
 }
 
 type Material struct {
@@ -81,25 +107,24 @@ func (policy Policy) For(stage string) []Rule {
 
 // Match 按材料类别和可选文件名关键词寻找真实附件。
 // 参数 rule 为需核对的规则，materials 为当前记录可用的材料清单。
-// 返回值 可作为证明的附件标识，找不到时为空。
-func Match(rule Rule, materials []Material) string {
-	return evidence(rule, materials)
-}
-
-// evidence 筛选同类且符合名称的材料，保留经过校验的备案 ZIP 对基础单件的覆盖。
-// 参数 rule、materials 为监管规则及已有附件。
-// 返回值 首个匹配的附件标识，缺件时为空。
-func evidence(rule Rule, materials []Material) string {
+// 返回值 首份可作为证明的材料及命中标记。
+func Match(rule Rule, materials []Material) (Material, bool) {
+	token := strings.ToLower(rule.FilenameContains)
+	packageAllowed := rule.Stage == Initial && token == "" && isInitialKind(rule.Kind)
 	for _, item := range materials {
-		direct := item.Kind == rule.Kind &&
-			strings.Contains(strings.ToLower(item.FileName), strings.ToLower(rule.FilenameContains))
-		covered := rule.Stage == Initial && rule.FilenameContains == "" && item.Kind == "filing_package" &&
-			(rule.Kind == "filing_form" || rule.Kind == "classification_report")
-		if direct || covered {
-			return item.ID
+		direct := item.Kind == rule.Kind && strings.Contains(strings.ToLower(item.FileName), token)
+		if direct || (packageAllowed && item.Kind == PackageKind) {
+			return item, true
 		}
 	}
-	return ""
+	return Material{}, false
+}
+
+// isInitialKind 用途为判断材料是否属于备案首报的基础类别。
+// 参数 kind 为需要核对的材料类别。
+// 返回值 基础规则包含该类别时为真。
+func isInitialKind(kind string) bool {
+	return slices.ContainsFunc(InitialRules(), func(rule Rule) bool { return rule.Kind == kind })
 }
 
 // normalize 清理配置文本并校验所选阶段、材料类别及规则名称。
@@ -131,7 +156,7 @@ func normalize(input []Rule) (Policy, error) {
 func ruleKind(stage, kind string) bool {
 	switch stage {
 	case Initial:
-		return kind == "filing_form" || kind == "classification_report" || kind == "supporting" || kind == "filing_package"
+		return isInitialKind(kind) || kind == "supporting" || kind == PackageKind
 	case Change:
 		return kind == "change_statement" || kind == "supporting"
 	case Cancel:

@@ -39,6 +39,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+path, reportEndpoint(s.createHTTP, false))
 	mux.HandleFunc("GET "+path+"/filing-options", reportEndpoint(s.choicesHTTP, false))
 	mux.HandleFunc("GET "+path+"/quota", reportEndpoint(s.quotaHTTP, false))
+	mux.HandleFunc("GET "+path+"/cooldown-settings", s.cooldownSettingsHTTP)
+	mux.HandleFunc("PUT "+path+"/cooldown-settings", s.cooldownSettingsHTTP)
 	mux.HandleFunc("GET "+path+"/{id}", reportEndpoint(s.detailHTTP, false))
 	mux.HandleFunc("GET "+path+"/{id}/precheck", reportEndpoint(s.precheckHTTP, false))
 	mux.HandleFunc("PATCH "+path+"/{id}", reportEndpoint(s.editHTTP, false))
@@ -157,7 +159,7 @@ func (s *Service) quotaHTTP(w http.ResponseWriter, r *http.Request, institution 
 	respond(w, http.StatusOK, result, err)
 }
 
-// detailHTTP 返回报备详情和当前可执行的业务动作。
+// detailHTTP 用途为返回报备详情和当前可执行的业务动作。
 // 参数 w 为响应对象，r 为包含报备标识的请求，institution 为机构范围，监管端留空。
 // 返回值 无。
 func (s *Service) detailHTTP(w http.ResponseWriter, r *http.Request, institution string) {
@@ -178,23 +180,28 @@ func (s *Service) detailHTTP(w http.ResponseWriter, r *http.Request, institution
 		default:
 			setReviewActions(r.Context(), &result, s.operator, now)
 		}
-		err = s.detailRuleTimes(r.Context(), &result, now)
+		err = s.detailRuleTimes(r.Context(), &result, now, institution)
 	}
 	respond(w, http.StatusOK, result.detail, err)
 }
 
-// detailRuleTimes 返回计划修订时间及已获提交权限的冷却提示。
-// 参数 ctx 为查询上下文，record 为已确认动作范围的详情，now 为一致的规则时刻。
+// detailRuleTimes 用途为返回适用的计划修订时间及已获提交权限的冷却提示。
+// 参数 ctx 为查询上下文，record 为已确认动作范围的详情，now 为一致的规则时刻，
+// institution 为已验证的机构范围，空值使用其他入口的撤销规则。
 // 返回值 所需冷却查询失败时的数据库错误。
-func (s *Service) detailRuleTimes(ctx context.Context, record *storedRecord, now time.Time) error {
+func (s *Service) detailRuleTimes(ctx context.Context, record *storedRecord, now time.Time, institution string) error {
 	switch record.Status {
-	case submitted, initial, final, supervision, returned:
+	case submitted, initial, final, supervision:
 		record.PlanEditDeadline = planEditDeadline(*record)
+	case returned:
+		if institution == "" {
+			record.PlanEditDeadline = planEditDeadline(*record)
+		}
 	}
 	if !slices.Contains(record.AllowedActions, "submit") {
 		return nil
 	}
-	available, err := readResubmitAvailableAt(ctx, s.pool, record.FilingID, now)
+	available, err := readSubmissionCooldown(ctx, s.pool, record.FilingID, institution, now)
 	if available != nil {
 		record.ResubmitAt = available
 		record.AllowedActions = slices.DeleteFunc(record.AllowedActions, func(action string) bool {
@@ -331,14 +338,6 @@ func writeError(w http.ResponseWriter, err error) {
 		httpx.Error(w, http.StatusConflict, "stale_version", errStale.Error())
 	case errors.Is(err, errPermission):
 		httpx.Error(w, http.StatusForbidden, "permission_denied", errPermission.Error())
-	case errors.Is(err, errSameReviewer):
-		httpx.Error(w, http.StatusConflict, "same_reviewer", errSameReviewer.Error())
-	case errors.Is(err, errUnknownReviewer):
-		httpx.Error(w, http.StatusConflict, "first_reviewer_unverified", errUnknownReviewer.Error())
-	case errors.Is(err, errUnverifiedReviewers):
-		httpx.Error(w, http.StatusConflict, "review_separation_unverified", errUnverifiedReviewers.Error())
-	case errors.Is(err, errRestartUnavailable):
-		httpx.Error(w, http.StatusConflict, "legacy_review_restart_unavailable", errRestartUnavailable.Error())
 	case errors.Is(err, errConflict):
 		httpx.Error(w, http.StatusConflict, "invalid_state", errConflict.Error())
 	case errors.Is(err, errQuota):
@@ -349,7 +348,9 @@ func writeError(w http.ResponseWriter, err error) {
 		httpx.Error(w, http.StatusConflict, "plan_edit_deadline", errPlanClosed.Error())
 	case errors.Is(err, errCooldown):
 		httpx.Error(w, http.StatusConflict, "resubmission_cooldown", errCooldown.Error())
-	case errors.Is(err, errInvalid), errors.Is(err, errComment), errors.Is(err, errRestartComment):
+	case errors.Is(err, errReviewCooldown):
+		httpx.Error(w, http.StatusConflict, "review_resubmission_cooldown", errReviewCooldown.Error())
+	case errors.Is(err, errInvalid), errors.Is(err, errComment):
 		httpx.Error(w, http.StatusBadRequest, "validation_error", err.Error())
 	default:
 		httpx.Error(w, http.StatusInternalServerError, "internal_error", "实施报备暂时无法处理，请稍后重试。")

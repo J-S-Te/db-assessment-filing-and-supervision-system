@@ -16,12 +16,12 @@ import (
 	"time"
 )
 
-// listAttachments 返回当前记录实际登记的公开材料字段。
+// listAttachments 用途为返回当前记录的公开附件及备案基础必传类别。
 // 参数 w 为响应对象，r 为带有业务记录标识的请求。
 // 返回值 无。
 func (h endpoint) listAttachments(w http.ResponseWriter, r *http.Request) {
 	result, err := h.service.materials(r.Context(), h.kind, r.PathValue("id"))
-	respond(w, http.StatusOK, itemResponse[Attachment]{Items: result.Attachments}, err)
+	respond(w, http.StatusOK, result, err)
 }
 
 // upload 校验业务归属、表单和材料数据后登记新附件。
@@ -37,7 +37,8 @@ func (h endpoint) upload(w http.ResponseWriter, r *http.Request) {
 func (h endpoint) uploadToScope(w http.ResponseWriter, r *http.Request, institution string) {
 	id := r.PathValue("id")
 	current, err := h.service.detailInScope(r.Context(), h.kind, id, institution)
-	if err == nil && (!editable(current.Status) || (institution != "" && current.operatorOrigin)) {
+	if err == nil && (!caseEditable(r.Context(), h.kind, current.Status, current.operatorOrigin) ||
+		(institution != "" && current.operatorOrigin)) {
 		err = ErrConflict
 	}
 	if err != nil {
@@ -65,13 +66,14 @@ func (h endpoint) uploadToScope(w http.ResponseWriter, r *http.Request, institut
 	respond(w, http.StatusCreated, material, err)
 }
 
-// receiveAttachment 解码仅含一个附件及其业务类别的上传表单。
-// 参数 w、r 为上传响应和请求，profile 为材料配置，scoped 表示机构端入口。
+// receiveAttachment 用途为解码仅含一个附件及其业务类别的上传表单。
+// 参数 w、r 为上传响应和请求，profile 为材料配置，institutional 表示机构端入口。
 // 返回值 文件存储信息及材料类别，或请求校验与文件错误。
 func (h endpoint) receiveAttachment(w http.ResponseWriter, r *http.Request, profile string,
-	scoped bool,
+	institutional bool,
 ) (attachmentRow, error) {
 	var upload attachmentRow
+	scoped := scopedMaterialUpload(r.Context(), h.kind, institutional)
 	declared := r.Header.Values("X-Material-Kind")
 	if scoped && len(declared) > 0 {
 		if len(declared) != 1 || !allowedUploadKind(h.kind, declared[0], profile, scoped) {
@@ -98,7 +100,7 @@ func (h endpoint) receiveAttachment(w http.ResponseWriter, r *http.Request, prof
 		return attachmentRow{}, ErrInvalid
 	}
 	kind := values["kind"][0]
-	if (upload.Kind != "" && upload.Kind != kind) || !validUploadMetadata(values, retry, scoped) {
+	if (upload.Kind != "" && upload.Kind != kind) || !validUploadMetadata(values, retry, institutional) {
 		return attachmentRow{}, ErrInvalid
 	}
 	upload.Kind = kind
@@ -119,8 +121,15 @@ func (h endpoint) receiveAttachment(w http.ResponseWriter, r *http.Request, prof
 	return result, err
 }
 
-// allowedUploadKind 保留通用类别，并开放机构专用的已验证备案 ZIP。
-// 参数 caseKind、materialKind、profile 描述类别和配置，scoped 为机构端上传入口。
+// scopedMaterialUpload 用途为识别使用专用材料校验的业务入口。
+// 参数 ctx 携带经校验的运营单位范围，kind 为业务类型，institutional 表示机构端入口。
+// 返回值 机构端上传或运营者备案上传时为真。
+func scopedMaterialUpload(ctx context.Context, kind string, institutional bool) bool {
+	return institutional || (kind == filing && operatorFilingScope(ctx) != "")
+}
+
+// allowedUploadKind 用途为核对通用类别，并允许两个申报端上传已验证的备案 ZIP。
+// 参数 caseKind、materialKind、profile 描述类别和配置，scoped 表示适用专用校验的上传。
 // 返回值 类别允许提交时为真。
 func allowedUploadKind(caseKind, materialKind, profile string, scoped bool) bool {
 	return validMaterialKind(caseKind, materialKind, profile) ||
@@ -137,8 +146,8 @@ func validUploadMetadata(values map[string][]string, retry []string, scoped bool
 	return len(values) == 1
 }
 
-// stageCaseMaterial 选择机构适用的文件校验并计算摘要，以便安全重试。
-// 参数 upload 为材料元数据，source 为文件流，scoped 标记机构入口。
+// stageCaseMaterial 用途为选择文件校验并为申报端上传计算摘要，以便安全重试。
+// 参数 upload 为材料元数据，source 为文件流，scoped 表示适用专用校验的上传。
 // 返回值 已验证的材料及其内部摘要，或格式、大小和存储错误。
 func (h endpoint) stageCaseMaterial(upload attachmentRow, source io.Reader, scoped bool) (attachmentRow, error) {
 	validator := checkFileContent
@@ -162,7 +171,7 @@ func (h endpoint) stageCaseMaterial(upload attachmentRow, source io.Reader, scop
 }
 
 // caseMaterialValidator 为备案 ZIP 选择业务校验，禁止将 ZIP 当作普通必传单件。
-// 参数 kind 为机构填写的材料类别。
+// 参数 kind 为申报端填写的材料类别。
 // 返回值 根据材料类别校验实际文件的函数。
 func (h endpoint) caseMaterialValidator(kind string) func(*os.File, string, int64) error {
 	return func(file *os.File, extension string, size int64) error {

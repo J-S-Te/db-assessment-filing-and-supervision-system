@@ -5,11 +5,131 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// TestFilingLayoutRequiresReviewScope 用途 验证版式预览没有审阅身份时直接拒绝。
+// 参数 t 为测试上下文。
+// 返回值 无。
+func TestFilingLayoutRequiresReviewScope(t *testing.T) {
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/attachments/sample/text?layout=word", nil)
+	endpoint{service: &Service{}}.filingMaterialText(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("版式预览应先检查审阅身份，实际状态 %d", response.Code)
+	}
+}
+
+// TestFilingLayoutReturnsOriginalDOCX 用途 验证版式接口返回未经转换的 DOCX 原件字节。
+// 参数 t 为测试上下文。
+// 返回值 无。
+func TestFilingLayoutReturnsOriginalDOCX(t *testing.T) {
+	content := buildFilingPackage(t, filingPackageFixtureMember{"word/document.xml",
+		`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body><w:p><w:r><w:t>合成原文</w:t></w:r></w:p></w:body></w:document>`})
+	item := Attachment{FileName: "备案表.docx", Size: int64(len(content))}
+	response := httptest.NewRecorder()
+	writeFilingLayout(t.Context(), response, bytes.NewReader(content), item, false, "", false)
+	if response.Code != http.StatusOK || !bytes.Equal(content, response.Body.Bytes()) ||
+		response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("版式预览应原样返回有界 DOCX，实际状态 %d", response.Code)
+	}
+}
+
+// TestFilingLayoutPreviewsLegacyWord 用途 验证独立 DOC 与 ZIP 内 DOC 使用同一版式能力。
+// 参数 t 为测试上下文，FILING_WORD_TEST_DOC 指定可用于联验的真实 Word 97–2003 文档。
+// 返回值 无。
+func TestFilingLayoutPreviewsLegacyWord(t *testing.T) {
+	fixture := os.Getenv("FILING_WORD_TEST_DOC")
+	if fixture == "" {
+		t.Skip("未提供旧版 Word 原件")
+	}
+	if _, err := exec.LookPath("soffice"); err != nil {
+		t.Skip("未安装 LibreOffice Writer")
+	}
+	original, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := "表格/备案表.doc"
+	packed := buildFilingPackage(t, filingPackageFixtureMember{member, string(original)})
+	for _, sample := range []struct {
+		name, member string
+		data         []byte
+	}{
+		{"原件.DOC", "", original},
+		{"归档.zip", member, packed},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			item := Attachment{FileName: sample.name, Size: int64(len(sample.data))}
+			response := httptest.NewRecorder()
+			writeFilingLayout(t.Context(), response, bytes.NewReader(sample.data), item, sample.member != "", sample.member, true)
+			if response.Code != http.StatusOK {
+				t.Fatalf("旧版 Word 原文版式未返回，状态 %d", response.Code)
+			}
+			_, err := zip.NewReader(bytes.NewReader(response.Body.Bytes()), int64(response.Body.Len()))
+			if err != nil || response.Header().Get("X-Filing-Word-Anchor-Prefix") == "" ||
+				response.Header().Get("X-Filing-Word-Legacy") != "1" {
+				t.Fatalf("应返回以 DOC 原文为定位依据的 DOCX，%v", err)
+			}
+		})
+	}
+}
+
+// TestFilingLayoutRejectsInvalidLegacyWord 用途 验证无效 DOC 在启动转换前被拒绝。
+// 参数 t 为测试上下文，测试不依赖安装的转换程序。
+// 返回值 无。
+func TestFilingLayoutRejectsInvalidLegacyWord(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	content := bytes.Repeat([]byte("invalid"), 100)
+	item := Attachment{FileName: "无效.doc", Size: int64(len(content))}
+	response := httptest.NewRecorder()
+	writeFilingLayout(t.Context(), response, bytes.NewReader(content), item, false, "", true)
+	if response.Code != http.StatusUnprocessableEntity ||
+		response.Header().Get("X-Filing-Word-Legacy") != "" {
+		t.Fatalf("无效附件应在调用转换程序前被拒绝，实际状态 %d", response.Code)
+	}
+}
+
+// TestFilingLayoutAnchorsPreserveParagraphOrder 用途 验证临时副本保留跨表的真实段序。
+// 参数 t 为两处相同文字和一个空段的合成 Word 测试上下文。
+// 返回值 无。
+func TestFilingLayoutAnchorsPreserveParagraphOrder(t *testing.T) {
+	content := buildFilingPackage(t, filingPackageFixtureMember{"word/document.xml",
+		`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:p/><w:p><w:r><w:t>同名选项</w:t></w:r></w:p>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>同名选项</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+</w:body></w:document>`})
+	item := Attachment{FileName: "备案表.docx", Size: int64(len(content))}
+	response := httptest.NewRecorder()
+	writeFilingLayout(t.Context(), response, bytes.NewReader(content), item, false, "", true)
+	prefix := response.Header().Get("X-Filing-Word-Anchor-Prefix")
+	archive, err := zip.NewReader(bytes.NewReader(response.Body.Bytes()), int64(response.Body.Len()))
+	if response.Code != http.StatusOK || err != nil || prefix == "" {
+		t.Fatalf("未生成定位副本：HTTP %d，%v", response.Code, err)
+	}
+	part, err := archive.Open("word/document.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer part.Close()
+	body, err := io.ReadAll(part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	if strings.Contains(text, prefix+`1"`) || strings.Count(text, prefix+`2"`) != 1 ||
+		strings.Count(text, prefix+`3"`) != 1 || strings.Count(text, "同名选项") != 2 {
+		t.Fatalf("定位副本段落位置错误：%s", text)
+	}
+}
 
 // TestFilingWordPreviewKeepsCitationPositions 核对分节和空段落不会改变依据段号。
 // 参数 t 为测试上下文。
@@ -72,6 +192,14 @@ func TestFilingWordPreviewSelectsExactMember(t *testing.T) {
 	_, err = filingTextDocuments(bytes.NewReader(archive), item, true, "意见.docx")
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("仅提供文件名时应返回不存在: %v", err)
+	}
+	layout, err := filingLayoutInput(bytes.NewReader(archive), item, true, "乙/意见.docx")
+	if err != nil || layout.name != "乙/意见.docx" {
+		t.Fatalf("版式预览应选择完整路径的成员，实际 %q: %v", layout.name, err)
+	}
+	_, err = filingLayoutInput(bytes.NewReader(archive), item, true, "意见.docx")
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("版式预览不应按文件名模糊匹配: %v", err)
 	}
 }
 

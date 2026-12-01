@@ -1,18 +1,23 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
-import { ListChecks, Quote, RefreshCw } from '@lucide/vue'
+import { Download, ListChecks, Quote, RefreshCw } from '@lucide/vue'
 import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { formatTime } from '../lib/domain'
 import type { Attachment, FilingMaterialReview, FilingReviewItem, FilingReviewStatus,
   FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
 import { canPreviewWord, reviewRows, wordEvidenceTarget, wordParagraphKey,
   type WordEvidenceTarget } from '../lib/filingReviewEvidence'
+import { filingReviewCSV, filingReviewCSVName } from '../lib/filingReviewExport'
+import FilingIssueReview from './FilingIssueReview.vue'
 import FilingReviewDocument from './FilingReviewDocument.vue'
+import FilingReviewMessage from './FilingReviewMessage.vue'
 
 const props = defineProps<{
   path: string; revision: string; attachments: Attachment[]
+  record: { number: string; systemName: string; organizationName: string }
   checks?: FilingRuleCheck[]; source?: 'deepseek' | 'local_rules'
+  jobId?: string
 }>()
 const emit = defineEmits<{ refresh: [] }>()
 type Draft = { status: FilingReviewStatus; remark: string; baseVersion: number; saving: boolean; failure: string }
@@ -22,6 +27,7 @@ const form = ref<{ materialRevision: number; items: Row[] }>()
 const pendingMaterial = shallowRef<FilingMaterialReview>()
 const loading = ref(false)
 const failure = ref('')
+const previewRefresh = ref(0)
 let requests = new AbortController()
 const attachmentId = ref('')
 const showAll = ref(false)
@@ -40,32 +46,12 @@ const checkLabels = { pass: '通过', fail: '不通过', manual: '待人工核�
 const reviewLabels = { pending: '未审核', pass: '通过', fail: '不通过' }
 const reviewedCount = computed(() => form.value?.items.filter(item => item.review && item.review.status !== 'pending').length ?? 0)
 const selection = shallowRef<{ rule: string; index: number; evidence: FilingRuleEvidence }>()
+let issueCitation: HTMLElement | undefined
 const workspace = ref<HTMLElement>()
 const commentPane = ref<HTMLElement>()
 const commentList = ref<HTMLOListElement>()
-type VisibleCitation = {
-  id: string; ruleId: string; source: DOMRect; x: number; y: number; active: boolean
-}
-type Connector = {
-  id: string; ruleId: string; path: string; x: number; y: number; endX: number; endY: number
-  active: boolean; outside?: 'above' | 'below'
-}
-const connectors = shallowRef<Connector[]>([])
 const linkedAnchors = shallowRef<ReadonlySet<string>>(new Set())
-const connectorColors = {
-  pending: { start: '#087e9c', end: '#315cc6' },
-  pass: { start: '#13814a', end: '#22853d' },
-  fail: { start: '#c32f47', end: '#b52239' },
-} satisfies Record<FilingReviewStatus, { start: string; end: string }>
-const reviewStatuses = computed(() => new Map(
-  form.value?.items.map(item => [item.ruleId, item.draft.status]),
-))
-const coloredConnectors = computed(() => connectors.value.map(link => {
-  const status = reviewStatuses.value.get(link.ruleId) ?? 'pending'
-  return { ...link, status, color: connectorColors[status] }
-}))
 const activeIndex = computed(() => form.value?.items.findIndex(item => item.ruleId === selection.value?.rule) ?? -1)
-const connectorGradient = useId()
 let frame = 0
 let resize: ResizeObserver | undefined
 
@@ -75,22 +61,38 @@ let resize: ResizeObserver | undefined
  * 返回值 无。
  */
 async function selectEvidence(rule: string, index: number, evidence: FilingRuleEvidence) {
+  issueCitation = undefined
   selection.value = { rule, index, evidence }
   target.value = wordEvidenceTarget(evidence, props.attachments)
   if (target.value) attachmentId.value = target.value.attachment.id
   await nextTick()
   workspace.value?.querySelector<HTMLElement>('[data-current-citation]')?.scrollIntoView({ block: 'nearest' })
-  queueLink()
+  queueHighlights()
 }
 
 /**
- * 用途 清除此前的原文锚点、批注激活态与连线。
+ * 用途 将逐条问题的原件和段落交给共用预览并记录返回位置。
+ * 参数 evidence 为问题证据，control 为右栏的证据按钮。
+ * 返回值 无。
+ */
+function selectIssueEvidence(evidence: FilingRuleEvidence, control: HTMLElement) {
+  const source = wordEvidenceTarget(evidence, props.attachments)
+  if (!source) return
+  clearCitation()
+  issueCitation = control
+  target.value = source
+  attachmentId.value = source.attachment.id
+  queueHighlights()
+}
+
+/**
+ * 用途 清除此前的原文锚点和批注激活态。
  * 参数 无。
  * 返回值 无。
  */
 function clearCitation() {
+  issueCitation = undefined
   selection.value = target.value = undefined
-  connectors.value = []
   linkedAnchors.value = new Set()
 }
 
@@ -119,7 +121,7 @@ async function chooseAttachment(id: string) {
   const next = scopeKey.value
   await nextTick()
   if (next !== before && next === scopeKey.value) restorePosition(undefined, positions.get(next))
-  queueLink()
+  queueHighlights()
 }
 
 /**
@@ -135,7 +137,7 @@ async function changeScope(all: boolean) {
   await nextTick()
   if (next !== scopeKey.value) return
   restorePosition(previous, positions.get(next))
-  queueLink()
+  queueHighlights()
 }
 
 /**
@@ -148,7 +150,7 @@ function rememberPosition(): ReviewPosition | undefined {
   if (!pane) return
   const bounds = pane.getBoundingClientRect()
   const visible = [...pane.querySelectorAll<HTMLElement>('[data-review-item]')]
-    .filter(card => visibleMidpoint(card.getBoundingClientRect(), bounds) !== undefined)
+    .filter(card => isVerticallyVisible(card.getBoundingClientRect(), bounds))
   const anchor = visible.find(card => card.dataset.reviewItem === selection.value?.rule) ?? visible[0]
   const position = {
     ruleId: anchor?.dataset.reviewItem, offset: anchor ? anchor.getBoundingClientRect().top - bounds.top : 0,
@@ -178,85 +180,59 @@ function restorePosition(preferred?: ReviewPosition, fallback?: ReviewPosition) 
 }
 
 /**
- * 用途 在窄屏上从文档回到正在核对的批注。
+ * 用途 在窄屏上从文档回到正在核对的批注或逐条问题。
  * 参数 无。
  * 返回值 无。
  */
 function returnToCitation() {
-  const button = workspace.value?.querySelector<HTMLElement>('[data-current-citation]')
+  const button = issueCitation?.isConnected ? issueCitation
+    : workspace.value?.querySelector<HTMLElement>('[data-current-citation]')
   button?.focus({ preventScroll: true })
   button?.scrollIntoView({ block: 'center' })
 }
 
 /**
- * 用途 将预览或批注的滚动与尺寸变化合并到下一次绘制。
+ * 用途 合并预览和批注的滚动及尺寸变化，在下一帧更新原文高亮。
  * 参数 无。
  * 返回值 无。
  */
-function queueLink() {
-  if (!frame) frame = requestAnimationFrame(drawCitations)
+function queueHighlights() {
+  if (!frame) frame = requestAnimationFrame(updateHighlights)
 }
 
 /**
- * 用途 计算段落或出处在可滚动面板内的可见位置。
+ * 用途 判断内容是否至少有一部分位于滚动面板的垂直可见范围。
  * 参数 bounds、pane 分别为内容和面板的边界。
- * 返回值 可见部分的垂直中心，完全不可见时为空。
+ * 返回值 两个垂直范围相交时为真。
  */
-function visibleMidpoint(bounds: DOMRect, pane: DOMRect) {
-  const top = Math.max(bounds.top, pane.top)
-  const bottom = Math.min(bounds.bottom, pane.bottom)
-  return bottom > top ? (top + bottom) / 2 : undefined
+function isVerticallyVisible(bounds: DOMRect, pane: DOMRect) {
+  return Math.min(bounds.bottom, pane.bottom) > Math.max(bounds.top, pane.top)
 }
 
 /**
- * 用途 收集可见依据的位置以及它们在原文预览中的段落标记。
+ * 用途 收集两侧都可见的审核依据对应的原文段落标识。
  * 参数 preview、comments 为原文与批注的滚动区，pane、column 为各自边界。
- * 返回值 对应段落标记和可定位的依据坐标。
+ * 返回值 当前需要高亮的段落标识集合。
  */
-function visibleCitations(preview: HTMLElement, comments: HTMLElement, pane: DOMRect, column: DOMRect) {
+function visibleAnchors(preview: HTMLElement, comments: HTMLElement, pane: DOMRect, column: DOMRect) {
   const origins = new Map(Array.from(preview.querySelectorAll<HTMLElement>('[data-review-paragraph]'),
     paragraph => [paragraph.dataset.reviewParagraph, paragraph]))
   const anchors = new Set<string>()
-  const citations: VisibleCitation[] = []
   for (const button of comments.querySelectorAll<HTMLElement>('[data-review-citation]')) {
     const anchor = button.dataset.reviewCitation
-    const id = button.dataset.reviewCitationId
-    const ruleId = button.dataset.reviewRule
+    if (!anchor || !isVerticallyVisible(button.getBoundingClientRect(), column)) continue
     const origin = origins.get(anchor)
-    if (!id || !ruleId || !anchor || !origin) continue
-    const bounds = button.getBoundingClientRect()
-    const y = visibleMidpoint(bounds, column)
-    if (y === undefined) continue
-    const source = origin.getBoundingClientRect()
-    if (visibleMidpoint(source, pane) !== undefined) anchors.add(anchor)
-    citations.push({ id, ruleId, source, x: bounds.left, y, active: button.hasAttribute('data-current-citation') })
+    if (origin && isVerticallyVisible(origin.getBoundingClientRect(), pane)) anchors.add(anchor)
   }
-  return { anchors, citations }
+  return anchors
 }
 
 /**
- * 用途 生成单条证据连线，原文滚出视口时将端点落在对应方向的边缘。
- * 参数 citation 为批注与原文坐标，pane、area 为预览面板与画布边界。
- * 返回值 曲线、端点及原文是否在可见范围。
- */
-function makeConnector(citation: VisibleCitation, pane: DOMRect, area: DOMRect): Connector {
-  const midpoint = visibleMidpoint(citation.source, pane)
-  const outside = midpoint === undefined ? (citation.source.bottom <= pane.top ? 'above' : 'below') : undefined
-  const x = citation.source.right - area.left
-  const y = (midpoint ?? (outside === 'above' ? pane.top + 9 : pane.bottom - 9)) - area.top
-  const endX = citation.x - area.left
-  const endY = citation.y - area.top
-  const bend = (endX - x) * 0.46
-  const path = `M ${x} ${y} C ${x + bend} ${y}, ${endX - bend} ${endY}, ${endX} ${endY}`
-  return { id: citation.id, ruleId: citation.ruleId, active: citation.active, path, x, y, endX, endY, outside }
-}
-
-/**
- * 用途 更新段落标记，为右侧可见依据自动绘制连线，选中连线置于顶层。
+ * 用途 在原文和批注的可见范围变化时同步段落高亮。
  * 参数 无。
- * 返回值 无，窄屏或不存在有效出处时清空画布。
+ * 返回值 无。
  */
-function drawCitations() {
+function updateHighlights() {
   frame = 0
   const root = workspace.value
   const preview = root?.querySelector<HTMLElement>('[data-review-preview]')
@@ -264,27 +240,38 @@ function drawCitations() {
   if (!root || !preview || !comments) return
   const pane = preview.getBoundingClientRect()
   const right = comments.getBoundingClientRect()
-  const { anchors, citations } = visibleCitations(preview, comments, pane, right)
+  const anchors = visibleAnchors(preview, comments, pane, right)
   if (linkedAnchors.value.size !== anchors.size || [...anchors].some(key => !linkedAnchors.value.has(key))) {
     linkedAnchors.value = anchors
   }
-  if (pane.right > right.left) {
-    connectors.value = []
-    return
-  }
-  const area = root.getBoundingClientRect()
-  connectors.value = citations
-    .filter(citation => citation.source.right < citation.x)
-    .sort((first, second) => Number(first.active) - Number(second.active))
-    .map(citation => makeConnector(citation, pane, area))
 }
 
 /**
- * 用途 同时刷新人工审核记录与所属材料和预审状态。
+ * 用途 下载当前材料版本的整份备案审核记录。
+ * 参数 无，读取当前授权页面上的已保存意见及预审结论。
+ * 返回值 无，浏览器发起 CSV 下载。
+ */
+function downloadReview() {
+  if (!form.value || pendingMaterial.value || loading.value || saving.value) return
+  const content = filingReviewCSV({
+    ...props.record, materialRevision: form.value.materialRevision, items: form.value.items,
+    checks: checks.value, source: props.source,
+  })
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filingReviewCSVName(props.record.number)
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+}
+
+/**
+ * 用途 重新读取人工审核、材料预览及所属备案的预审状态。
  * 参数 无。
  * 返回值 无。
  */
 function refresh() {
+  previewRefresh.value++
   emit('refresh')
   void load()
 }
@@ -468,7 +455,7 @@ watch(() => [props.path, props.revision] as const, ([path], before) => {
   loading.value = false
   void load()
 }, { immediate: true })
-watch(rows, queueLink, { flush: 'post' })
+watch(rows, queueHighlights, { flush: 'post' })
 watch(commentList, (list, previous) => {
   if (previous) resize?.unobserve(previous)
   if (list) resize?.observe(list)
@@ -482,7 +469,7 @@ watch(() => props.checks, () => {
     current.location !== location || current.quote !== quote || current.kind !== kind) clearCitation()
 })
 onMounted(() => {
-  resize = new ResizeObserver(queueLink)
+  resize = new ResizeObserver(queueHighlights)
   if (workspace.value) resize.observe(workspace.value)
   if (commentList.value) resize.observe(commentList.value)
 })
@@ -517,10 +504,10 @@ onBeforeUnmount(() => {
       <button type="button" class="button neutral small" :disabled="loading"
         @click="acceptNewMaterial">放弃旧草稿并读取新材料</button>
     </div>
-    <div ref="workspace" class="review-workspace" @scroll.capture="queueLink">
-      <FilingReviewDocument :key="revision" :path="path" :attachments="attachments"
+    <div ref="workspace" class="review-workspace" @scroll.capture="queueHighlights">
+      <FilingReviewDocument :key="`${path}:${revision}:${previewRefresh}`" :path="path" :attachments="attachments"
         :attachment="activeAttachment" :target="target" :linked-anchors="linkedAnchors"
-        @select-attachment="chooseAttachment" @return-to-citation="returnToCitation" @geometry="queueLink" />
+        @select-attachment="chooseAttachment" @return-to-citation="returnToCitation" @geometry="queueHighlights" />
       <section class="review-comments" aria-labelledby="review-comments-title">
         <header class="review-toolbar">
           <div class="review-toolbar-title">
@@ -532,12 +519,19 @@ onBeforeUnmount(() => {
               </p>
             </div>
           </div>
-          <div v-if="form && activeAttachment" class="review-scope" role="group" aria-label="批注范围">
-            <button type="button" :aria-pressed="!showAll" @click="changeScope(false)">当前附件</button>
-            <button type="button" :aria-pressed="showAll" @click="changeScope(true)">全部审核项</button>
+          <div v-if="form" class="review-toolbar-actions">
+            <button type="button" class="button neutral small" :disabled="loading || saving || Boolean(pendingMaterial)"
+              title="下载当前材料版本的已保存审核意见及预审依据"
+              @click="downloadReview"><Download :size="15" aria-hidden="true" />下载审核记录</button>
+            <div v-if="activeAttachment" class="review-scope" role="group" aria-label="批注范围">
+              <button type="button" :aria-pressed="!showAll" @click="changeScope(false)">当前附件</button>
+              <button type="button" :aria-pressed="showAll" @click="changeScope(true)">全部审核项</button>
+            </div>
           </div>
         </header>
         <div ref="commentPane" class="review-scroll" data-review-scroll tabindex="0" aria-label="逐项审核批注">
+          <FilingIssueReview v-if="jobId" :path="path" :job-id="jobId" :attachments="attachments"
+            :rules="form?.items ?? []" @evidence="selectIssueEvidence" />
           <p v-if="form && !rows.length" class="review-empty muted" role="status">当前附件暂无关联的审核批注。</p>
           <ol v-if="rows.length" ref="commentList" class="review-items">
             <li v-for="{ item, check, citations } in rows" :key="item.ruleId" class="review-item"
@@ -560,13 +554,11 @@ onBeforeUnmount(() => {
                       <strong class="review-status" :data-status="check.status">
                         {{ source === 'deepseek' ? 'AI 预审' : '规则预审' }} · {{ checkLabels[check.status] }}
                       </strong>
-                      <p>{{ check.message }}</p>
+                      <FilingReviewMessage :message="check.message" :status="check.status" />
                       <ul v-if="citations.length" class="review-evidence" aria-label="审核依据">
                         <li v-for="{ evidence, index } in citations" :key="index">
                           <button type="button" class="evidence-button"
                             :data-review-citation="citationParagraph(evidence)"
-                            :data-review-citation-id="item.ruleId + ':' + index"
-                            :data-review-rule="item.ruleId"
                             :aria-pressed="selection?.rule === item.ruleId && selection?.index === index"
                             :data-current-citation="selection?.rule === item.ruleId && selection?.index === index
                               ? '' : undefined"
@@ -627,25 +619,6 @@ onBeforeUnmount(() => {
           </ol>
         </div>
       </section>
-      <svg v-if="connectors.length" class="review-connector" aria-hidden="true" focusable="false">
-        <defs>
-          <linearGradient v-for="(color, status) in connectorColors" :key="status"
-            :id="connectorGradient + '-' + status" gradientUnits="userSpaceOnUse" x1="48%" x2="64%">
-            <stop :stop-color="color.start" />
-            <stop offset="100%" :stop-color="color.end" />
-          </linearGradient>
-        </defs>
-        <g v-for="link in coloredConnectors" :key="link.id" :data-review-connection="link.id"
-          :class="{ 'connector-active': link.active, 'connector-outside': link.outside }">
-          <path :d="link.path" class="connector-track" />
-          <path :d="link.path" class="connector-line" :stroke="'url(#' + connectorGradient + '-' + link.status + ')'" />
-          <path v-if="link.outside" class="connector-direction" d="M -4 2 L 0 -2 L 4 2"
-            :stroke="link.color.start"
-            :transform="`translate(${link.x} ${link.y}) scale(1 ${link.outside === 'above' ? 1 : -1})`" />
-          <circle v-else :cx="link.x" :cy="link.y" :r="link.active ? 4 : 3" :fill="link.color.start" />
-          <circle :cx="link.endX" :cy="link.endY" :r="link.active ? 4 : 3" :fill="link.color.end" />
-        </g>
-      </svg>
     </div>
   </div>
 </template>
@@ -670,9 +643,10 @@ onBeforeUnmount(() => {
 .review-workspace { position: relative; display: grid; align-items: start; gap: 1.35rem; }
 .review-comments { min-width: 0; border: 1px solid var(--review-border); border-radius: 14px;
   background: #eef4fb; overflow: hidden; box-shadow: 0 6px 18px #1734590d; }
-.review-toolbar, .review-toolbar-title { display: flex; align-items: center; gap: .65rem; }
+.review-toolbar, .review-toolbar-title, .review-toolbar-actions { display: flex; align-items: center; gap: .65rem; }
 .review-toolbar { justify-content: space-between; flex-wrap: wrap; min-height: var(--review-toolbar-height);
   padding: .6rem .9rem; background: var(--review-panel); border-bottom: 1px solid var(--review-border); }
+.review-toolbar-actions { flex-wrap: wrap; }
 .review-toolbar-title > svg { color: var(--review-accent); flex: none; }
 .review-toolbar h3, .review-toolbar p { margin: 0; }
 .review-toolbar h3 { font-size: 1rem; }
@@ -696,7 +670,6 @@ onBeforeUnmount(() => {
 .review-record { margin-block-start: .35rem; color: #344d6b; font-size: .87rem; line-height: 1.45; }
 .review-rule p { margin-block-start: .25rem; font-size: .88rem; line-height: 1.55; }
 .review-rule-result { margin-block-start: .65rem; }
-.review-rule-result > p { margin-block-start: .3rem; line-height: 1.55; }
 .review-status { display: inline-block; padding: .16rem .45rem; border-radius: 5px;
   font-size: .8rem; background: #edf2f8; }
 .review-status[data-status="fail"] { color: #9b2437; background: #fff0f0; }
@@ -720,21 +693,10 @@ onBeforeUnmount(() => {
 .evidence-button svg { vertical-align: -.16em; margin-inline-end: .3rem; }
 .evidence-button span { color: var(--muted, #41576a); }
 .evidence-button:hover, .evidence-button[aria-pressed="true"] { background: #eaf2ff; border-color: #7fa9e8; }
-.review-connector { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
-.review-connector path { fill: none; stroke-linecap: round; }
-.connector-track { stroke: #f7fbff; stroke-width: 3.5; }
-.connector-line { stroke-width: 1.75; }
-.connector-active .connector-track { stroke-width: 5; }
-.connector-active .connector-line { stroke-width: 3; }
-.connector-outside { opacity: .72; }
-.connector-outside .connector-line { stroke-dasharray: 4 4; }
-.connector-direction { stroke-width: 2; stroke-linejoin: round; }
-.review-connector circle { stroke: white; stroke-width: 1.7; }
 @media (min-width: 861px) {
   .review-workspace { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
 }
 @media (max-width: 860px) {
   .material-review { --review-pane-height: 55dvh; }
-  .review-connector { display: none; }
 }
 </style>

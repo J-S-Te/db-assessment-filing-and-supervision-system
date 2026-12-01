@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"grade-business/internal/filingpolicy"
 	"grade-business/internal/wordtext"
 )
 
@@ -23,8 +24,8 @@ import (
 var ErrFilingPackage = errors.New("备案材料包校验未通过")
 
 const (
-	filingPackageForm   = "备案表"
-	filingPackageReport = "定级报告"
+	filingPackageForm   = filingpolicy.FormLabel
+	filingPackageReport = filingpolicy.ClassificationReportLabel
 )
 
 var filingTemplatePrefix = regexp.MustCompile(`^附件[0-9]+[._、 \x{3000}-]+`)
@@ -112,11 +113,12 @@ func validFilingPackagePath(name string) bool {
 		!strings.ContainsAny(name, "\\:") && strings.IndexFunc(name, unicode.IsControl) == -1
 }
 
-// requiredFilingPackageFiles 按标准命名选出同一目录下的备案表和定级报告。
+// requiredFilingPackageFiles 用途为按标准命名核对必传材料且要求同目录保存。
 // 参数 files 为已经完成路径边界检查的成员。
 // 返回值 分类对应的文件，或缺失、重复和目录错误。
 func requiredFilingPackageFiles(files []*zip.File) (map[string]*zip.File, error) {
-	found := make(map[string]*zip.File, 2)
+	rules := filingpolicy.InitialRules()
+	found := make(map[string]*zip.File, len(rules))
 	for _, member := range files {
 		if category := filingPackageCategory(member.Name); category != "" {
 			if found[category] != nil {
@@ -125,18 +127,20 @@ func requiredFilingPackageFiles(files []*zip.File) (map[string]*zip.File, error)
 			found[category] = member
 		}
 	}
-	form, report := found[filingPackageForm], found[filingPackageReport]
-	switch {
-	case form == nil && report == nil:
-		return nil, filingPackageError("缺少备案表和定级报告，请按材料名称命名")
-	case form == nil:
-		return nil, filingPackageError("缺少备案表，请按材料名称命名")
-	case report == nil:
-		return nil, filingPackageError("缺少定级报告，请按材料名称命名")
+	var missing []string
+	for _, rule := range rules {
+		if found[rule.Label] == nil {
+			missing = append(missing, rule.Label)
+		}
 	}
-	folder := path.Dir(form.Name)
-	if folder != path.Dir(report.Name) || strings.Contains(folder, "/") {
-		return nil, filingPackageError("备案表和定级报告须放在根目录或顶层的同一目录")
+	if len(missing) > 0 {
+		return nil, filingPackageError("缺少" + strings.Join(missing, "和") + "，请按材料名称命名")
+	}
+	folder := path.Dir(found[rules[0].Label].Name)
+	for _, rule := range rules[1:] {
+		if folder != path.Dir(found[rule.Label].Name) || strings.Contains(folder, "/") {
+			return nil, filingPackageError("备案表和定级报告须放在根目录或顶层的同一目录")
+		}
 	}
 	if folder != "." {
 		for _, member := range files {

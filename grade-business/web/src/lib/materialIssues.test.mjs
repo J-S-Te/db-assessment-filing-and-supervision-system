@@ -22,7 +22,9 @@ test('重发材料的表单只携带分类、当前选择的文件和异常标�
 
 test('通过校验的 ZIP 可以满足两个备案必传类别', () => {
   const required = ['filing_form', 'classification_report', 'supporting']
-  assert.deepEqual(materials.missingCaseMaterials(required, [{ kind: 'filing_package' }]), ['supporting'])
+  const packageFile = { kind: 'filing_package', coversKinds: ['filing_form', 'classification_report'] }
+  assert.deepEqual(materials.missingCaseMaterials(required, [packageFile]), ['supporting'])
+  assert.deepEqual(materials.missingCaseMaterials(required, [{ kind: 'filing_package' }]), required)
   assert.deepEqual(materials.missingCaseMaterials(required, [{ kind: 'filing_form' }]),
     ['classification_report', 'supporting'])
 })

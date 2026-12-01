@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"grade-business/internal/directory"
 	"grade-business/internal/geoarea"
+	"grade-business/internal/privacy"
 )
 
 type registrationReceipt struct {
@@ -19,7 +21,7 @@ type registrationReceipt struct {
 	registrationResult
 }
 
-// submitRegistration 登记待人工核实的资料并返回独立查询码。
+// submitRegistration 用途为保护联系方式和敏感账号后登记待审申请，并返回独立查询码。
 // 参数 ctx 为申请上下文，input 为已完成格式验证的注册资料。
 // 返回值 待审申请及私密查询码，或持久化错误。
 func (s *Service) submitRegistration(ctx context.Context, input registrationInput) (registrationReceipt, error) {
@@ -29,6 +31,14 @@ func (s *Service) submitRegistration(ctx context.Context, input registrationInpu
 		return result, err
 	}
 	lookup := sha256.Sum256(raw)
+	phone, err := privacy.SealText(ctx, registrationPhoneDomain, input.Phone)
+	if err != nil {
+		return result, err
+	}
+	username, usernameCiphertext, err := privacy.SealIdentifier(ctx, accountUsernameDomain, input.Username)
+	if err != nil {
+		return result, err
+	}
 	salt, hash, err := newPassword(input.Password)
 	if err != nil {
 		return result, err
@@ -47,11 +57,11 @@ func (s *Service) submitRegistration(ctx context.Context, input registrationInpu
 		return result, err
 	}
 	err = tx.QueryRow(ctx, `INSERT INTO operator_registrations
-		(unit_name,credit_code,contact_name,phone,username,area_code,requested_area_code,
-		 original_unit_id,lookup_hash,password_salt,password_hash)
-		VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')::uuid,$9,$10,$11)
+		(unit_name,credit_code,contact_name,phone,username,username_ciphertext,
+		 area_code,requested_area_code,original_unit_id,lookup_hash,password_salt,password_hash)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,'')::uuid,$10,$11,$12)
 		RETURNING id::text,status,created_at`, input.UnitName, input.CreditCode,
-		input.ContactName, input.Phone, input.Username, area, requestedArea, unit, lookup[:], salt, hash).
+		input.ContactName, phone, username, usernameCiphertext, area, requestedArea, unit, lookup[:], salt, hash).
 		Scan(&result.ID, &result.Status, &result.CreatedAt)
 	if err != nil {
 		return result, err
@@ -128,9 +138,11 @@ func (s *Service) listRegistrations(ctx context.Context, filter registrationFilt
 		pageRows = `SELECT min(sequence) FILTER (WHERE matches_query) AS sequence, count(*) AS pending_count
 			FROM eligible GROUP BY credit_code HAVING bool_or(matches_query)`
 	}
+	// 只有规范化后的普通账号支持子串匹配，内部别名仅参与精确匹配。
 	query := `WITH eligible AS (
 		SELECT sequence,credit_code,($4='' OR strpos(lower(unit_name),lower($4))>0
-		       OR strpos(lower(credit_code),lower($4))>0 OR strpos(username,lower($4))>0) AS matches_query
+		       OR strpos(lower(credit_code),lower($4))>0 OR username=$7
+		       OR (username_ciphertext='' AND strpos(username,lower($4))>0)) AS matches_query
 		FROM operator_registrations
 		WHERE status=$1 AND ($2::text[] IS NULL OR area_code=ANY($2))
 		  AND ($6='' OR credit_code=$6)
@@ -139,8 +151,9 @@ func (s *Service) listRegistrations(ctx context.Context, filter registrationFilt
 	JOIN operator_registrations USING (sequence)
 	WHERE ($3::bigint=0 OR sequence<$3)
 	ORDER BY sequence DESC LIMIT $5`
+	searchUsername := privacy.SearchIdentifier(ctx, accountUsernameDomain, strings.ToLower(filter.query))
 	rows, err := s.db.Query(ctx, query, filter.status, Districts(ctx), filter.cursor,
-		filter.query, filter.limit+1, filter.creditCode)
+		filter.query, filter.limit+1, filter.creditCode, searchUsername)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -148,7 +161,7 @@ func (s *Service) listRegistrations(ctx context.Context, filter registrationFilt
 	items := make([]registrationItem, 0, filter.limit+1)
 	for rows.Next() {
 		var item registrationItem
-		if err := registrationFields(&item, rows); err != nil {
+		if err := registrationFields(ctx, &item, rows); err != nil {
 			return nil, 0, err
 		}
 		items = append(items, item)
@@ -189,7 +202,7 @@ func (s *Service) reviewRegistration(ctx context.Context, actor Principal, id st
 			return result, err
 		}
 	}
-	err = registrationFields(&result, tx.QueryRow(ctx, `UPDATE operator_registrations
+	err = registrationFields(ctx, &result, tx.QueryRow(ctx, `UPDATE operator_registrations
 		SET status=$2, reviewed_at=clock_timestamp(), reviewer_id=$3, reviewer_role=$4,
 		    reviewer_name=$5, reason=$6, account_id=NULLIF($7,'')::uuid,
 		    subject_id=NULLIF($8,'')::uuid, password_salt=NULL, password_hash=NULL
@@ -224,7 +237,7 @@ func lockRegistration(ctx context.Context, tx pgx.Tx, id string) (pendingRegistr
 	return pending, err
 }
 
-// activateRegistration 复核名录归属并以申请时的口令摘要开通固定运营者角色。
+// activateRegistration 用途为复核名录归属，并沿用申请中的受保护账号和口令摘要开通运营者角色。
 // 参数 ctx、tx 为锁定后的审批事务，pending 为提交时的单位身份及辖区快照。
 // 返回值 运营账号与单位标识，或归属变更、账号冲突及数据库错误。
 func activateRegistration(ctx context.Context, tx pgx.Tx, pending pendingRegistration) (string, string, error) {
@@ -248,8 +261,8 @@ func activateRegistration(ctx context.Context, tx pgx.Tx, pending pendingRegistr
 	}
 	var accountID string
 	err = tx.QueryRow(ctx, `INSERT INTO access_accounts
-		(username,display_name,role_code,subject_id,password_salt,password_hash,must_change_password)
-		SELECT username,contact_name,'ROLE_OPERATOR',$2,password_salt,password_hash,false
+		(username,username_ciphertext,display_name,role_code,subject_id,password_salt,password_hash,must_change_password)
+		SELECT username,username_ciphertext,contact_name,'ROLE_OPERATOR',$2,password_salt,password_hash,false
 		FROM operator_registrations WHERE id=$1 RETURNING id::text`, pending.id, subjectID).Scan(&accountID)
 	if err == nil && pending.area == "" {
 		_, err = tx.Exec(ctx, "UPDATE operator_registrations SET area_code=$2 WHERE id=$1", pending.id, area)

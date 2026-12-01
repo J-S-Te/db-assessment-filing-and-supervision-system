@@ -8,9 +8,10 @@ import AssessmentIssueComparison from '../components/AssessmentIssueComparison.v
 import OperatorAssessmentMaterials from '../components/OperatorAssessmentMaterials.vue'
 import OperatorWorkflowTabs from '../components/OperatorWorkflowTabs.vue'
 import { api, errorText, isAbort, params } from '../lib/api'
-import { assessmentConclusions, operatorAssessmentPath, type AssessmentArchive, type AssessmentComparison,
-  type AssessmentPoint, type AssessmentSystem } from '../lib/assessmentHistory'
-import { formatTime, risks, type Page } from '../lib/domain'
+import { assessmentConclusions, formatReportConclusion, formatReportConclusionChange, operatorAssessmentPath,
+  reportConclusionLabel, type AssessmentArchive, type AssessmentComparison, type AssessmentPoint,
+  type AssessmentSystem } from '../lib/assessmentHistory'
+import { formatTime, type Page } from '../lib/domain'
 import { queryValue } from '../lib/paging'
 
 const route = useRoute()
@@ -38,7 +39,6 @@ const allowedTo = computed(() => {
   const index = reportItems.value.findIndex(item => item.id === from.value)
   return index >= 0 ? reportItems.value.slice(0, index) : reportItems.value.slice(0, -1)
 })
-const riskChange = { increased: '上升', decreased: '下降', same: '持平' } as const
 let systemRequest: AbortController | undefined
 let archiveRequest: AbortController | undefined
 let comparisonRequest: AbortController | undefined
@@ -229,12 +229,12 @@ onScopeDispose(() => {
             <table class="v2-table">
               <thead><tr>
                 <th scope="col">测评报告</th><th scope="col">报告时间</th><th scope="col">测评机构</th>
-                <th scope="col">风险等级</th><th scope="col">综合得分</th><th scope="col">测评结论</th>
+                <th scope="col">{{ reportConclusionLabel }}</th><th scope="col">综合得分</th><th scope="col">登记结论</th>
                 <th scope="col">风险项数（高 / 中 / 低）</th><th scope="col">操作</th>
               </tr></thead>
               <tbody><tr v-for="item in reportItems" :key="item.id">
                 <td>{{ item.number }}</td><td>{{ formatTime(item.assessedAt) }}</td><td>{{ item.assessmentOrg || '—' }}</td>
-                <td>{{ risks[item.risk] }}</td>
+                <td>{{ formatReportConclusion(item.risk) }}</td>
                 <td>{{ item.result ? item.result.score + ' 分' : '尚未登记' }}</td>
                 <td>{{ item.result ? assessmentConclusions[item.result.conclusion] : '尚未登记' }}</td>
                 <td>{{ item.result ? item.result.high + ' / ' + item.result.medium + ' / ' + item.result.low : '尚未登记' }}</td>
@@ -276,11 +276,12 @@ onScopeDispose(() => {
             <table class="v2-table">
               <thead><tr><th scope="col">指标</th><th scope="col">前期</th><th scope="col">后期</th><th scope="col">变化</th></tr></thead>
               <tbody>
-                <tr><th scope="row">风险等级</th><td>{{ risks[comparison.from.risk] }}</td>
-                  <td>{{ risks[comparison.to.risk] }}</td><td>{{ riskChange[comparison.riskChange] }}</td></tr>
+                <tr><th scope="row">{{ reportConclusionLabel }}</th><td>{{ formatReportConclusion(comparison.from.risk) }}</td>
+                  <td>{{ formatReportConclusion(comparison.to.risk) }}</td>
+                  <td>{{ formatReportConclusionChange(comparison.from.risk, comparison.to.risk, comparison.riskChange) }}</td></tr>
                 <tr><th scope="row">综合得分</th><td>{{ comparison.from.result?.score ?? '尚未登记' }}</td>
                   <td>{{ comparison.to.result?.score ?? '尚未登记' }}</td><td>{{ changeText(comparison.scoreDelta, '分') }}</td></tr>
-                <tr><th scope="row">测评结论</th>
+                <tr><th scope="row">登记结论</th>
                   <td>{{ comparison.from.result ? assessmentConclusions[comparison.from.result.conclusion] : '尚未登记' }}</td>
                   <td>{{ comparison.to.result ? assessmentConclusions[comparison.to.result.conclusion] : '尚未登记' }}</td>
                   <td>—</td></tr>

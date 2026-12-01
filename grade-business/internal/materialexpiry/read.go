@@ -59,7 +59,7 @@ const validSource = sourceRelations + `
    SELECT CASE WHEN c.kind='filing' THEN a.uploaded_at
                ELSE LEAST(a.uploaded_at,COALESCE(c.submitted_at,c.created_at)) END AS original_at
  ) history
- WHERE c.status='approved' AND c.discarded_at IS NULL
+ WHERE c.status='approved' AND c.discarded_at IS NULL AND a.superseded_at IS NULL
    AND f.status='approved' AND f.discarded_at IS NULL AND f.cancelled_at IS NULL
    AND btrim(f.organization_name)<>''
    AND (c.kind='filing' AND a.kind IN ('filing_form','classification_report')
@@ -80,7 +80,7 @@ const validSource = sourceRelations + `
        AND moved.plan->'moves' @> jsonb_build_array(jsonb_build_object('id',f.id::text)))
    AND lower(a.file_name) ~ '\.(pdf|docx)$'
    AND NOT EXISTS (
-     SELECT 1 FROM case_attachments b WHERE b.case_id=a.case_id AND b.kind=a.kind
+     SELECT 1 FROM case_attachments b WHERE b.case_id=a.case_id AND b.kind=a.kind AND b.superseded_at IS NULL
        AND (b.uploaded_at,b.id)>(a.uploaded_at,a.id)
    )
 `

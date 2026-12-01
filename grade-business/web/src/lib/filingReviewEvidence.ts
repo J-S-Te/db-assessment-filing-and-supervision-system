@@ -18,17 +18,14 @@ export interface WordEvidenceTarget {
   attachment: Attachment
   member?: string
   paragraph?: number
+  quote?: string
 }
 
 const rulesByMaterial = new Map<string, readonly string[]>([
-  ['filing_form', ['object_number', 'system_and_unit', 'classification_date', 'seals', 'protection_level',
-    'assets', 'business_description', 'responsible_entity', 'filing_certificate']],
+  ['filing_form', ['object_number', 'system_and_unit', 'classification_date', 'seals', 'responsible_person', 'protection_level',
+    'assets', 'business_description', 'carried_data', 'responsible_entity', 'filing_certificate']],
   ['classification_report', ['system_and_unit', 'classification_date', 'seals', 'responsible_person',
     'protection_level', 'assets', 'business_description', 'carried_data', 'responsible_entity']],
-  ['expert_opinion', ['system_and_unit', 'classification_date', 'responsible_person', 'protection_level']],
-  ['data_survey', ['carried_data']],
-  ['filing_certificate', ['filing_certificate']],
-  ['authorization', ['seals']],
 ])
 
 /**
@@ -74,10 +71,11 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const prefix = attachment.fileName + ' / '
   const member = attachment.kind === 'filing_package' && evidence.fileName.startsWith(prefix)
     ? evidence.fileName.slice(prefix.length) || undefined : undefined
-  const found = /^第\s*([1-9]\d*)\s*段$/.exec(evidence.location)
-  const paragraph = found && !evidence.kind && (attachment.kind !== 'filing_package' || member) &&
+  const image = evidence.kind === 'image' || evidence.kind === 'image_location'
+  const found = (image ? /^第\s*([1-9]\d*)\s*段 · 内嵌图像 / : /^第\s*([1-9]\d*)\s*段$/).exec(evidence.location)
+  const paragraph = found && (!evidence.kind || image) && (attachment.kind !== 'filing_package' || member) &&
     canPreviewWord(attachment, member) ? Number(found[1]) : undefined
-  return { attachment, member, paragraph }
+  return { attachment, member, paragraph, quote: paragraph && !image ? evidence.quote : undefined }
 }
 
 /**
@@ -100,4 +98,195 @@ export function wordPreviewParagraph(document: FilingTextDocument, number: numbe
     const index = section.paragraphNumbers?.indexOf(number) ?? -1
     if (index >= 0) return section.paragraphs[index]
   }
+}
+
+/**
+ * 用途 将解析段号对应到 DOCX 正文章节或表格单元的渲染段落。
+ * 参数 document 为带原始段号的文字，number 为批注段号，rendered 为版式中的段落文字。
+ * 参数 options 提供实际渲染页、原文依据摘录和当前原件版本的书签位置。
+ * 返回值 可可靠定位的版式段落索引，内容缺失或有歧义时为空。
+ */
+export function wordLayoutParagraphIndex(document: FilingTextDocument, number: number, rendered: readonly string[],
+  options: { pages?: readonly (number | undefined)[]; quote?: string; anchorIndexes?: readonly number[] } = {},
+) {
+  const anchors = options.anchorIndexes?.filter(index => index >= 0 && index < rendered.length) ?? []
+  const wanted = normalizeWordLayoutText(options.quote ?? '').replace(/…$/u, '')
+  const anchoredQuotes = wanted ? anchors.filter(index => normalizeWordLayoutText(rendered[index]!).includes(wanted)) : []
+  if (anchoredQuotes.length === 1) return anchoredQuotes[0]
+  if (anchors.length > 1) return
+  const anchor = anchors[0]
+  const source = document.sections.flatMap(section => [
+    ...(section.titleParagraph === undefined ? [] : [{ text: section.title, number: section.titleParagraph }]),
+    ...section.paragraphs.map((text, index) => ({ text, number: section.paragraphNumbers?.[index] })),
+  ]).map(entry => ({ ...entry, text: normalizeWordLayoutText(entry.text) })).filter(entry => entry.text)
+  const position = source.findIndex(entry => entry.number === number)
+  const target = source[position]
+  if (!target || document.truncated && position === source.length - 1) return anchor
+
+  const rawQuote = normalizeWordLayoutText(options.quote ?? '')
+  const quote = target.text.includes(rawQuote) ? rawQuote : rawQuote.replace(/…$/u, '')
+  const renderedText = rendered.map((text, index) => ({
+    index, page: options.pages?.[index], text: normalizeWordLayoutText(text),
+  })).filter(entry => entry.text)
+  const layout = options.pages ? joinedWordLayoutParagraphs(source, renderedText, target.text, quote) : renderedText
+  if (anchor !== undefined) {
+    // 末尾书签到最后一页。摘录落在前一页时，用完整拼接结果定位该片段。
+    const split = layout.find(entry => entry.text === target.text && entry.index !== anchor)
+    return quote && split && !renderedText.some(entry => entry.index === split.index && entry.text === target.text)
+      ? split.index : anchor
+  }
+  const matches = layout.filter(entry => entry.text === target.text)
+  if (matches.length === 1 && source.filter(entry => entry.text === target.text).length === 1) {
+    return matches[0]?.index
+  }
+  if (!document.truncated && layout.length === source.length &&
+    source.every((entry, index) => entry.text === layout[index]?.text)) return layout[position]?.index
+
+  const context = wordLayoutContext(source, layout, position, Boolean(document.truncated))
+  if (!context) return
+  if (!matches.length) return quotedWordLayoutParagraphIndex(source, layout, position, quote, context)
+
+  const { start, end, sourceOffsets, layoutOffsets } = context
+  // 仅允许一侧独有的文字差异，例如被分页拆开的段落。
+  const sharedSource = source.slice(start.source, end.source).filter(entry => layoutOffsets.has(entry.text))
+  const sharedLayout = layout.slice(start.layout, end.layout).filter(entry => sourceOffsets.has(entry.text))
+  if (sharedSource.length === sharedLayout.length &&
+    sharedSource.every((entry, index) => entry.text === sharedLayout[index]?.text)) {
+    return sharedLayout[sharedSource.indexOf(target)]?.index
+  }
+}
+
+type WordLayoutText = { text: string }
+type WordLayoutEntry = WordLayoutText & { index: number; page?: number }
+
+/**
+ * 用途 忽略 Office 渲染引入的空白差异，保留原文其余字符。
+ * 参数 value 为提取的文字、渲染段落或证据摘录。
+ * 返回值 用于比较的文字。
+ */
+function normalizeWordLayoutText(value: string) {
+  return value.normalize('NFC').replace(/[\s\u200b]+/gu, '')
+}
+
+/**
+ * 用途 把同一原段的连续跨页片段恢复为一个可比对条目。
+ * 参数 source 和 layout 为原段与版式文字，target 为目标段全文，quote 为已提供的摘录。
+ * 返回值 合并后仍保留版式位置的段落序列，位置优先指向实际摘录所在页。
+ */
+function joinedWordLayoutParagraphs(source: readonly WordLayoutText[], layout: readonly WordLayoutEntry[],
+  target: string, quote: string,
+) {
+  const standalone = new Set(source.map(entry => entry.text))
+  const quoteStart = uniqueWordLayoutQuoteOffset(target, quote) ?? 0
+  const result: WordLayoutEntry[] = []
+  for (let index = 0; index < layout.length; index++) {
+    const entry = layout[index]!
+    const end = splitWordLayoutParagraphEnd(layout, index, target, standalone)
+    if (end === undefined) {
+      result.push(entry)
+      continue
+    }
+    let length = 0
+    const fragment = layout.slice(index, end + 1).find(part => {
+      length += part.text.length
+      return length > quoteStart
+    })
+    result.push({ ...entry, index: fragment?.index ?? entry.index, text: target })
+    index = end
+  }
+  return result
+}
+
+/**
+ * 用途 判断版式当前位置之后的相邻页片段能否完整还原目标原段。
+ * 参数 layout 为版式段落，start 为起始位置，target 为目标原段，standalone 为单独原段文字集合。
+ * 返回值 完整匹配时的片段结束位置，否则为空。
+ */
+function splitWordLayoutParagraphEnd(layout: readonly WordLayoutEntry[], start: number, target: string,
+  standalone: ReadonlySet<string>,
+) {
+  const entry = layout[start]
+  if (entry?.page === undefined || standalone.has(entry.text) || !target.startsWith(entry.text)) return
+  let text = entry.text
+  let page = entry.page
+  for (let end = start + 1; end < layout.length; end++) {
+    const next = layout[end]!
+    if (next.page !== page + 1 || standalone.has(next.text)) return
+    text += next.text
+    if (text === target) return end
+    if (!target.startsWith(text)) return
+    page = next.page
+  }
+}
+
+/**
+ * 用途 在版式文字存在差异时，用同一出处的连续摘录辅助定位。
+ * 参数 source 和 layout 为两侧原文，position 为出处位置，quote 为摘录，context 为已验证的相邻段约束。
+ * 返回值 摘录在两侧唯一且处于相邻原文之间时的版式索引，否则为空。
+ */
+function quotedWordLayoutParagraphIndex(source: readonly WordLayoutText[], layout: readonly WordLayoutEntry[],
+  position: number, quote: string, context: NonNullable<ReturnType<typeof wordLayoutContext>>,
+) {
+  if (context.start.source === 0 || context.end.source === source.length ||
+    (quote.match(/[\p{L}\p{N}]/gu)?.length ?? 0) < 8) return
+  const target = source[position]
+  if (!target || uniqueWordLayoutQuoteOffset(target.text, quote) === undefined ||
+    source.some((entry, index) => index !== position && entry.text.includes(quote))) return
+
+  const index = layout.findIndex(entry => entry.text.includes(quote))
+  const candidate = layout[index]
+  if (index < context.start.layout || index >= context.end.layout || !candidate ||
+    uniqueWordLayoutQuoteOffset(candidate.text, quote) === undefined ||
+    layout.some((entry, offset) => offset !== index && entry.text.includes(quote))) return
+  return candidate.index
+}
+
+/**
+ * 用途 取得摘录在段内的唯一连续位置。
+ * 参数 text 为段落文字，quote 为归一化后的连续摘录。
+ * 返回值 出现一次时的文字偏移，否则为空。
+ */
+function uniqueWordLayoutQuoteOffset(text: string, quote: string) {
+  if (!quote) return
+  const index = text.indexOf(quote)
+  if (index >= 0 && text.indexOf(quote, index + 1) < 0) return index
+}
+
+/**
+ * 用途 用原文和版式共有的唯一段落限定重复表格文字的查找范围。
+ * 参数 source 和 layout 为两边的有序文字，position 为出处位置，truncated 标识文字预览已截断。
+ * 返回值 目标两侧的段落范围以及文字索引，顺序冲突时为空。
+ */
+function wordLayoutContext(source: readonly WordLayoutText[],
+  layout: readonly WordLayoutEntry[], position: number, truncated: boolean,
+) {
+  const sourceOffsets = wordLayoutTextOffsets(source)
+  const layoutOffsets = wordLayoutTextOffsets(layout)
+  let start = { source: 0, layout: 0 }
+  let end = { source: source.length, layout: layout.length }
+  let previousLayoutOffset = -1
+  for (const [text, sourceOffset] of sourceOffsets) {
+    const layoutOffset = layoutOffsets.get(text) ?? -1
+    if (sourceOffset < 0 || layoutOffset < 0) continue
+    if (layoutOffset <= previousLayoutOffset) return
+    previousLayoutOffset = layoutOffset
+    if (sourceOffset < position) start = { source: sourceOffset + 1, layout: layoutOffset + 1 }
+    if (sourceOffset > position && end.source === source.length) {
+      end = { source: sourceOffset, layout: layoutOffset }
+    }
+  }
+  const reachesEnd = end.source === source.length
+  if (reachesEnd && (truncated || start.source === 0)) return
+  return { start, end, sourceOffsets, layoutOffsets }
+}
+
+/**
+ * 用途 记录可作顺序锚点的唯一文字，同时保留重复文字的存在标记。
+ * 参数 entries 为原文或版式的有序非空文字。
+ * 返回值 文字到段落偏移的映射，重复文字的偏移标为 -1。
+ */
+function wordLayoutTextOffsets(entries: readonly WordLayoutText[]) {
+  const offsets = new Map<string, number>()
+  entries.forEach(({ text }, index) => offsets.set(text, offsets.has(text) ? -1 : index))
+  return offsets
 }

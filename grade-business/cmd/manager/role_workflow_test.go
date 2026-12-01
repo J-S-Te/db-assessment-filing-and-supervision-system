@@ -93,7 +93,7 @@ func firstWorkflowItem(t *testing.T, response *httptest.ResponseRecorder) workfl
 	return list.Items[0]
 }
 
-// implementation 核对机构首报、监管初审和管理员终审的真实会话与持久化结果。
+// implementation 核对机构首报、监管受理及一次审核的真实会话与持久化结果。
 // 参数 t 为联测上下文，filing、reporter 为已办结的备案和归属机构的报备人员。
 // 返回值 无。
 func (w isolatedWorkflow) implementation(t *testing.T, filing, reporter string) {
@@ -106,14 +106,10 @@ func (w isolatedWorkflow) implementation(t *testing.T, filing, reporter string) 
 	local := base + "/" + draft.ID
 	sent := w.runAction(t, w.institution, local, "submit", "", draft.Version, "submitted")
 	reg := "/api/v1/implementations/" + draft.ID
-	first := w.runAction(t, w.regulator, reg, "accept", "", sent.Version, "pending_initial")
-	final := w.runAction(t, w.regulator, reg, "approve", "", first.Version, "pending_final")
-	implementationAction(w.hit, w.regulator, reg, "approve", "", int(final.Version), 409)
-	assertImplementationReviewActions(t, w.hit, w.regulator, reg, "return_for_correction", "approve")
-	check := w.runAction(t, w.admin, reg, "approve", "", final.Version, "pending_supervision")
-	w.runAction(t, w.regulator, reg, "approve", "", check.Version, "approved")
+	accepted := w.runAction(t, w.regulator, reg, "accept", "", sent.Version, "pending_initial")
+	w.runAction(t, w.regulator, reg, "approve", "", accepted.Version, "approved")
 	decodeWorkflow(t, w.hit(w.institution, "GET", local, nil, 200), "approved")
-	t.Log("机构实施报备完成，读取到监管初审与管理员终审后的通过状态")
+	t.Log("机构实施报备完成，读取到监管一次审核后的通过状态")
 }
 
 // assessment 由测评机构上传正式提交所需材料，再由不同管理端账号审核。
@@ -134,6 +130,11 @@ func (w isolatedWorkflow) assessment(t *testing.T, filing, reporter string) stri
 		map[string]int64{"expectedVersion": draft.Version + int64(len(kinds))}, 200), "pending_initial")
 	path := "/api/v1/reports/" + draft.ID + "/review-actions"
 	first := w.review(t, w.regulator, path, sent.Version, "approve", "pending_final", nil)
+	blocked := w.hit(w.regulator, "POST", path,
+		map[string]any{"decision": "approve", "expectedVersion": first.Version}, 409)
+	if !strings.Contains(blocked.Body.String(), "different_reviewer_required") {
+		t.Fatalf("测评报告应继续要求另一监管账号终审: %s", blocked.Body.String())
+	}
 	w.review(t, w.admin, path, first.Version, "approve", "approved", nil)
 	decodeWorkflow(t, w.hit(w.institution, "GET", local, nil, 200), "approved")
 	t.Log("机构测评材料、监管初审与独立终审均已通过")

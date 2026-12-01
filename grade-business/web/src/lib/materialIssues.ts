@@ -101,15 +101,12 @@ export function retryMaterialForm(kind: string, file: File, id: string) {
 }
 
 /**
- * 用途 查出仍未上传的必传材料，已校验的备案 ZIP 可同时满足两类备案材料。
+ * 用途 按服务端登记的附件类别和覆盖范围查出待上传材料。
  * 参数 required 为当前业务必传类别，files 为服务端已登记的附件。
  * 返回值 按业务配置顺序排列的缺失类别。
  */
-export function missingCaseMaterials(required: readonly string[], files: readonly { kind: string }[]) {
-  const uploaded = new Set(files.map(file => file.kind))
-  if (uploaded.has(filingPackageKind)) {
-    uploaded.add('filing_form')
-    uploaded.add('classification_report')
-  }
+export function missingCaseMaterials(required: readonly string[],
+  files: readonly { kind: string; coversKinds?: readonly string[] }[]) {
+  const uploaded = new Set(files.flatMap(file => [file.kind, ...(file.coversKinds ?? [])]))
   return required.filter(kind => !uploaded.has(kind))
 }

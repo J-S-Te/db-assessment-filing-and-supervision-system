@@ -2,6 +2,8 @@ package workflowreminders
 
 import (
 	"context"
+	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"time"
@@ -13,29 +15,40 @@ import (
 
 // Windows 按办理环节保存配置的工作日天数，零值表示不计算该环节的配置期限。
 type Windows struct {
-	FilingInitial, FilingFinal, Report, Implementation, Remediation int
+	FilingInitial  int `json:"filing_initial"`
+	FilingFinal    int `json:"filing_final"`
+	Report         int `json:"report"`
+	Implementation int `json:"implementation"`
+	Remediation    int `json:"remediation"`
+}
+
+// Value 用途为将审核时限编码为所有 PostgreSQL 查询模式都能传递的 JSON 文本。
+// 参数 无，接收者为应用读取的审核时限配置。
+// 返回值 供数据库驱动绑定的 JSON 字符串或编码错误。
+func (windows Windows) Value() (driver.Value, error) {
+	data, err := json.Marshal(windows)
+	return string(data), err
+}
+
+// DeadlineSQL 用途为在 PostgreSQL 查询中按统一工作日历计算任务截止日期。
+// 参数 windowsParameter 为查询固定的时限参数占位符，任务投影使用别名 w。
+// 返回值 优先取明确截止日期，其余按上海日期和当前阶段配置计算的 SQL 表达式。
+func DeadlineSQL(windowsParameter string) string {
+	return `COALESCE(w.explicit_deadline, workflow_due(
+		timezone('Asia/Shanghai',w.stage_at)::date, (` + windowsParameter + `::jsonb->>w.window_kind)::int))`
 }
 
 type dueTask struct{ Resource, ID string }
 
-const deadlineDates = `
+var deadlineDates = `
 	WITH business_day AS (
 	    SELECT COALESCE(NULLIF($1,'')::date, timezone('Asia/Shanghai',CURRENT_TIMESTAMP)::date) AS today
 	), calendar AS MATERIALIZED (
 	    SELECT today, workflow_due(today,1) AS next_workday FROM business_day
 	), timed AS MATERIALIZED (
-	    SELECT t.*, c.today, c.next_workday,
-	        COALESCE(t.explicit_deadline, CASE WHEN w.days > 0 THEN
-	            workflow_due(timezone('Asia/Shanghai',t.stage_at)::date,w.days) END) AS deadline
-	    FROM workflow_tasks t CROSS JOIN calendar c
-	    CROSS JOIN LATERAL (SELECT CASE t.window_kind
-	        WHEN 'filing_initial'  THEN $2::int
-	        WHEN 'filing_final'    THEN $3::int
-	        WHEN 'report'         THEN $4::int
-	        WHEN 'implementation' THEN $5::int
-	        WHEN 'remediation'    THEN $6::int
-	        ELSE 0 END AS days) w
-    WHERE (t.explicit_deadline IS NOT NULL OR w.days > 0)`
+	    SELECT w.*, c.today, c.next_workday, ` + DeadlineSQL("$2") + ` AS deadline
+	    FROM workflow_tasks w CROSS JOIN calendar c
+	    WHERE (w.explicit_deadline IS NOT NULL OR w.window_kind<>'')`
 
 const deadlineRecipients = `
 ), addressed AS (
@@ -59,10 +72,10 @@ const deadlineRecipients = `
 	      )
 	)`
 
-const selectDueTasks = deadlineDates + deadlineRecipients +
+var selectDueTasks = deadlineDates + deadlineRecipients +
 	` SELECT resource,id::text FROM unsent ORDER BY resource,id`
 
-const insertDueNotices = deadlineDates + ` AND t.id=$7 AND t.resource=$8` + deadlineRecipients + `
+var insertDueNotices = deadlineDates + ` AND w.id=$3 AND w.resource=$4` + deadlineRecipients + `
 	INSERT INTO review_notices
 	    (audience,resource,resource_id,event_version,state,recipient,reference,subject,comment,workflow_day)
 	SELECT target,resource,id,stage_version,reason,target_recipient,number,system_name,
@@ -129,9 +142,7 @@ func Sweep(ctx context.Context, pool *pgxpool.Pool, windows Windows) error {
 // 参数 ctx 控制本轮扫描，pool 为业务库，windows 为工作日配置，day 可覆盖上海业务日期。
 // 返回值 查询错误或本轮各次投递错误。
 func sweepOn(ctx context.Context, pool *pgxpool.Pool, windows Windows, day string) error {
-	args := [8]any{day, windows.FilingInitial, windows.FilingFinal, windows.Report,
-		windows.Implementation, windows.Remediation}
-	rows, err := pool.Query(ctx, selectDueTasks, args[:6]...)
+	rows, err := pool.Query(ctx, selectDueTasks, day, windows)
 	if err != nil {
 		return err
 	}
@@ -144,8 +155,7 @@ func sweepOn(ctx context.Context, pool *pgxpool.Pool, windows Windows, day strin
 		if err := ctx.Err(); err != nil {
 			return errors.Join(failures, err)
 		}
-		args[6], args[7] = task.ID, task.Resource
-		if err := notifyDueTask(ctx, pool, task, args[:]); err != nil {
+		if err := notifyDueTask(ctx, pool, task, day, windows); err != nil {
 			failures = errors.Join(failures, err)
 		}
 	}
@@ -153,9 +163,9 @@ func sweepOn(ctx context.Context, pool *pgxpool.Pool, windows Windows, day strin
 }
 
 // notifyDueTask 锁定来源及可变归属，按持锁后的业务状态重新计算并登记提醒。
-// 参数 ctx 控制投递，pool 为业务库，task 为事项，args 含当前日期、时限和定位参数。
+// 参数 ctx 控制投递，pool 为业务库，task 为事项，day 和 windows 为业务日期和时限配置。
 // 返回值 读取或写入错误，事项已移除、正在修改或已发送提醒时返回 nil。
-func notifyDueTask(ctx context.Context, pool *pgxpool.Pool, task dueTask, args []any) error {
+func notifyDueTask(ctx context.Context, pool *pgxpool.Pool, task dueTask, day string, windows Windows) error {
 	query, found := taskLocks[task.Resource]
 	if !found {
 		return errors.New("deadline reminder resource unsupported")
@@ -169,7 +179,7 @@ func notifyDueTask(ctx context.Context, pool *pgxpool.Pool, task dueTask, args [
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, insertDueNotices, args...)
+		_, err = tx.Exec(ctx, insertDueNotices, day, windows, task.ID, task.Resource)
 		return err
 	})
 }

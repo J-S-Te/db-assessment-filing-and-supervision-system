@@ -25,9 +25,12 @@ type aiExecution struct {
 	service            *Service
 	job, filing, claim string
 	revision, policy   int64
+	attempt            int
 	unit               filingaudit.Unit
 	unitKey            string
 	force              bool
+	lease              time.Duration
+	summaryElapsed     time.Duration
 	err                error
 }
 
@@ -56,7 +59,7 @@ func (run *aiExecution) Save(ctx context.Context, key string, result filingaudit
 	tag, err := run.service.pool.Exec(saveCtx, `INSERT INTO filing_precheck_ai_checkpoints
 		(filing_id,policy_version,input_key,job_id,result)
 		SELECT filing_id,policy_version,$3,id,$4 FROM filing_prechecks
-		WHERE id=$1 AND claim_token=$2 AND status='running' AND lease_until>now()
+		`+currentPrecheckClaim+`
 		FOR UPDATE
 		ON CONFLICT (filing_id,policy_version,input_key)
 		DO UPDATE SET job_id=EXCLUDED.job_id,result=EXCLUDED.result`, run.job, run.claim, key, result)
@@ -90,7 +93,7 @@ func (run *aiExecution) BeforeRequest(ctx context.Context) error {
 			return err
 		}
 	}
-	run.err = run.checkLease(ctx)
+	run.err = run.renewRequestLease(ctx)
 	return run.err
 }
 
@@ -103,24 +106,29 @@ func unitFingerprint(unit filingaudit.Unit) string {
 	return hex.EncodeToString(digest[:])
 }
 
-// checkLease 用途 确认当前规则版本和执行者持有有效租约。
+// renewRequestLease 用途 在获得模型并发配额后校验规则版本并延长请求所需租期。
 // 参数 ctx 为本次检查上下文。
 // 返回值 查询失败、规则更新或租约失效错误。
-func (run *aiExecution) checkLease(ctx context.Context) error {
+func (run *aiExecution) renewRequestLease(ctx context.Context) error {
 	var leaseValid, policyValid bool
-	err := run.service.pool.QueryRow(ctx, `SELECT
-		EXISTS (SELECT 1 FROM filing_prechecks WHERE id=$1 AND claim_token=$2
-			AND status='running' AND lease_until>now()),
-		EXISTS (SELECT 1 FROM filing_material_policy WHERE singleton AND version=$3)`,
-		run.job, run.claim, run.policy).Scan(&leaseValid, &policyValid)
+	err := run.service.pool.QueryRow(ctx, `WITH policy AS (
+		SELECT 1 FROM filing_material_policy WHERE singleton AND version=$3
+	), renewed AS (
+		UPDATE filing_prechecks SET lease_until=GREATEST(lease_until, clock_timestamp()+$4::integer*interval '1 second')
+		`+currentPrecheckClaim+`
+			AND EXISTS (SELECT 1 FROM policy)
+		RETURNING id
+	)
+	SELECT EXISTS (SELECT 1 FROM renewed), EXISTS (SELECT 1 FROM policy)`,
+		run.job, run.claim, run.policy, int(run.lease.Seconds())).Scan(&leaseValid, &policyValid)
 	if err != nil {
 		return err
 	}
-	if !leaseValid {
-		return errAILeaseLost
-	}
 	if !policyValid {
 		return errAIInputSuperseded
+	}
+	if !leaseValid {
+		return errAILeaseLost
 	}
 	return nil
 }
@@ -133,17 +141,21 @@ func (run *aiExecution) recordUsage(ctx context.Context, usage filingaudit.Usage
 	defer cancel()
 	_, err := run.service.pool.Exec(recordCtx, `INSERT INTO filing_precheck_ai_usage
 		(filing_id,job_id,claim_token,stage,model,provider_request_id,outcome,usage_reported,cache_reported,
-		 prompt_tokens,prompt_cache_hit_tokens,prompt_cache_miss_tokens,completion_tokens,reasoning_tokens)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+		 prompt_tokens,prompt_cache_hit_tokens,prompt_cache_miss_tokens,completion_tokens,reasoning_tokens,
+		 duration_ms,http_status,finish_reason,validation_status,reasoning_effort)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULLIF($16,0),$17,$18,$19)`,
 		run.filing, run.job, run.claim, usage.Stage, usage.Model, usage.RequestID, usage.Outcome,
 		usage.Reported, usage.CacheReported, usage.PromptTokens, usage.CacheHitTokens,
-		usage.CacheMissTokens, usage.CompletionTokens, usage.ReasoningTokens)
+		usage.CacheMissTokens, usage.CompletionTokens, usage.ReasoningTokens,
+		usage.DurationMS, usage.HTTPStatus, usage.FinishReason, usage.Validation, usage.ReasoningEffort)
 	if err != nil {
 		slog.Warn("备案预审模型用量暂时无法写入", "jobId", run.job,
 			"stage", usage.Stage, "model", usage.Model, "outcome", usage.Outcome,
 			"usageReported", usage.Reported, "cacheReported", usage.CacheReported,
 			"promptTokens", usage.PromptTokens, "cacheHitTokens", usage.CacheHitTokens,
 			"cacheMissTokens", usage.CacheMissTokens, "completionTokens", usage.CompletionTokens,
-			"reasoningTokens", usage.ReasoningTokens)
+			"reasoningTokens", usage.ReasoningTokens, "durationMs", usage.DurationMS,
+			"httpStatus", usage.HTTPStatus, "finishReason", usage.FinishReason,
+			"validationStatus", usage.Validation, "reasoningEffort", usage.ReasoningEffort)
 	}
 }

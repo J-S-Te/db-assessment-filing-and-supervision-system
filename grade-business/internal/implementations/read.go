@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"grade-business/internal/access"
+	"grade-business/internal/privacy"
 )
 
 type rowReader interface {
@@ -22,15 +23,15 @@ type historyReader interface {
 const summarySQL = `id::text, filing_number, system_name, organization_name, assessment_org,
   report_type, status, submitted_at, to_char(planned_start,'YYYY-MM-DD'), to_char(planned_end,'YYYY-MM-DD'), archived_at`
 
-// getRecord 按标识读取报备详情和仅供规则校验的内部字段。
+const implementationContactDomain = "implementation_reports.contact"
+
+// getRecord 用途是按标识读取报备详情和仅供规则校验的内部字段。
 // 参数 ctx 控制查询，reader 为连接池或事务，id 为公开标识，
 // institution 为可选机构范围，lock 表示是否需要写入行锁。
-// 返回值 数据库记录或不存在错误。
+// 返回值 已还原联系方式的记录，或不存在、读取及解密错误。
 func getRecord(ctx context.Context, reader rowReader, id, institution string, lock bool) (storedRecord, error) {
-	firstReviewer := implementationReviewerSQL("i.status IN ('pending_final','pending_supervision')", initial, final)
-	finalReviewer := implementationReviewerSQL("i.status='pending_supervision'", final, supervision)
 	query := `SELECT ` + summarySQL + `, filing_id::text, reporter, contact, plan, version,
-	  accepted_at, created_by, quota_year,directory_person_id::text,directory_snapshot,` + firstReviewer + `,` + finalReviewer + `
+	  accepted_at, created_by, quota_year,directory_person_id::text,directory_snapshot
 	  FROM implementation_reports i
 	  WHERE id=$1 AND ($2::text='' OR assessment_org COLLATE "C" = $2)
 	  AND ($3::text='' OR COALESCE(i.frozen_organization_name, (SELECT f.organization_name
@@ -45,11 +46,18 @@ func getRecord(ctx context.Context, reader rowReader, id, institution string, lo
 		&item.SubmittedAt, &item.PlannedStart, &item.PlannedEnd, &item.ArchivedAt,
 		&item.FilingID, &item.Reporter, &item.Contact,
 		&item.Plan, &item.Version, &item.AcceptedAt, &item.CreatedBy, &item.QuotaYear,
-		&item.ReporterID, &item.DirectorySnapshot, &item.FirstReviewerID, &item.FinalReviewerID)
+		&item.ReporterID, &item.DirectorySnapshot)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedRecord{}, errNotFound
 	}
-	return item, err
+	if err != nil {
+		return storedRecord{}, err
+	}
+	item.Contact, err = privacy.OpenText(ctx, implementationContactDomain, item.Contact)
+	if err != nil {
+		return storedRecord{}, err
+	}
+	return item, nil
 }
 
 // readPage 根据流转、归档等条件读取列表记录及下页游标。
@@ -58,7 +66,8 @@ func getRecord(ctx context.Context, reader rowReader, id, institution string, lo
 func (s *Service) readPage(ctx context.Context, institution string, options listOptions) (page, error) {
 	query := `SELECT ` + summarySQL + `, created_at FROM implementation_reports i
 	 WHERE ($1::text='' OR strpos(lower(concat_ws(' ',filing_number,system_name,organization_name,assessment_org,reporter)),lower($1))>0)
-	 AND ($2::text='' OR status=$2) AND ($3::text='' OR report_type=$3)
+	 AND ($2::text='' OR status=$2 OR ($2='pending_initial' AND status IN ('pending_final','pending_supervision')))
+	 AND ($3::text='' OR report_type=$3)
 	 AND ($4::timestamptz IS NULL OR (created_at,id)<($4,$5::uuid))
 	 AND ($7::text='' OR assessment_org COLLATE "C" = $7)
 	 AND ($8::text='' OR COALESCE(i.frozen_organization_name, (SELECT f.organization_name
@@ -125,13 +134,15 @@ func (s *Service) filingChoices(ctx context.Context, institution, q, filingID st
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[choice])
 }
 
-// countChanges 计算指定上海年度仍占用配额的变更报备数。
+const countChangesSQL = `SELECT count(*) FROM implementation_reports
+ WHERE filing_id=$1 AND quota_year=$2 AND status<>'withdrawn'`
+
+// countChanges 用途为计算指定上海年度仍占用配额的变更报备数。
 // 参数 ctx 控制查询，reader 为池或事务，filingID 和 year 确定配额范围。
 // 返回值 已占用额度及数据库错误。
 func countChanges(ctx context.Context, reader rowReader, filingID string, year int) (int, error) {
 	var count int
-	err := reader.QueryRow(ctx, `SELECT count(*) FROM implementation_reports
-	 WHERE filing_id=$1 AND quota_year=$2 AND status<>'withdrawn'`, filingID, year).Scan(&count)
+	err := reader.QueryRow(ctx, countChangesSQL, filingID, year).Scan(&count)
 	return count, err
 }
 
@@ -162,25 +173,26 @@ func resubmitAvailableAt(withdrawnAt *time.Time, now time.Time) *time.Time {
 	return nil
 }
 
-// readQuota 为已有归属或目标机构获取有效备案的年度额度和冷却截止时间。
+// readQuota 用途为查询所属或拟换入机构的有效备案年度额度及冷却截止时间。
 // 参数 ctx 控制查询，filingID 为备案标识，institution 为可选机构归属。
 // 返回值 年度额度或不可关联错误。
 func (s *Service) readQuota(ctx context.Context, filingID, institution string) (quota, error) {
 	now := s.now()
 	result := quota{Year: quotaYear(now), Limit: quotaLimit}
-	var withdrawnAt *time.Time
-	err := s.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM implementation_reports
-	 WHERE filing_id=$1 AND quota_year=$2 AND status<>'withdrawn'), (`+latestWithdrawalSQL+`)
+	err := s.pool.QueryRow(ctx, `SELECT (`+countChangesSQL+`)
 	 FROM business_cases f
 	 WHERE id=$1 AND kind='filing' AND status='approved' AND cancelled_at IS NULL AND discarded_at IS NULL
 	 AND ($3::text='' OR assessment_org COLLATE "C" = $3 OR `+retestHandoffSQL("$3")+`)
 	 AND ($4::text='' OR organization_name COLLATE "C" = $4)
 	 AND `+access.FilingDistrictScope("f.id", "$5", false),
-		filingID, result.Year, institution, operatorOrganization(ctx), access.Districts(ctx)).Scan(&result.Used, &withdrawnAt)
+		filingID, result.Year, institution, operatorOrganization(ctx), access.Districts(ctx)).Scan(&result.Used)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return quota{}, errFiling
 	}
-	result.ResubmitAt = resubmitAvailableAt(withdrawnAt, now)
+	if err != nil {
+		return quota{}, err
+	}
+	result.ResubmitAt, err = readSubmissionCooldown(ctx, s.pool, filingID, institution, now)
 	return result, err
 }
 

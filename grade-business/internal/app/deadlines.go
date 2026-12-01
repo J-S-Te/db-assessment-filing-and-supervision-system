@@ -43,7 +43,7 @@ const applicantObserverSQL = `(w.audience<>$1 AND w.applicant_audience=$1
   AND ($1='operator' AND w.organization COLLATE "C"=$2 OR
        $1='institution' AND w.institution COLLATE "C"=$2))`
 
-const visibleDeadlineSQL = taskClockSQL + `
+var visibleDeadlineSQL = taskClockSQL + `
  SELECT w.*, ` + retestObserverSQL + ` AS monitor,
         CASE WHEN w.audience<>$1 THEN w.audience ELSE '' END AS waiting_for
  FROM workflow_tasks w
@@ -52,17 +52,17 @@ const visibleDeadlineSQL = taskClockSQL + `
 
 const deadlineLabelSQL = `CASE WHEN monitor THEN '待机构复测' ELSE label END`
 
-const deadlineQueueSQL = visibleDeadlineSQL + `
+var deadlineQueueSQL = visibleDeadlineSQL + `
 SELECT id::text,resource,` + deadlineLabelSQL + `,
        system_name,number,to_char(deadline,'YYYY-MM-DD'),status,urgency,monitor,waiting_for
 FROM marks
-WHERE deadline IS NOT NULL AND ($8='' OR urgency=$8)
-ORDER BY deadline,stage_at,resource,id LIMIT $9 OFFSET $10
+WHERE deadline IS NOT NULL AND ($4='' OR urgency=$4)
+ORDER BY deadline,stage_at,resource,id LIMIT $5 OFFSET $6
 `
 
-const deadlineDetailSQL = visibleDeadlineSQL + `
+var deadlineDetailSQL = visibleDeadlineSQL + `
  SELECT to_char(deadline,'YYYY-MM-DD'),` + deadlineLabelSQL + `,waiting_for
- FROM marks WHERE resource=$8 AND id=$9 AND deadline IS NOT NULL
+ FROM marks WHERE resource=$4 AND id=$5 AND deadline IS NOT NULL
  ORDER BY waiting_for,deadline,stage_at LIMIT 1
 `
 
@@ -95,8 +95,7 @@ func handleDeadlineDetail(pool *pgxpool.Pool, windows ReviewWindows, audience, k
 		}
 		var result deadlineDetail
 		err = pool.QueryRow(r.Context(), deadlineDetailSQL, audience, scope,
-			windows.FilingDays, windows.FilingFinalDays, windows.ReportDays,
-			windows.ImplementationDays, windows.RemediationDays, resource, id).
+			windows.DeadlineWindows(), resource, id).
 			Scan(&result.Deadline, &result.Label, &result.WaitingFor)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			httpx.Error(w, 500, "internal_error", "暂时无法读取该业务的时限。")
@@ -180,8 +179,7 @@ func queryDeadlines(r *http.Request, pool *pgxpool.Pool, windows ReviewWindows,
 	filter deadlineFilter,
 ) (deadlinePage, error) {
 	rows, err := pool.Query(r.Context(), deadlineQueueSQL, filter.scope.audience,
-		filter.scope.recipient, windows.FilingDays, windows.FilingFinalDays,
-		windows.ReportDays, windows.ImplementationDays, windows.RemediationDays,
+		filter.scope.recipient, windows.DeadlineWindows(),
 		filter.urgency, deadlinePageSize+1, filter.offset)
 	if err != nil {
 		return deadlinePage{}, err

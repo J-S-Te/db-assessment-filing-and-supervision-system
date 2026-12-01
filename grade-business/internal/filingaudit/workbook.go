@@ -99,8 +99,10 @@ func sheetRows(sheet string, rows []workbookRow, shared []workbookString) []Line
 			if number <= 0 {
 				number = index + 1
 			}
-			result = append(result, Line{"工作表 " + sheet + " 第 " + strconv.Itoa(number) + " 行",
-				strings.Join(visible, "\t")})
+			result = append(result, Line{
+				Location: "工作表 " + sheet + " 第 " + strconv.Itoa(number) + " 行",
+				Text:     strings.Join(visible, "\t"),
+			})
 		}
 	}
 	return result

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"grade-business/internal/geoarea"
 	"grade-business/internal/httpx"
 )
 
@@ -29,7 +30,15 @@ func Register(mux *http.ServeMux, pool *pgxpool.Pool) {
 	registerDirectory(mux, publicDirectory, endpoint{service: s})
 	registerDirectory(mux, institutionDirectory, endpoint{service: s, scoped: true})
 	mux.HandleFunc("GET "+publicDirectory+"/options", s.optionsHTTP)
+	mux.HandleFunc("GET "+publicDirectory+"/unit-areas", unitAreasHTTP)
 	mux.HandleFunc("POST "+institutionDirectory+"/units/{id}/link", endpoint{service: s, scoped: true}.linkHTTP)
+}
+
+// unitAreasHTTP 用途为提供与监管登录和驾驶舱一致的单位区县选项。
+// 参数 w 为响应，使用衢州驾驶舱区划资料。
+// 返回值 无，响应按区划编码排序的选项及可保存的标准名称。
+func unitAreasHTTP(w http.ResponseWriter, _ *http.Request) {
+	respond(w, http.StatusOK, page[geoarea.QuzhouAreaOption]{Items: geoarea.QuzhouAreaOptions()}, nil)
 }
 
 // registerDirectory 注册两个办理角色统一的目录入口。

@@ -1,6 +1,10 @@
 package alerts
 
-import "context"
+import (
+	"context"
+
+	"grade-business/internal/workflowreminders"
+)
 
 type ruleSweep struct {
 	Matched  int64 `json:"matched"`
@@ -30,12 +34,11 @@ const hazardRuleSources = `
 	  AND EXISTS (SELECT 1 FROM policies p WHERE p.trigger_kind=a.kind)
 `
 
-const filingRuleSources = `
+var filingRuleSources = `
 	SELECT 'filings',f.id,w.stage_version,'filing_review_overdue','deadline_overdue',
 	       f.id,w.number,w.system_name,w.organization,w.institution,d.due
 	FROM workflow_tasks w JOIN business_cases f ON w.resource='filings' AND f.id=w.id
-	CROSS JOIN LATERAL (SELECT workflow_due((w.stage_at AT TIME ZONE 'Asia/Shanghai')::date,
-		CASE w.window_kind WHEN 'filing_initial' THEN $1::int WHEN 'filing_final' THEN $2::int END) AS due) d
+	CROSS JOIN LATERAL (SELECT ` + workflowreminders.DeadlineSQL("$1") + ` AS due) d
 	WHERE d.due<` + alertBusinessDateSQL + `
 	  AND EXISTS (SELECT 1 FROM policies p WHERE p.trigger_kind='filing_review_overdue')
 `
@@ -57,15 +60,15 @@ const ruleCandidateJoin = `
 	  AND (p.level='' OR p.level=f.level)
 )`
 
-const rulePreviewSQL = `
+var rulePreviewSQL = `
 WITH policies AS (
-	SELECT NULL::uuid AS id,0::bigint AS version,''::text AS name,$3::text AS trigger_kind,
-	       $4::text AS audience,NULLIF($5,'')::uuid AS target_unit_id,$6::text AS district,$7::text AS level
+	SELECT NULL::uuid AS id,0::bigint AS version,''::text AS name,$2::text AS trigger_kind,
+	       $3::text AS audience,NULLIF($4,'')::uuid AS target_unit_id,$5::text AS district,$6::text AS level
 ),sources AS (` + hazardRuleSources + ` UNION ALL ` + filingRuleSources + ruleCandidateJoin + `
 SELECT resource,resource_id::text,reference,system_name,organization_name,audience,recipient,to_char(deadline,'YYYY-MM-DD')
 FROM candidates ORDER BY deadline,resource,resource_id LIMIT 21`
 
-const ruleSweepSQL = `
+var ruleSweepSQL = `
 WITH policies AS MATERIALIZED (
 	SELECT id,version,name,trigger_kind,audience,target_unit_id,district,level
 	FROM alert_config_rules WHERE enabled FOR SHARE SKIP LOCKED
@@ -106,7 +109,7 @@ SELECT (SELECT count(*) FROM inserted),(SELECT count(*) FROM notices)
 // 返回值 新增规则命中和首次实际通知数量，或扫描错误。
 func (s *Service) sweepRules(ctx context.Context) (ruleSweep, error) {
 	var out ruleSweep
-	err := s.db.QueryRow(ctx, ruleSweepSQL, s.ruleWindows.InitialDays, s.ruleWindows.FinalDays).
+	err := s.db.QueryRow(ctx, ruleSweepSQL, s.ruleWindows).
 		Scan(&out.Matched, &out.Notified)
 	return out, err
 }

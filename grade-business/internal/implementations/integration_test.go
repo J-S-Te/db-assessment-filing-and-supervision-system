@@ -80,7 +80,7 @@ func TestConcurrentSubmissionsRespectChangeQuota(t *testing.T) {
 	assertQuota(t, mux, filing, 2)
 }
 
-// TestImplementationReviewAndHistory 验证新增、补正、受理、三级审核及历史的 HTTP 持久化。
+// TestImplementationReviewAndHistory 验证新增、补正、受理、一次审核及历史的 HTTP 持久化。
 // 参数 t 为数据库集成测试上下文。
 // 返回值 无。
 func TestImplementationReviewAndHistory(t *testing.T) {
@@ -199,9 +199,6 @@ func implementationFixtureRoutes(t *testing.T, pool *pgxpool.Pool, service *Serv
 	initialReviewer := sync.OnceValue(func() *http.Cookie {
 		return implementationFixtureSession(t, pool, "fixture-initial-reviewer")
 	})
-	finalReviewer := sync.OnceValue(func() *http.Cookie {
-		return implementationFixtureSession(t, pool, "fixture-final-reviewer")
-	})
 	mux := http.NewServeMux()
 	for _, prefix := range []string{path, institutionalPath} {
 		mux.Handle(prefix, inner)
@@ -211,8 +208,6 @@ func implementationFixtureRoutes(t *testing.T, pool *pgxpool.Pool, service *Serv
 		switch r.Header.Get(fixtureReviewHeader) {
 		case "initial":
 			r.AddCookie(initialReviewer())
-		case "final":
-			r.AddCookie(finalReviewer())
 		default:
 			inner.ServeHTTP(w, r)
 			return
@@ -223,7 +218,7 @@ func implementationFixtureRoutes(t *testing.T, pool *pgxpool.Pool, service *Serv
 }
 
 // implementationFixtureSession 在隔离库中建立供会话网关验证的一次性审核身份。
-// 参数 t、pool 为测试环境，username 区分两位审核人。
+// 参数 t、pool 为测试环境，username 识别测试审核人。
 // 返回值 与库中会话摘要对应的测试 Cookie。
 func implementationFixtureSession(t *testing.T, pool *pgxpool.Pool, username string) *http.Cookie {
 	t.Helper()
@@ -311,11 +306,7 @@ func performAction(t *testing.T, mux *http.ServeMux, record mutation, action, no
 	t.Helper()
 	var reviewers []string
 	if action == "approve" {
-		reviewer := "initial"
-		if record.Status == final {
-			reviewer = "final"
-		}
-		reviewers = append(reviewers, reviewer)
+		reviewers = append(reviewers, "initial")
 	}
 	response := callImplementation(mux, http.MethodPost, path+"/"+record.ID+"/actions",
 		command{Action: action, ExpectedVersion: record.Version, Comment: note}, reviewers...)
@@ -350,16 +341,14 @@ func assertChoices(t *testing.T, mux *http.ServeMux, expected string) {
 	}
 }
 
-// assertReviewFinishes 验证剩余三级审核、列表和审核意见历史持久化。
+// assertReviewFinishes 验证一次审核办结、列表和审核意见历史持久化。
 // 参数 t 为测试上下文，mux 为路由，record 为已受理报备，plan 为已补正的实施计划。
 // 返回值 无。
 func assertReviewFinishes(t *testing.T, mux *http.ServeMux, record mutation, plan string) {
 	t.Helper()
-	for _, next := range []string{final, supervision, approved} {
-		record = performAction(t, mux, record, "approve", "审核通过")
-		if record.Status != next {
-			t.Fatalf("审核进度 = %+v, want %s", record, next)
-		}
+	record = performAction(t, mux, record, "approve", "审核通过")
+	if record.Status != approved {
+		t.Fatalf("一次审核未办结: %+v", record)
 	}
 	detailPath := path + "/" + record.ID
 	result := decodeResponse[detail](t, callImplementation(mux, http.MethodGet, detailPath, nil), 200)

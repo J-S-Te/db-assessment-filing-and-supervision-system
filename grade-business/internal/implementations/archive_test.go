@@ -106,13 +106,13 @@ func TestImplementationArchiveRollsBackHistoryFailure(t *testing.T) {
 	}
 }
 
-// approvedImplementation 通过监管接口生成已完成监管复核的实施报备。
+// approvedImplementation 通过监管接口生成已通过审核的实施报备。
 // 参数 t 为测试上下文，mux 为真实业务路由，item 为报备表单。
 // 返回值 已通过的报备版本。
 func approvedImplementation(t *testing.T, mux *http.ServeMux, item input) mutation {
 	t.Helper()
 	record := decodeResponse[mutation](t, callImplementation(mux, http.MethodPost, path, item), 201)
-	for _, action := range []string{"submit", "accept", "approve", "approve", "approve"} {
+	for _, action := range []string{"submit", "accept", "approve"} {
 		record = performAction(t, mux, record, action, "")
 	}
 	return record

@@ -51,7 +51,13 @@ func TestReportRetainsDirectoryAttribution(t *testing.T) {
 		409, "directory_unavailable")
 	form["expectedVersion"] = returned.Version
 	form["assessmentPersonId"] = replacement
+	delete(form, "number")
+	delete(form, "risk")
 	edited := readResponse[mutation](t, requestJSON(mux, http.MethodPatch, scoped+own, form), 200)
+	saved := readResponse[institutionReport](t, requestJSON(mux, http.MethodGet, scoped+own, nil), 200)
+	if saved.Number != "BG-DIR-HISTORY" || saved.Risk != "medium" {
+		t.Fatalf("补正后原报告编号和等级测评结论被清空：%+v", saved)
+	}
 	readResponse[mutation](t, requestJSON(mux, http.MethodPost, scoped+"/submit"+own, versionInput{edited.Version}), 200)
 	verifyReportedDirectoryHistory(t, mux, admin, original, replacement)
 }

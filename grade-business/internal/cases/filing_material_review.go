@@ -37,7 +37,7 @@ type materialReviewInput struct {
 	ExpectedVersion  *int64 `json:"expectedVersion"`
 }
 
-// registerMaterialReviews 挂载备案材料逐项审核的读取和保存接口。
+// registerMaterialReviews 用途为挂载备案材料逐项审核和逐条问题复核接口。
 // 参数 mux 为管理端业务路由。
 // 返回值 无。
 func (s *Service) registerMaterialReviews(mux *http.ServeMux) {

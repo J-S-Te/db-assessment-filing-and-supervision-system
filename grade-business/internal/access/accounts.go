@@ -17,7 +17,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"grade-business/internal/privacy"
 )
+
+const accountUsernameDomain = "account.username"
+const accountPersonKeyDomain = "access_accounts.person_key"
 
 var (
 	usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,63}$`)
@@ -38,7 +43,7 @@ func Provision(ctx context.Context, db *pgxpool.Pool, input AccountInput) (strin
 	return provisionAccount(ctx, db, input, Principal{})
 }
 
-// provisionAccount 原子开通账号及留痕，网页开户仅允许绑定有效机构。
+// provisionAccount 用途为原子开通账号、保护人员标识并留痕，网页开户仅允许绑定有效机构。
 // 参数 ctx、db 为数据库操作环境，input 为账号资料，actor 为网页操作人或零值的运维入口。
 // 返回值 新账号标识、业务校验或数据库错误。
 func provisionAccount(ctx context.Context, db *pgxpool.Pool, input AccountInput, actor Principal) (string, error) {
@@ -48,13 +53,21 @@ func provisionAccount(ctx context.Context, db *pgxpool.Pool, input AccountInput,
 	if !validAccount(input) {
 		return "", errAccountInput
 	}
+	username, usernameCiphertext, err := privacy.SealIdentifier(ctx, accountUsernameDomain, input.Username)
+	if err != nil {
+		return "", err
+	}
+	personKey, personKeyCiphertext, err := privacy.SealIdentifier(ctx, accountPersonKeyDomain, input.PersonKey)
+	if err != nil {
+		return "", err
+	}
 	salt, hash, err := newPassword(input.Password)
 	if err != nil {
 		return "", err
 	}
 	var id string
-	err = db.QueryRow(ctx, provisionAccountSQL, input.Username, input.Name, input.Role, input.PersonKey,
-		input.AreaCode, input.SubjectID, salt, hash, actor.ID, actor.Role).Scan(&id)
+	err = db.QueryRow(ctx, provisionAccountSQL, username, input.Name, input.Role, personKey,
+		input.AreaCode, input.SubjectID, salt, hash, actor.ID, actor.Role, usernameCiphertext, personKeyCiphertext).Scan(&id)
 	var databaseError *pgconn.PgError
 	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &databaseError) &&
 		(databaseError.Code == "23505" || databaseError.Code == "23503" || databaseError.Code == "23514") {
@@ -69,8 +82,8 @@ func provisionAccount(ctx context.Context, db *pgxpool.Pool, input AccountInput,
 const provisionAccountSQL = `
 	WITH account AS (
 		INSERT INTO access_accounts(username,display_name,role_code,person_key,area_code,
-		                            subject_id,password_salt,password_hash)
-		SELECT $1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,'')::uuid,$7,$8
+		                            subject_id,password_salt,password_hash,username_ciphertext,person_key_ciphertext)
+		SELECT $1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,'')::uuid,$7,$8,$11,$12
 		WHERE $9='' OR EXISTS (
 			SELECT 1 FROM directory_parties p
 			WHERE p.id=NULLIF($6,'')::uuid AND p.kind='institution'

@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { hasPermission } from '../lib/session'
+import { hasPermission, session } from '../lib/session'
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { ChevronRight, Plus, Search } from '@lucide/vue'
 import AsyncState from '../components/AsyncState.vue'
+import ImplementationCooldownSettings from '../components/ImplementationCooldownSettings.vue'
 import { formatTime } from '../lib/domain'
 import { queryValue, usePagedList } from '../lib/paging'
 import { refreshBusinessOnFocus } from '../lib/scopedBusiness'
 import {
-  implementationPath, implementationRecord, implementationStatusClass, implementationStatuses, implementationTypes,
+  implementationPath, implementationRecord, implementationStatusClass, implementationStatusFilters, implementationStatuses, implementationTypes,
   type ImplementationSummary,
 } from '../lib/implementations'
 
@@ -54,7 +55,7 @@ refreshBusinessOnFocus(() => { if (route.path === implementationPath) void refre
           <span>流转状态</span>
           <select v-model="status">
             <option value="">全部状态</option>
-            <option v-for="(label, value) in implementationStatuses" :key="value" :value="value">{{ label }}</option>
+            <option v-for="(label, value) in implementationStatusFilters" :key="value" :value="value">{{ label }}</option>
           </select>
         </label>
         <label class="field filter-keyword">
@@ -65,13 +66,14 @@ refreshBusinessOnFocus(() => { if (route.path === implementationPath) void refre
         </div>
         <div class="v2-toolbar-row">
           <RouterLink v-if="hasPermission('admin.grade.case.edit')" :to="implementationPath + '/new'" class="button primary"><Plus :size="16" aria-hidden="true" />实施报备录入</RouterLink>
+          <ImplementationCooldownSettings v-if="session?.roleCode === 'ROLE_SYS_ADMIN'" />
           <span class="v2-toolbar-spacer"></span>
           <button class="button neutral small" type="button" :disabled="loading" @click="load">⟳ 刷新</button>
         </div>
       </form>
 
       <p v-if="view === 'reports' || view === 'changes'" class="muted">
-        同一备案每年最多三次有效变更报备。计划可修改至测评开始日零点。发起人撤销后，同一备案须等待 15 天才能重新提交。
+        同一备案每年最多三次有效变更报备。机构撤销后可编辑并重新提交，第二次人工退回后进入审批冷却。
       </p>
       <AsyncState :loading="loading" :error="failure" :empty="page.items.length === 0" empty-text="暂无符合条件的实施报备。" @retry="load">
         <div class="table-wrap v2-list-table">

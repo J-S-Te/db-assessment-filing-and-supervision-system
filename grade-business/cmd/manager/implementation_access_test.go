@@ -40,9 +40,8 @@ func TestInstitutionOwnsImplementation(t *testing.T) {
 	}
 	operator := loginImplementationSubject(t, hit, db, "retest-operator", unit, access.Operator)
 	institution := loginImplementationSubject(t, hit, db, "retest-institution", target, access.OrgAdmin)
-	first := implementationReviewer(t, hit, db, "retest-admin", "", access.SystemAdmin)
-	final := implementationReviewer(t, hit, db, "retest-final-admin", "", access.SystemAdmin)
-	checkInstitutionHandoff(t, hit, handler, operator, institution, first, final, filingID, otherID, reporterID)
+	admin := implementationReviewer(t, hit, db, "retest-admin", "", access.SystemAdmin)
+	checkInstitutionHandoff(t, hit, handler, operator, institution, admin, filingID, otherID, reporterID)
 	historicOperator := loginImplementationSubject(t, hit, db, "historic-operator", otherUnit, access.Operator)
 	checkHistoricalImplementation(t, hit, db, historicOperator, institution, otherID)
 }
@@ -66,7 +65,7 @@ func loginImplementationSubject(t *testing.T, hit requestAccess, db *pgxpool.Poo
 // 参数 t、hit、handler 为测试和请求入口，各会话代表运营者、目标机构、管理端，标识指定关联记录。
 // 返回值 无。
 func checkInstitutionHandoff(t *testing.T, hit requestAccess, handler http.Handler,
-	operator, institution, first, final *http.Cookie,
+	operator, institution, admin *http.Cookie,
 	filingID, otherID, reporterID string,
 ) {
 	t.Helper()
@@ -92,7 +91,7 @@ func checkInstitutionHandoff(t *testing.T, hit requestAccess, handler http.Handl
 	if !strings.Contains(detail, `"retestImplementation":{"id":"`+reportID+`","status":"submitted"}`) {
 		t.Fatalf("运营者申请未显示目标机构的关联报备状态: %s", detail)
 	}
-	approveInstitutionHandoff(t, hit, first, final, reportID)
+	approveInstitutionHandoff(t, hit, admin, reportID)
 	uploadRetestChangeStatement(t, handler, operator, application+"/"+draft+"/attachments")
 	hit(operator, "POST", application+"/"+draft+"/submit", map[string]int64{"expectedVersion": 2}, 200)
 	detail = hit(operator, "GET", application+"/"+draft, nil, 200).Body.String()
@@ -147,33 +146,32 @@ func createRetestApplication(t *testing.T, hit requestAccess, operator *http.Coo
 	return draft.ID
 }
 
-// approveInstitutionHandoff 通过管理端依序受理、初审、终审和复核目标机构报备。
-// 参数 t、hit 为测试环境，first、final 为不同管理端账号的会话，reportID 为已提交的报备。
+// approveInstitutionHandoff 核对同一监管端管理员受理后一次审核即可办结，并记录实名。
+// 参数 t、hit 为隔离测试与请求入口，admin 为审核账号会话，reportID 为已提交的报备。
 // 返回值 无。
-func approveInstitutionHandoff(t *testing.T, hit requestAccess, first, final *http.Cookie, reportID string) {
+func approveInstitutionHandoff(t *testing.T, hit requestAccess, admin *http.Cookie, reportID string) {
 	t.Helper()
 	resource := "/api/v1/implementations/" + reportID
-	implementationAction(hit, first, resource, "accept", "", 2, 200)
-	implementationAction(hit, first, resource, "approve", "", 3, 200)
-	implementationAction(hit, first, resource, "approve", "", 4, 409)
-	implementationAction(hit, first, resource, "restart_initial", "尝试重新发起", 4, 409)
-	assertImplementationReviewActions(t, hit, first, resource, "return_for_correction", "approve")
-	assertImplementationReviewActions(t, hit, final, resource, "approve", "restart_initial")
-	implementationAction(hit, final, resource, "approve", "", 4, 200)
-	implementationAction(hit, final, resource, "approve", "", 5, 200)
-	history := hit(final, "GET", resource+"/history", nil, 200)
-	var result struct {
-		Items []struct{ OperatorID, OperatorRole, ToStatus string }
+	implementationAction(hit, admin, resource, "accept", "", 2, 200)
+	assertImplementationReviewActions(t, hit, admin, resource, "approve", "withdraw")
+	action := implementationAction(hit, admin, resource, "approve", "审核通过", 3, 200)
+	if !strings.Contains(action, `"status":"approved"`) {
+		t.Fatalf("一次审批未办结: %s", action)
 	}
-	if err := json.Unmarshal(history.Body.Bytes(), &result); err != nil || len(result.Items) != 6 {
+	implementationAction(hit, admin, resource, "approve", "", 4, 409)
+	assertImplementationReviewActions(t, hit, admin, resource, "archive", "approve")
+	history := hit(admin, "GET", resource+"/history", nil, 200)
+	var result struct {
+		Items []struct{ Action, OperatorID, OperatorRole, FromStatus, ToStatus string }
+	}
+	if err := json.Unmarshal(history.Body.Bytes(), &result); err != nil || len(result.Items) != 4 {
 		t.Fatalf("报备审核历史不完整: %s", history.Body.String())
 	}
-	firstID := implementationSessionID(t, hit, first)
-	finalID := implementationSessionID(t, hit, final)
-	if result.Items[1].ToStatus != "pending_supervision" || result.Items[2].ToStatus != "pending_final" ||
-		result.Items[1].OperatorRole != string(access.SystemAdmin) || result.Items[2].OperatorRole != string(access.SystemAdmin) ||
-		result.Items[1].OperatorID != finalID || result.Items[2].OperatorID != firstID || firstID == finalID {
-		t.Fatalf("实施报备未保存两个系统管理员的稳定身份: %s", history.Body.String())
+	review := result.Items[0]
+	if review.Action != "approve" || review.FromStatus != "pending_initial" || review.ToStatus != "approved" ||
+		review.OperatorRole != string(access.SystemAdmin) || review.OperatorID != implementationSessionID(t, hit, admin) ||
+		result.Items[1].Action != "accept" {
+		t.Fatalf("审核与受理留痕不正确: %s", history.Body.String())
 	}
 }
 
@@ -276,23 +274,22 @@ func assertImplementationArea(t *testing.T, hit requestAccess, actor *http.Cooki
 	}
 }
 
-// TestImplementationLegacyReviewRestart 验证缺少身份的历史初审可退回初审节点并重新实名办理。
+// TestImplementationLegacyFinalReview 验证历史待终审件可由辖区审核人员一次办结。
 // 参数 t 为隔离数据库及真实应用路由的测试上下文。
 // 返回值 无。
-func TestImplementationLegacyReviewRestart(t *testing.T) {
+func TestImplementationLegacyFinalReview(t *testing.T) {
 	hit, db, _ := implementationAccessEnvironment(t)
 	unit, _, org, _ := accessSubjects(t, db)
 	filing := accessFiling(t, db, "IMPL-LEGACY", "权限单位甲", "权限机构甲", unit, org)
 	resource := "/api/v1/implementations/" + legacyImplementation(t, db, filing)
-	admin := implementationReviewer(t, hit, db, "implementation-admin", "", access.SystemAdmin)
 	county := implementationReviewer(t, hit, db, "implementation-legacy", "331002", access.Regulator)
-	assertLegacyImplementationRestart(t, hit, county, admin, resource)
+	assertLegacyImplementationApproval(t, hit, county, resource, "pending_final", 4)
 }
 
-// TestImplementationLegacySupervisionRestart 保证旧复核单据需要满足新审批身份规则后才可办结。
+// TestImplementationLegacySupervisionReview 验证历史待复核件一次办结并保留原留痕。
 // 参数 t 为隔离数据库与真实路由测试上下文。
 // 返回值 无。
-func TestImplementationLegacySupervisionRestart(t *testing.T) {
+func TestImplementationLegacySupervisionReview(t *testing.T) {
 	hit, db, _ := implementationAccessEnvironment(t)
 	unit, _, org, _ := accessSubjects(t, db)
 	filing := accessFiling(t, db, "IMPL-LEGACY-SUPERVISION", "权限单位甲", "权限机构甲", unit, org)
@@ -305,27 +302,29 @@ func TestImplementationLegacySupervisionRestart(t *testing.T) {
 	}
 	admin := implementationReviewer(t, hit, db, "implementation-supervision", "", access.SystemAdmin)
 	resource := "/api/v1/implementations/" + legacy
-	implementationAction(hit, admin, resource, "approve", "", 5, 409)
-	assertImplementationReviewActions(t, hit, admin, resource, "restart_initial", "approve")
-	implementationAction(hit, admin, resource, "restart_initial", "补齐历史初审和终审身份", 5, 200)
+	assertLegacyImplementationApproval(t, hit, admin, resource, "pending_supervision", 5)
 }
 
-// assertLegacyImplementationRestart 核对旧报备不能直接终审，重启后按新一轮身份判定。
-// 参数 t、hit 为测试入口，first、final 为不同审核会话，resource 为历史报备详情路径。
+// assertLegacyImplementationApproval 核对旧待办进入统一队列并能一次办结，旧事件保持原状。
+// 参数 t、hit、actor 为隔离测试和会话，resource、state、version 为当前报备信息。
 // 返回值 无。
-func assertLegacyImplementationRestart(t *testing.T, hit requestAccess, first, final *http.Cookie, resource string) {
+func assertLegacyImplementationApproval(t *testing.T, hit requestAccess, actor *http.Cookie,
+	resource, state string, version int,
+) {
 	t.Helper()
-	blocked := implementationAction(hit, final, resource, "approve", "", 4, 409)
-	if !strings.Contains(blocked, `"code":"first_reviewer_unverified"`) {
-		t.Fatalf("历史报备缺少初审身份时未返回明确原因: %s", blocked)
+	assertImplementationReviewActions(t, hit, actor, resource, "approve", "restart_initial")
+	id := resource[strings.LastIndex(resource, "/")+1:]
+	page := hit(actor, "GET", "/api/v1/implementations?status=pending_initial", nil, 200).Body.String()
+	if !strings.Contains(page, id) {
+		t.Fatalf("历史报备未出现在待审核队列: %s", page)
 	}
-	assertImplementationReviewActions(t, hit, first, resource, "restart_initial", "approve")
-	implementationAction(hit, first, resource, "restart_initial", "", 4, 400)
-	implementationAction(hit, first, resource, "restart_initial", "核对历史报备的初审身份", 4, 200)
-	implementationAction(hit, final, resource, "approve", "已重新初审", 5, 200)
-	implementationAction(hit, final, resource, "approve", "", 6, 409)
-	implementationAction(hit, first, resource, "approve", "异人终审", 6, 200)
-	implementationAction(hit, first, resource, "approve", "复核通过", 7, 200)
+	body := implementationAction(hit, actor, resource, "approve", "审核通过历史报备", version, 200)
+	history := hit(actor, "GET", resource+"/history", nil, 200).Body.String()
+	if !strings.Contains(body, `"status":"approved"`) ||
+		!strings.Contains(history, `"fromStatus":"`+state+`","toStatus":"approved"`) ||
+		!strings.Contains(history, `"operator":"旧办理人"`) {
+		t.Fatalf("历史单据未直接办结或原留痕丢失: %s / %s", body, history)
+	}
 }
 
 // legacyImplementation 创建保留名称留痕、尚无真实初审身份的历史报备夹具。

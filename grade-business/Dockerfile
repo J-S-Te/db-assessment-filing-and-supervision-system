@@ -17,7 +17,7 @@ RUN CGO_ENABLED=0 go build -trimpath -o /out/grade-business ./cmd/manager
 FROM debian:bookworm-slim
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates poppler-utils poppler-data tesseract-ocr \
+        ca-certificates fonts-noto-cjk libreoffice-writer poppler-utils poppler-data tesseract-ocr \
         tesseract-ocr-chi-sim tesseract-ocr-eng tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 grade-business \

@@ -13,11 +13,19 @@ import (
 // 返回值：无，静态路径或浏览器安全策略偏差时失败。
 func TestAIReviewAssets(t *testing.T) {
 	mux := http.NewServeMux()
-	RegisterAIReview(mux, fstest.MapFS{"integrated.html": {Data: []byte("review-page")}, "review-platform.mjs": {Data: []byte("export const ok=true")}, "styles.css": {Data: []byte("body{}")}, "secret.env": {Data: []byte("private")}})
+	RegisterAIReview(mux, fstest.MapFS{
+		"integrated.html":     {Data: []byte("review-page")},
+		"review-platform.mjs": {Data: []byte("export const ok=true")},
+		"review-evidence.mjs": {Data: []byte("export const evidence=true")},
+		"styles.css":          {Data: []byte("body{}")},
+		"secret.env":          {Data: []byte("private")},
+	})
 	for _, item := range []struct {
 		path   string
 		status int
-	}{{"/review/", 200}, {"/review/review-platform.mjs", 200}, {"/review/styles.css", 200}, {"/review/secret.env", 404}, {"/review/AGENTS.md", 404}, {"/review/auth.js", 404}, {"/review/assets/signin-base.webp", 503}} {
+	}{{"/review/", 200}, {"/review/review-platform.mjs", 200}, {"/review/review-evidence.mjs", 200},
+		{"/review/styles.css", 200}, {"/review/secret.env", 404}, {"/review/AGENTS.md", 404},
+		{"/review/auth.js", 404}, {"/review/assets/signin-base.webp", 503}} {
 		r := httptest.NewRequest("GET", item.path, nil)
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)

@@ -165,18 +165,16 @@ def start_implementation(filing, target):
     return API + "/implementations/" + row["id"], scoped
 
 
-def review_implementation(admin):
-    """把变更实施报备推进到监管复核。
+def accept_implementation(admin):
+    """受理变更实施报备并进入待审核。
     参数 admin 为预期处于待受理的报备。
     返回值 无。
     """
-    for action, expected in (("accept", "pending_initial"), ("approve", "pending_final"),
-                             ("approve", "pending_supervision")):
-        implementation_action(admin, action, expected)
+    implementation_action(admin, "accept", "pending_initial")
 
 
 def verify_retest(filing):
-    """验证错机构和未复核的报备均无法支撑换机构，匹配完成后才能终审改派。
+    """验证错机构和未审核通过的报备均无法支撑换机构，匹配完成后才能终审改派。
     参数 filing 为要换机构的备案。
     返回值 无。
     """
@@ -186,17 +184,17 @@ def verify_retest(filing):
     assert scoped_action(path, "submit", 409)["code"] == "retest_required"
     assert "retestImplementation" not in request("GET", path + OPER)
     shadow, _ = start_implementation(filing, OTHER)
-    review_implementation(shadow)
+    accept_implementation(shadow)
     implementation_action(shadow, "approve", "approved")
     assert scoped_action(path, "submit", 409)["code"] == "retest_required"
     assert "retestImplementation" not in request("GET", path + OPER)
     report, scoped = start_implementation(filing, TARGET)
     check_states(report, "submitted", TARGET_SCOPE)
     request("GET", scoped_path(report, "institution") + OLD_SCOPE, status=404)
-    review_implementation(report)
-    check_states(report, "pending_supervision", TARGET_SCOPE)
+    accept_implementation(report)
+    check_states(report, "pending_initial", TARGET_SCOPE)
     report_id = report.split("/")[-1]
-    assert request("GET", path + OPER)["retestImplementation"] == {"id": report_id, "status": "pending_supervision"}
+    assert request("GET", path + OPER)["retestImplementation"] == {"id": report_id, "status": "pending_initial"}
     assert scoped_action(path, "submit", 409)["code"] == "retest_required"
     assert request("GET", path + OPER)["status"] == "draft"
     implementation_action(report, "approve", "approved")

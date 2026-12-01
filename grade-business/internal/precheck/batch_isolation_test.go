@@ -146,6 +146,12 @@ func (probe *batchProgressProbe) AssessBatch(ctx context.Context, docs []filinga
 	assertStoredMaterials(probe.t, probe.service, probe.filing, filingaudit.ReviewingMaterials, 1)
 	reviews = append(reviews, filingaudit.MaterialReview{AttachmentID: docs[1].AttachmentID,
 		FileName: docs[1].FileName, Status: "reviewed"})
+	for _, stage := range []string{filingaudit.ObservingImages, filingaudit.ComparingMaterials} {
+		if err := progress(stage, reviews, 2); err != nil {
+			return filingaudit.BatchResult{}, err
+		}
+		assertStoredMaterials(probe.t, probe.service, probe.filing, stage, 2)
+	}
 	if err := progress(filingaudit.SummarizingReview, reviews, 2); err != nil {
 		return filingaudit.BatchResult{}, err
 	}
@@ -173,6 +179,12 @@ func TestBatchProgressPersistsMaterialResults(t *testing.T) {
 	if job.MaterialReviewTotal != 2 || len(job.MaterialReviews) != 2 ||
 		job.MaterialReviews[0].AttachmentID != "form-id" || job.MaterialReviews[1].AttachmentID != "report-id" {
 		t.Fatalf("终审完成后未保留本批次的两份材料记录：%+v", job.MaterialReviews)
+	}
+	for _, stage := range []string{"queued", "materials", filingaudit.ReviewingMaterials,
+		filingaudit.ObservingImages, filingaudit.ComparingMaterials, filingaudit.SummarizingReview} {
+		if duration, recorded := job.StageDurationsMS[stage]; !recorded || duration < 0 {
+			t.Errorf("批次缺少阶段 %s 的实际耗时：%+v", stage, job.StageDurationsMS)
+		}
 	}
 }
 

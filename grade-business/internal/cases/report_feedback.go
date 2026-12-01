@@ -41,24 +41,27 @@ type feedbackReceipt struct {
 }
 
 type institutionReport struct {
-	ID                 string                 `json:"id"`
-	Number             string                 `json:"number"`
-	SystemName         string                 `json:"systemName"`
-	OrganizationName   string                 `json:"organizationName"`
-	AssessmentOrg      string                 `json:"assessmentOrg"`
-	FilingID           string                 `json:"filingId"`
-	FilingNumber       string                 `json:"filingNumber"`
-	Risk               string                 `json:"risk"`
-	Status             string                 `json:"status"`
-	SubmittedAt        *time.Time             `json:"submittedAt,omitempty"`
-	Version            int64                  `json:"version"`
-	CanCorrect         bool                   `json:"canCorrect"`
-	AllowedActions     []string               `json:"allowedActions"`
-	RequiredMaterials  []string               `json:"requiredMaterials,omitempty"`
-	ReturnComment      *string                `json:"returnComment,omitempty"`
-	Attachments        []Attachment           `json:"attachments"`
-	AssessmentPersonID *string                `json:"assessmentPersonId,omitempty"`
-	DirectorySnapshot  *directoryref.Snapshot `json:"directorySnapshot,omitempty"`
+	ID                      string                 `json:"id"`
+	Number                  string                 `json:"number"`
+	SystemName              string                 `json:"systemName"`
+	OrganizationName        string                 `json:"organizationName"`
+	AssessmentOrg           string                 `json:"assessmentOrg"`
+	FilingID                string                 `json:"filingId"`
+	FilingNumber            string                 `json:"filingNumber"`
+	Risk                    string                 `json:"risk"`
+	Status                  string                 `json:"status"`
+	SubmittedAt             *time.Time             `json:"submittedAt,omitempty"`
+	Version                 int64                  `json:"version"`
+	CanCorrect              bool                   `json:"canCorrect"`
+	AllowedActions          []string               `json:"allowedActions"`
+	RequiredMaterials       []string               `json:"requiredMaterials,omitempty"`
+	ReturnComment           *string                `json:"returnComment,omitempty"`
+	Attachments             []Attachment           `json:"attachments"`
+	AssessmentPersonID      *string                `json:"assessmentPersonId,omitempty"`
+	ImplementationID        *string                `json:"implementationId,omitempty"`
+	FilingAssociationLocked bool                   `json:"filingAssociationLocked,omitempty"`
+	ImplementationPlan      *reportImportMatch     `json:"implementationPlan,omitempty"`
+	DirectorySnapshot       *directoryref.Snapshot `json:"directorySnapshot,omitempty"`
 }
 
 // checkInstitutionEdit 核对机构可以办理本机构的可编辑记录，自主备案只读。
@@ -163,12 +166,16 @@ const institutionReportSQL = `
 	                FROM case_attachments WHERE case_id=c.id
             ) ranked ORDER BY (kind_rank=1) DESC,
 	                uploaded_at DESC,id DESC LIMIT 30) a),'[]'::jsonb)
-	    ,c.directory_person_id::text,c.directory_snapshot
+	    ,c.directory_person_id::text,c.directory_snapshot,c.report_implementation_id::text,
+	    CASE WHEN i.id IS NOT NULL THEN jsonb_build_object(
+	      'filingNumber',i.filing_number,'planStatus',i.status,
+	      'plannedStart',i.planned_start,'plannedEnd',i.planned_end,'createdAt',i.created_at) END
 	FROM business_cases c JOIN business_cases f ON f.id=c.filing_id
+	LEFT JOIN implementation_reports i ON i.id=c.report_implementation_id
 	WHERE c.kind='report' AND c.id=$1 AND c.assessment_org=$2 AND c.discarded_at IS NULL
 `
 
-// readInstitutionReport 查询本机构报告、当前退回意见和各类代表材料。
+// readInstitutionReport 用途为查询机构报告、关联实施计划、退回意见和材料。
 // 参数 ctx 为请求上下文，institution 为机构范围，id 为报告标识。
 // 返回值 同一快照的报告数据，或归属和数据库错误。
 func (s *Service) readInstitutionReport(ctx context.Context, institution, id string) (institutionReport, error) {
@@ -180,17 +187,19 @@ func (s *Service) readInstitutionReport(ctx context.Context, institution, id str
 	err := s.db.QueryRow(ctx, institutionReportSQL, id, institution).Scan(&result.ID, &result.Number,
 		&result.SystemName, &result.OrganizationName, &result.AssessmentOrg, &result.FilingID, &result.FilingNumber,
 		&result.Risk, &result.Status, &result.SubmittedAt, &result.Version, &profile, &result.ReturnComment,
-		&result.Attachments, &result.AssessmentPersonID, &result.DirectorySnapshot)
+		&result.Attachments, &result.AssessmentPersonID, &result.DirectorySnapshot,
+		&result.ImplementationID, &result.ImplementationPlan)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return institutionReport{}, ErrNotFound
 	}
 	result.CanCorrect = editable(result.Status)
+	result.FilingAssociationLocked = profile == regulatorReportImportProfile
 	result.AllowedActions = institutionEditActions(result.Status)
 	if result.Status == draft && result.SubmittedAt == nil {
 		result.AllowedActions = append(result.AllowedActions, "delete")
 	}
 	if profile == institutionSubmissionProfile {
-		result.RequiredMaterials = institutionReportMaterials
+		result.RequiredMaterials = requiredCaseMaterials(report, profile, result.ImplementationID != nil)
 	}
 	return result, err
 }

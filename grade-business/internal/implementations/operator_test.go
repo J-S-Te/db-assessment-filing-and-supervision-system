@@ -88,7 +88,7 @@ func assertOperatorExcludedExactFilings(t *testing.T, mux *http.ServeMux, endpoi
 	}
 }
 
-// TestOperatorChangeImplementationReview 验证申请人补正重提、监管三阶段办理和双边回传。
+// TestOperatorChangeImplementationReview 验证申请人补正重提、监管一次审核和双边回传。
 // 参数 t 为隔离 PostgreSQL 测试上下文。
 // 返回值 无。
 func TestOperatorChangeImplementationReview(t *testing.T) {
@@ -105,11 +105,9 @@ func TestOperatorChangeImplementationReview(t *testing.T) {
 	record = correctOperatorImplementation(t, mux, record, item)
 	record = performOperatorImplementationAction(t, mux, record, "submit")
 	record = performAction(t, mux, record, "accept", "")
-	for _, stage := range []string{final, supervision, approved} {
-		record = performAction(t, mux, record, "approve", "通过复测报备。")
-		if record.Status != stage {
-			t.Fatalf("审核状态 = %+v, 期望 %s", record, stage)
-		}
+	record = performAction(t, mux, record, "approve", "通过复测报备。")
+	if record.Status != approved {
+		t.Fatalf("一次审核未办结: %+v", record)
 	}
 	assertQuota(t, mux, filing, 1)
 	assertOperatorReviewDeliveries(t, pool, record, returnedVersion)

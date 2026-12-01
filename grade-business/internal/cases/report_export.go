@@ -56,7 +56,7 @@ func (s *Service) writeReportExport(ctx context.Context, dst io.Writer, input li
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.Query(ctx, "SELECT "+columns+recordJoin+recordFilters+
+	rows, err := s.db.Query(ctx, "SELECT "+columns+recordJoin+recordFilters+recordSearch+
 		" AND ($6='' OR c.assessment_org=$6) ORDER BY c.created_at DESC,c.id DESC",
 		report, input.status, input.keyword, "", input.risk, input.institution)
 	if err != nil {

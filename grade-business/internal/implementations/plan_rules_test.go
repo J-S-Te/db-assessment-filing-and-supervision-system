@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// TestImplementationPlanChangesCloseAtShanghaiMidnight 验证发起人可在测评开始前修订计划，开始后可撤销在办报备。
+// TestImplementationPlanChangesCloseAtShanghaiMidnight 用途为验证计划修改时限及受理前后的撤回权限。
 // 参数 t 为隔离 PostgreSQL 测试上下文。
 // 返回值 无。
 func TestImplementationPlanChangesCloseAtShanghaiMidnight(t *testing.T) {
@@ -37,19 +37,62 @@ func TestImplementationPlanChangesCloseAtShanghaiMidnight(t *testing.T) {
 	form.Plan = "不得覆盖的计划。"
 	assertImplementationRuleFailure(t, callImplementation(mux, http.MethodPatch, current+scope,
 		patchInput{input: form, ExpectedVersion: record.Version}), "plan_edit_deadline")
+	beforeAccept := record
 	record = performAction(t, mux, record, "accept", "")
+	assertInstitutionWithdrawalBlocked(t, mux, current, scope, beforeAccept.Version, "stale_version")
+	assertInstitutionWithdrawalBlocked(t, mux, current, scope, record.Version, "withdraw_unavailable")
 	record = performAction(t, mux, record, "return_for_correction", "补充联系人。")
-	assertImplementationRuleFailure(t, callImplementation(mux, http.MethodPost, current+"/actions"+scope,
-		command{Action: "submit", ExpectedVersion: record.Version}), "plan_edit_deadline")
 	assertImplementationPlan(t, mux, current+scope, "补充影响范围和停机计划。", returned, "withdraw")
 	institutionImplementationAction(t, mux, record, "withdraw", http.StatusOK)
-	result := assertImplementationPlan(t, mux, current+scope, "补充影响范围和停机计划。", withdrawn, "")
+	result := assertImplementationPlan(t, mux, current+scope, "补充影响范围和停机计划。", withdrawn, "edit")
 	if result.AcceptedAt == nil || !result.AcceptedAt.Equal(start) {
-		t.Fatalf("撤销未保留首次受理时间：%+v", result.AcceptedAt)
+		t.Fatalf("撤回未保留首次受理时间：%+v", result.AcceptedAt)
 	}
 }
 
-// TestImplementationWithdrawalCooldownSpansSubmissionEntrypoints 验证同备案三端在冷却期内无法提交。
+// TestInstitutionImplementationResubmissionReopensReceipt 用途为验证机构可在原计划开始后补正并重提。
+// 参数 t 为隔离 PostgreSQL 测试上下文。
+// 返回值 无。
+func TestInstitutionImplementationResubmissionReopensReceipt(t *testing.T) {
+	pool := isolatedImplementationPool(t)
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, shanghai)
+	mux := implementationPlanTestMux(pool, &now)
+	form := testInput(implementationTestFiling(t, pool, "RULE-INSTITUTION-RESUBMIT", approved), routine)
+	record := createInstitutionImplementation(t, mux, form)
+	record = institutionImplementationAction(t, mux, record, "submit", http.StatusOK)
+	current, scope := institutionalPath+"/"+record.ID, firstImplementationScope()
+	now = now.AddDate(0, 0, 2)
+	assertImplementationPlan(t, mux, current+scope, form.Plan, submitted, "withdraw")
+	record = performAction(t, mux, record, "accept", "")
+	now = now.AddDate(0, 0, 2)
+	record = performAction(t, mux, record, "return_for_correction", "重新安排计划日期。")
+	view := assertImplementationPlan(t, mux, current+scope, form.Plan, returned, "edit")
+	if view.PlanEditDeadline != nil || !slices.Contains(view.AllowedActions, "submit") {
+		t.Fatalf("已退回的报备仍受原实施计划的限制：%+v", view)
+	}
+	form.PlannedStart, form.PlannedEnd, form.Plan = "2027-01-08", "2027-01-09", "按退回意见调整实施安排。"
+	record = decodeResponse[mutation](t, callImplementation(mux, http.MethodPatch, current+scope,
+		patchInput{input: form, ExpectedVersion: record.Version}), http.StatusOK)
+	record = institutionImplementationAction(t, mux, record, "submit", http.StatusOK)
+	assertImplementationPlan(t, mux, current+scope, form.Plan, submitted, "withdraw")
+	record = performAction(t, mux, record, "accept", "")
+	assertInstitutionWithdrawalBlocked(t, mux, current, scope, record.Version, "withdraw_unavailable")
+}
+
+// assertInstitutionWithdrawalBlocked 用途为核对机构撤回按钮权限和撤回请求的冲突结果。
+// 参数 t、mux 为测试上下文及路由，current、scope 为详情路径和机构范围，version、code 为请求版本及预期错误。
+// 返回值 无。
+func assertInstitutionWithdrawalBlocked(t *testing.T, mux *http.ServeMux, current, scope string, version int64, code string) {
+	t.Helper()
+	view := decodeResponse[detail](t, callImplementation(mux, http.MethodGet, current+scope, nil), http.StatusOK)
+	if slices.Contains(view.AllowedActions, "withdraw") {
+		t.Fatalf("监管受理后仍允许机构撤回：%+v", view.AllowedActions)
+	}
+	assertImplementationRuleFailure(t, callImplementation(mux, http.MethodPost, current+"/actions"+scope,
+		command{Action: "withdraw", ExpectedVersion: version}), code)
+}
+
+// TestImplementationWithdrawalCooldownSpansSubmissionEntrypoints 验证机构入口与其他入口分别应用对应冷却。
 // 参数 t 为隔离 PostgreSQL 测试上下文。
 // 返回值 无。
 func TestImplementationWithdrawalCooldownSpansSubmissionEntrypoints(t *testing.T) {
@@ -80,13 +123,10 @@ func TestImplementationWithdrawalCooldownSpansSubmissionEntrypoints(t *testing.T
 	}
 	assertImplementationRuleFailure(t, callImplementation(mux, http.MethodPost, path+"/"+admin.ID+"/actions",
 		command{Action: "submit", ExpectedVersion: admin.Version}), "resubmission_cooldown")
-	assertImplementationRuleFailure(t, callImplementation(mux, http.MethodPost,
-		institutionalPath+"/"+institution.ID+"/actions"+firstImplementationScope(),
-		command{Action: "submit", ExpectedVersion: institution.Version}), "resubmission_cooldown")
+	institutionImplementationAction(t, mux, institution, "submit", http.StatusOK)
 	assertOperatorImplementationError(t, mux, operator, "submit", http.StatusConflict, "resubmission_cooldown")
 	now = available
 	performAction(t, mux, admin, "submit", "")
-	institutionImplementationAction(t, mux, institution, "submit", http.StatusOK)
 	performOperatorImplementationAction(t, mux, operator, "submit")
 }
 

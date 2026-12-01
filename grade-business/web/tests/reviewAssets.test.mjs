@@ -15,6 +15,7 @@ test('主仓库随平台构建提供完整的正式审核静态资源', async ()
     'assets/signin-shield.webp',
     'assets/signin-space.webp',
     'integrated.html',
+    'review-evidence.mjs',
     'review-platform.mjs',
     'styles.css',
   ])
@@ -26,4 +27,9 @@ test('主仓库随平台构建提供完整的正式审核静态资源', async ()
   const css = await readFile(new URL('styles.css', reviewDirectory), 'utf8')
   assert.match(css, /url\('\/review\/assets\/signin-space\.webp'\)/)
   assert.doesNotMatch(css, /url\('\/assets\//)
+
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  const evidence = await readFile(new URL('review-evidence.mjs', reviewDirectory), 'utf8')
+  assert.ok(evidence.includes(`'/assets/review-pdf-${manifest.dependencies['pdfjs-dist']}/'`),
+    '审阅工作台与构建必须使用同一版本的 PDF.js 资源地址')
 })

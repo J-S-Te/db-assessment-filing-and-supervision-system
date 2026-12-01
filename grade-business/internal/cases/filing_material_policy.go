@@ -53,8 +53,8 @@ func (s *Service) putFilingMaterialPolicy(w http.ResponseWriter, r *http.Request
 	respond(w, http.StatusOK, result, err)
 }
 
-// checkConfiguredMaterials 在提交事务中校验当前规则命中的真实文件。
-// 参数 ctx、tx 为办理上下文和事务，stage、id 指定备案事项。
+// checkConfiguredMaterials 用途为在提交事务中校验变更、注销的附加材料规则。
+// 参数 ctx、tx 为办理上下文和事务，stage、id 指定备案申请事项。
 // 返回值 无缺件时为空，否则返回具体缺失规则或查询错误。
 func checkConfiguredMaterials(ctx context.Context, tx pgx.Tx, stage, id string) error {
 	policy, err := filingpolicy.Load(ctx, tx, true)
@@ -65,35 +65,57 @@ func checkConfiguredMaterials(ctx context.Context, tx pgx.Tx, stage, id string) 
 	if len(rules) == 0 {
 		return nil
 	}
-	materials, err := readPolicyMaterials(ctx, tx, stage, id)
+	rows, err := tx.Query(ctx, `SELECT id::text,kind,file_name FROM filing_application_attachments
+		WHERE application_id=$1 ORDER BY uploaded_at,id`, id)
 	if err != nil {
 		return err
 	}
+	materials, err := pgx.CollectRows(rows, pgx.RowToStructByPos[filingpolicy.Material])
+	if err != nil {
+		return err
+	}
+	return checkMaterialRules(rules, materials)
+}
+
+// checkInitialMaterials 用途为使用同一份有效附件核对首报基础要求及提交时的附加规则。
+// 参数 ctx、tx 为办理事务，id、scope 为备案及当前申报范围，submitting 表示正在送审。
+// 返回值 基础材料齐备情况，或待补正异常、附加材料缺失和数据库错误。
+func checkInitialMaterials(ctx context.Context, tx pgx.Tx, id, scope string, submitting bool) (bool, error) {
+	var materials []filingpolicy.Material
+	var hasIssue bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM material_issues WHERE case_id=$1 AND closed_at IS NULL),
+		COALESCE(jsonb_agg(jsonb_build_object('id',a.id,'kind',a.kind,'fileName',a.file_name)
+			ORDER BY a.uploaded_at,a.id),'[]'::jsonb)
+		FROM case_attachments a JOIN business_cases c ON c.id=a.case_id
+		WHERE a.case_id=$1 AND a.superseded_at IS NULL
+		  AND ($2='' OR COALESCE(a.merge_history_scope,c.organization_name)=$2)`, id, scope).Scan(&hasIssue, &materials)
+	if err != nil {
+		return false, err
+	}
+	if hasIssue {
+		return false, ErrOpenMaterialIssues
+	}
+	if err := checkMaterialRules(filingpolicy.InitialRules(), materials); err != nil {
+		return false, nil
+	}
+	if !submitting {
+		return true, nil
+	}
+	policy, err := filingpolicy.Load(ctx, tx, true)
+	if err != nil {
+		return false, err
+	}
+	return true, checkMaterialRules(policy.For(filingpolicy.Initial), materials)
+}
+
+// checkMaterialRules 用途为按启用的规则匹配本次办理可用的材料。
+// 参数 rules 为当前阶段的规则，materials 为本次办理可见的有效附件。
+// 返回值 首个缺件错误，全部齐备时为空。
+func checkMaterialRules(rules []filingpolicy.Rule, materials []filingpolicy.Material) error {
 	for _, rule := range rules {
-		if filingpolicy.Match(rule, materials) == "" {
+		if _, matched := filingpolicy.Match(rule, materials); !matched {
 			return policyMaterialMissing{label: rule.Label}
 		}
 	}
 	return nil
-}
-
-// readPolicyMaterials 获取当前申报人可用于提交的附件名称与ID。
-// 参数 ctx、tx 为办理上下文和事务，stage、id 为提交类型及记录。
-// 返回值 可核对的真实附件或查询错误。
-func readPolicyMaterials(ctx context.Context, tx pgx.Tx, stage, id string) ([]filingpolicy.Material, error) {
-	query := `SELECT id::text,kind,file_name FROM filing_application_attachments
-		WHERE application_id=$1 ORDER BY uploaded_at,id`
-	args := []any{id}
-	if stage == filingpolicy.Initial {
-		query = `SELECT a.id::text,a.kind,a.file_name FROM case_attachments a
-			JOIN business_cases c ON c.id=a.case_id
-			WHERE a.case_id=$1 AND ($2='' OR COALESCE(a.merge_history_scope,c.organization_name)=$2)
-			ORDER BY a.uploaded_at,a.id`
-		args = append(args, operatorFilingScope(ctx))
-	}
-	rows, err := tx.Query(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[filingpolicy.Material])
 }

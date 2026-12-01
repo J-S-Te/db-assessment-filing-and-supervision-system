@@ -247,7 +247,19 @@ def verify_extraction(filing_id, other_report_id):
     suffix = "/attachments/" + file["id"] + "/extraction"
     request("POST", API + "/reports/" + other_report_id + suffix, status=404)
     assert request("GET", path + suffix, status=404)["code"] == "extraction_not_found"
-    extracted = request("POST", path + suffix, status=201)
+    assert request("GET", path + suffix + "/job", status=404)["code"] == "extraction_job_not_found"
+    assert request("POST", path + suffix, status=202)["status"] == "queued"
+    request("GET", API + "/reports/" + other_report_id + suffix + "/job", status=404)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        job = request("GET", path + suffix + "/job")
+        if job["status"] == "succeeded":
+            break
+        assert job["status"] in {"queued", "running"}, job
+        time.sleep(0.1)
+    else:
+        raise AssertionError("报告后台提取未在验收期限内完成")
+    extracted = request("GET", path + suffix)
     assert set(extracted) == {"fields", "version"} and extracted["version"] == 1, extracted
     assert request("POST", path + suffix) == extracted
     fields = {item["key"]: item for item in extracted["fields"]}
@@ -266,7 +278,7 @@ def verify_extraction(filing_id, other_report_id):
     verify_compliance(path, file, confirmed)
     transition(path, "approve", "pending_final")
     transition(path, "approve", "approved")
-    print("PASS: DOCX 提取、原文定位、不同报告附件归属和人工校对版本")
+    print("PASS: DOCX 后台提取、原文定位、不同报告附件归属和人工校对版本")
     return report["id"]
 
 
@@ -398,7 +410,7 @@ def implementation_action(path, action, expected, status=200, comment=None):
 
 
 def verify_implementation(filing_id):
-    """验证实施报备额度、撤销冷却、两级审核、监管复核和归档。
+    """验证实施报备额度、撤销冷却、一次审核和归档。
     参数 filing_id 为已通过且有效的真实备案。
     返回值 无。
     """
@@ -430,9 +442,7 @@ def verify_implementation(filing_id):
     result = request("POST", assigned + "/actions" + scope, {"action": "submit", "expectedVersion": edited["version"]})
     assert result["status"] == "submitted"
     implementation_action(third, "accept", "pending_initial")
-    implementation_action(third, "approve", "pending_final")
-    implementation_action(third, "approve", "pending_supervision")
-    implementation_action(third, "approve", "approved", comment="监管复核已完成")
+    implementation_action(third, "approve", "approved", comment="监管审核已完成")
     check_business_delivery(third, "institution", bureau, "approved")
     history = request("GET", third + "/history")["items"]
     assert history[0]["toStatus"] == "approved" and any(step["action"] == "accept" for step in history), history

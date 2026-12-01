@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"grade-business/internal/access"
+	"grade-business/internal/privacy"
 )
 
 // main 由具备业务数据库操作授权的人员开通基础角色账号。
@@ -56,5 +57,15 @@ func provision() (string, error) {
 		return "", errors.New("无法连接指定的业务数据库")
 	}
 	defer db.Close()
+	protector, err := privacy.LoadConfiguredProtector()
+	if err != nil {
+		return "", err
+	}
+	if err := privacy.VerifyStorage(ctx, db, protector); err != nil {
+		return "", err
+	}
+	if protector != nil {
+		ctx = privacy.WithProtector(ctx, protector)
+	}
 	return access.Provision(ctx, db, input)
 }

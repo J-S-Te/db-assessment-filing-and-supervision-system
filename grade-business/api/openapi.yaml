@@ -1068,6 +1068,7 @@ paths:
       parameters:
       - name: q
         in: query
+        description: 按系统、单位、备案编号或当前 AI 预审确认的行业类型检索。
         schema:
           type: string
       - name: status
@@ -1181,6 +1182,7 @@ paths:
         format: uuid
     post:
       operationId: reviewFiling
+      description: 有权办理该备案的监管账号可依次完成初审和终审，系统分别记录两次办理。
       responses:
         '200':
           description: 业务操作结果
@@ -1244,6 +1246,11 @@ paths:
                 required:
                 - items
                 properties:
+                  requiredMaterials:
+                    type: array
+                    description: 当前备案首报的基础必传材料类别
+                    items:
+                      type: string
                   items:
                     type: array
                     items:
@@ -1339,10 +1346,36 @@ paths:
         schema:
           type: string
           maxLength: 512
+      - name: layout
+        in: query
+        description: 传入 word 时返回单份 Word 版式所用的 DOCX，旧版 DOC 按需转换，备案 ZIP 须指定成员完整路径
+        schema:
+          type: string
+          enum: [word]
+      - name: anchors
+        in: query
+        description: 传入 1 时加入可核实的原件段号书签
+        schema:
+          type: integer
+          enum: [1]
       responses:
         '200':
-          description: 按材料与章节组织的原件文字
+          description: 按材料与章节组织的原件文字，或供 Word 版式预览的 DOCX
+          headers:
+            X-Filing-Word-Anchor-Prefix:
+              description: 成功生成原件段号书签时返回的名称前缀
+              schema:
+                type: string
+            X-Filing-Word-Legacy:
+              description: 旧版 DOC 转换为 DOCX 时返回 1
+              schema:
+                type: string
+                enum: ['1']
           content:
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
+              schema:
+                type: string
+                format: binary
             application/json:
               schema:
                 type: object
@@ -1356,6 +1389,8 @@ paths:
         '415':
           "$ref": "#/components/responses/Error"
         '422':
+          "$ref": "#/components/responses/Error"
+        '503':
           "$ref": "#/components/responses/Error"
         default:
           "$ref": "#/components/responses/Error"
@@ -1425,6 +1460,78 @@ paths:
           application/json:
             schema:
               "$ref": "#/components/schemas/ReportInput"
+  "/reports/import-matches":
+    post:
+      operationId: matchRegulatorReportImports
+      description: 使用半角 + 拆分文件名中的单位和系统全称，精确匹配已通过且有效的备案。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fileNames]
+              properties:
+                fileNames:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items: {type: string}
+                query:
+                  type: string
+                  maxLength: 200
+                  description: 单份报告可在精确匹配范围内按单位、系统、备案编号或备案 ID 检索。
+      responses:
+        '200':
+          description: 按输入顺序返回匹配结果，多条同名有效备案时返回冲突状态。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [state]
+                      properties:
+                        state: {type: string, enum: [invalid_name, unmatched, ambiguous, matched]}
+                        filingId: {type: string, format: uuid}
+                        filingNumber: {type: string}
+                        assessmentOrg: {type: string}
+        default:
+          "$ref": "#/components/responses/Error"
+  "/reports/import-drafts":
+    post:
+      operationId: createRegulatorReportImportDraft
+      description: 逐份核对原件文件名和唯一有效备案，并保存原件及关联备案的报告草稿。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file, filingId, requestId]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: 名称为单位全称加系统全称的 PDF 或 DOCX 原件，大小不超过 20 MB。
+                filingId: {type: string, format: uuid}
+                requestId: {type: string, format: uuid}
+      responses:
+        '201':
+          description: 草稿及原件已保存，相同请求标识和内容重试返回原记录。
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Mutation"
+        default:
+          "$ref": "#/components/responses/Error"
   "/reports/{id}":
     parameters:
     - name: id
@@ -1844,6 +1951,11 @@ paths:
                 required:
                 - items
                 properties:
+                  requiredMaterials:
+                    type: array
+                    description: 当前备案首报的基础必传材料类别
+                    items:
+                      type: string
                   items:
                     type: array
                     items:
@@ -1852,7 +1964,7 @@ paths:
           "$ref": "#/components/responses/Error"
     post:
       operationId: institutionUploadFilingAttachment
-      description: 机构备案材料包使用 filing_package 类别。ZIP 根目录或单一包装目录内须含 PDF 或 DOCX 格式的备案表及定级报告，校验通过后满足两项必传材料要求。重发可绑定同记录同类别的异常标识。
+      description: 机构备案的每个材料类别只保留一份有效文件，新文件校验通过后替换同类旧件。机构备案材料包使用 filing_package 类别。ZIP 根目录或单一包装目录内须含 PDF、DOC 或 DOCX 格式的备案表及定级报告，校验通过后满足两项必传材料要求。重发可绑定同记录同类别的异常标识。
       parameters:
       - "$ref": "#/components/parameters/MaterialUploadKind"
       responses:
@@ -2580,6 +2692,85 @@ paths:
                     format: date-time
         default:
           "$ref": "#/components/responses/Error"
+  "/institution/reports/import-matches":
+    parameters:
+    - "$ref": "#/components/parameters/FeedbackInstitution"
+    post:
+      operationId: matchInstitutionReportImports
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fileNames]
+              properties:
+                fileNames:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items: {type: string}
+                query:
+                  type: string
+                  maxLength: 200
+                  description: 仅对单份报告可按单位、系统、备案编号或实施记录 ID 重新检索。
+      responses:
+        '200':
+          description: 按输入顺序返回当前机构的最新实施计划及可选状态。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      allOf:
+                      - "$ref": "#/components/schemas/InstitutionReportImplementation"
+                      - type: object
+                        required: [state]
+                        properties:
+                          state:
+                            type: string
+                            enum: [invalid_name, unmatched, not_approved, matched]
+        default:
+          "$ref": "#/components/responses/Error"
+  "/institution/reports/import-drafts":
+    parameters:
+    - "$ref": "#/components/parameters/FeedbackInstitution"
+    post:
+      operationId: createInstitutionReportImportDraft
+      requestBody:
+        "$ref": "#/components/requestBodies/MatchedReportUpload"
+      responses:
+        '201':
+          description: 草稿及附件已保存，相同请求标识和内容重试返回原草稿。
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Mutation"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/institution/reports/import-submissions":
+    parameters:
+    - "$ref": "#/components/parameters/FeedbackInstitution"
+    post:
+      operationId: submitInstitutionReportImport
+      description: 重新核对本机构的最新实施计划，计划已通过时仅凭报告原件提交初审。
+      requestBody:
+        "$ref": "#/components/requestBodies/MatchedReportUpload"
+      responses:
+        '201':
+          description: 原件及初审提交已保存，相同请求标识和内容重试返回原记录。
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Mutation"
+        default:
+          "$ref": "#/components/responses/Error"
   "/institution/reports/{id}":
     parameters:
     - "$ref": "#/components/parameters/FeedbackInstitution"
@@ -2887,6 +3078,76 @@ paths:
                 "$ref": "#/components/schemas/Precheck"
         default:
           "$ref": "#/components/responses/Error"
+  "/filings/{id}/prechecks/{jobId}/issues":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listFilingAuditIssues
+      parameters:
+      - {name: offset, in: query, schema: {type: integer, minimum: 0}}
+      responses:
+        '200':
+          description: 任务的逐条发现和对应人工意见
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [materialRevision, available, items]
+                properties:
+                  materialRevision: {type: integer, format: int64, minimum: 0}
+                  available: {type: boolean}
+                  items: {type: array, items: {$ref: "#/components/schemas/FilingAuditIssue"}}
+                  nextOffset: {type: integer, minimum: 1}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      operationId: addFilingAuditIssue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [materialRevision, ruleId, attachmentId, location, message]
+              properties:
+                materialRevision: {type: integer, format: int64, minimum: 0}
+                ruleId: {type: string}
+                attachmentId: {type: string, format: uuid}
+                location: {type: string, minLength: 1, maxLength: 300}
+                message: {type: string, minLength: 1, maxLength: 2000}
+                field: {type: string, maxLength: 100}
+                subject: {type: string, maxLength: 240}
+      responses:
+        '201':
+          description: 监管员补录的问题
+          content: {application/json: {schema: {$ref: "#/components/schemas/FilingAuditIssue"}}}
+        default: {$ref: "#/components/responses/Error"}
+  "/filings/{id}/prechecks/{jobId}/issues/{issueId}/review":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: issueId, in: path, required: true, schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
+    put:
+      operationId: reviewFilingAuditIssue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [materialRevision, expectedVersion, decision]
+              properties:
+                materialRevision: {type: integer, format: int64, minimum: 0}
+                expectedVersion: {type: integer, format: int64, minimum: 0}
+                decision: {type: string, enum: [confirmed, dismissed, checked]}
+                remark: {type: string, maxLength: 2000}
+      responses:
+        '200':
+          description: 保存后的问题和意见
+          content: {application/json: {schema: {$ref: "#/components/schemas/FilingAuditIssue"}}}
+        default: {$ref: "#/components/responses/Error"}
   "/filings/{id}/prechecks/{jobId}":
     parameters:
     - name: id
@@ -3272,6 +3533,42 @@ paths:
         required: false
         schema:
           type: string
+  "/implementations/cooldown-settings":
+    get:
+      operationId: readImplementationCooldownSettings
+      description: 系统管理员在监管端读取全局实施报备审批冷却设置。
+      responses:
+        '200':
+          description: 当前冷却设置
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ImplementationCooldownSettings"
+        default:
+          "$ref": "#/components/responses/Error"
+    put:
+      operationId: updateImplementationCooldownSettings
+      description: 系统管理员保存用于之后人工退回的天数。已生效的冷却继续使用原截止时间。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [days, expectedVersion]
+              properties:
+                days: {type: integer, minimum: 1, maximum: 365}
+                expectedVersion: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200':
+          description: 保存后的冷却设置
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ImplementationCooldownSettings"
+        default:
+          "$ref": "#/components/responses/Error"
   "/implementations/quota":
     get:
       operationId: getImplementationQuota
@@ -3392,7 +3689,8 @@ paths:
         format: uuid
     post:
       operationId: actOnImplementation
-      description: 初终审须由不同账号完成。旧记录缺少可信审核身份时可填写原因并重新初审。
+      summary: 受理实施报备，或一次办结待审核报备
+      description: 受理后自动预检，明确不一致时返回待补正状态并保存回执。初终审须由不同账号完成。旧记录缺少可信审核身份时可填写原因并重新初审。
       responses:
         '200':
           description: 业务操作结果
@@ -3417,7 +3715,6 @@ paths:
                   - accept
                   - approve
                   - return_for_correction
-                  - restart_initial
                   - withdraw
                   - archive
                 expectedVersion:
@@ -4175,22 +4472,26 @@ paths:
     post:
       operationId: startReportExtraction
       responses:
-        '422': {description: 报告格式无效、材料超限或提取超时。}
-        '503': {description: 本地 PDF 或 OCR 不可用，或提取任务繁忙。}
-        '201':
-          description: 业务操作结果
+        '200':
+          description: 正文附件已有提取结果
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ReportExtraction"
+        '202':
+          description: 任务已排队或仍在后台执行
+          headers:
+            Location:
+              description: 当前报告附件的任务状态地址
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ReportExtractionJob"
+        '415': {description: 附件不是受支持的测评报告正文。}
         default:
           "$ref": "#/components/responses/Error"
-        '200':
-          description: 业务操作结果
-          content:
-            application/json:
-              schema:
-                "$ref": "#/components/schemas/ReportExtraction"
     patch:
       operationId: confirmReportExtraction
       responses:
@@ -4237,6 +4538,34 @@ paths:
               required:
               - expectedVersion
               - changes
+
+  "/reports/{id}/attachments/{attachmentId}/extraction/job":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: attachmentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: getReportExtractionJob
+      responses:
+        '200':
+          description: 当前正文附件的提取状态，成功后可读取提取结果
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ReportExtractionJob"
+        '404':
+          "$ref": "#/components/responses/Error"
+        default:
+          "$ref": "#/components/responses/Error"
 
   "/hazards":
     get:
@@ -6995,6 +7324,7 @@ paths:
     - "$ref": "#/components/parameters/ReviewOrganization"
     post:
       operationId: operatorSubmitFiling
+      summary: 提交自主首报或重新提交已确认撤回的自主首报
       responses:
         '200':
           description: 业务操作结果
@@ -7032,6 +7362,11 @@ paths:
                 required:
                 - items
                 properties:
+                  requiredMaterials:
+                    type: array
+                    description: 当前备案首报的基础必传材料类别
+                    items:
+                      type: string
                   items:
                     type: array
                     items:
@@ -7040,6 +7375,9 @@ paths:
           "$ref": "#/components/responses/Error"
     post:
       operationId: operatorUploadFilingAttachment
+      description: 每个备案材料类别只保留一份有效文件，新文件校验通过后替换同类旧件。备案 ZIP 须包含备案表和定级报告。
+      parameters:
+      - "$ref": "#/components/parameters/MaterialUploadKind"
       responses:
         '201':
           description: 业务操作结果
@@ -7069,6 +7407,7 @@ paths:
                   - filing_form
                   - classification_report
                   - supporting
+                  - filing_package
   "/operator/filings/{id}/attachments/{attachmentId}":
     parameters:
     - name: id
@@ -9461,6 +9800,30 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/DirectoryEntry"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/directory/unit-areas":
+    get:
+      operationId: listDirectoryUnitAreas
+      summary: 列出与监管登录和衢州驾驶舱一致的单位区县选项
+      responses:
+        '200':
+          description: 标准区划编码、存储名称与显示标签
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [code, name, label]
+                      properties:
+                        code: {type: string}
+                        name: {type: string}
+                        label: {type: string}
         default:
           "$ref": "#/components/responses/Error"
   "/directory/options":
@@ -11946,6 +12309,25 @@ components:
       in: cookie
       name: grade_business_session
   requestBodies:
+    MatchedReportUpload:
+      required: true
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [requestId, implementationId, file]
+            properties:
+              requestId: {type: string, format: uuid}
+              implementationId: {type: string, format: uuid}
+              assessmentPersonId:
+                type: string
+                format: uuid
+                description: 可选的本机构测评人员。
+              file:
+                type: string
+                format: binary
+                description: 20 MiB 内的 PDF 或 DOCX，文件名使用单位名称+系统名称。
     MaterialCaseVersion:
       required: true
       description: 用提交操作时看到的报告版本防止误删已经流转的记录。
@@ -12813,6 +13195,13 @@ components:
               type: boolean
             override:
               type: boolean
+    ImplementationCooldownSettings:
+      type: object
+      additionalProperties: false
+      required: [days, version]
+      properties:
+        days: {type: integer, minimum: 1, maximum: 365, default: 15}
+        version: {type: integer, format: int64, minimum: 1}
     ImplementationPrecheck:
       type: object
       additionalProperties: false
@@ -12852,18 +13241,6 @@ components:
                 - unavailable
               message:
                 type: string
-              evidence:
-                type: object
-                additionalProperties: false
-                required:
-                - attachmentId
-                - fileName
-                properties:
-                  attachmentId:
-                    type: string
-                    format: uuid
-                  fileName:
-                    type: string
     SupervisionBatchCriteria:
       type: object
       additionalProperties: false
@@ -14258,19 +14635,19 @@ components:
       type: object
       additionalProperties: false
       required:
-      - number
       - filingId
-      - risk
       - expectedVersion
       properties:
         assessmentPersonId: {type: string, format: uuid}
         number:
           type: string
+          description: 省略时保留原报告编号。
         filingId:
           type: string
           format: uuid
         risk:
           type: string
+          description: 省略时保留原等级测评结论。
           enum:
           - low
           - medium
@@ -16003,6 +16380,15 @@ components:
         acknowledgedAt:
           type: string
           format: date-time
+    InstitutionReportImplementation:
+      type: object
+      properties:
+        implementationId: {type: string, format: uuid}
+        filingNumber: {type: string}
+        planStatus: {type: string}
+        plannedStart: {type: string, format: date}
+        plannedEnd: {type: string, format: date}
+        createdAt: {type: string, format: date-time}
     InstitutionReport:
       type: object
       additionalProperties: false
@@ -16034,6 +16420,7 @@ components:
         risk:
           type: string
           enum:
+          - ''
           - low
           - medium
           - high
@@ -16062,13 +16449,21 @@ components:
             - assessment_conclusion
             - issues_recommendations
             - cover_basic_statement
-          minItems: 5
+          minItems: 1
           maxItems: 5
         filingId:
           type: string
           format: uuid
         filingNumber:
           type: string
+        implementationId:
+          type: string
+          format: uuid
+        filingAssociationLocked:
+          type: boolean
+          description: 监管批量上传时按文件名匹配的备案须保留。
+        implementationPlan:
+          "$ref": "#/components/schemas/InstitutionReportImplementation"
         organizationName:
           type: string
         assessmentOrg:
@@ -16783,8 +17178,6 @@ components:
           type: integer
           format: int64
           minimum: 1
-        reviewBlockReason:
-          type: string
         allowedActions:
           type: array
           items:
@@ -17469,6 +17862,18 @@ components:
       required:
       - fields
       - version
+    ReportExtractionJob:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      properties:
+        status:
+          type: string
+          enum: [queued, running, succeeded, failed]
+        failure:
+          description: 仅在提取失败时返回，失败后可重新提交该附件
+          "$ref": "#/components/schemas/Error"
     Status:
       type: string
       enum:
@@ -17645,6 +18050,11 @@ components:
         uploadedAt:
           type: string
           format: date-time
+        coversKinds:
+          type: array
+          description: 服务端已校验的备案材料包可覆盖的基础必传类别，其他附件省略
+          items:
+            type: string
     OperatorFilingInput:
       type: object
       additionalProperties: false
@@ -17844,6 +18254,9 @@ components:
           type: string
           enum: [queued, running, succeeded, failed]
           description: 监管端备案列表中当前材料和规则版本的预审任务状态，未发起时省略
+        industryType:
+          type: string
+          description: 监管端备案列表中当前材料和规则版本的完成批次所核实的行业类别，未确认时省略。
         version:
           type: integer
           minimum: 1
@@ -18031,7 +18444,6 @@ components:
       - systemName
       - organizationName
       - assessmentOrg
-      - risk
       - status
       - filingId
       - version
@@ -18067,6 +18479,10 @@ components:
         filingId:
           type: string
           format: uuid
+        implementationId: {type: string, format: uuid}
+        filingAssociationLocked:
+          type: boolean
+          description: 监管批量上传时按文件名匹配的备案须保留。
         version:
           type: integer
           format: int64
@@ -18090,7 +18506,7 @@ components:
             - assessment_conclusion
             - issues_recommendations
             - cover_basic_statement
-          minItems: 5
+          minItems: 1
           maxItems: 5
     Precheck:
       type: object
@@ -18136,20 +18552,57 @@ components:
         checkSource:
           type: string
           enum: [deepseek, local_rules]
+        industryType:
+          type: string
+          description: 本次 AI 预审核对备案表原件后确认的行业类别，未确认时省略。
+        coverage:
+          type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status: {type: string, enum: [complete, partial, unknown]}
+            gaps:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [reason]
+                properties:
+                  attachmentId: {type: string, format: uuid}
+                  fileName: {type: string}
+                  location: {type: string}
+                  reason: {type: string}
         fallbackReason:
           type: string
-          description: DeepSeek 未能使用时，本次已完成本地规则审核的原因
+          description: 部分终审结果已保留或本次已执行本地规则时的说明
         progressStage:
           type: string
           description: 预审执行中的当前阶段
-          enum: [materials, deepseek, deepseek_summary, local_rules, fallback]
+          enum: [materials, deepseek, deepseek_compare, deepseek_vision, deepseek_summary, local_rules, fallback]
+        stageStartedAt:
+          type: string
+          format: date-time
+          description: 当前排队或执行阶段的开始时间
+        stageDurationsMs:
+          type: object
+          description: 已结束阶段的实际耗时，单位毫秒
+          additionalProperties: false
+          properties:
+            queued: {type: integer, minimum: 0}
+            materials: {type: integer, minimum: 0}
+            deepseek: {type: integer, minimum: 0}
+            deepseek_compare: {type: integer, minimum: 0}
+            deepseek_vision: {type: integer, minimum: 0}
+            deepseek_summary: {type: integer, minimum: 0}
+            local_rules: {type: integer, minimum: 0}
+            fallback: {type: integer, minimum: 0}
         materialReviewTotal:
           type: integer
           minimum: 1
           description: 当前批次要逐份审核的材料数，归档按可读取的成员分别审核
         materialReviews:
           type: array
-          description: 当前批次已处理的逐份记录
+          description: 当前批次的逐件状态及可用的规则组进度
           items:
             type: object
             additionalProperties: false
@@ -18157,21 +18610,71 @@ components:
             properties:
               attachmentId: {type: string, format: uuid}
               fileName: {type: string}
-              status: {type: string, enum: [reviewed, unreadable, failed]}
+              status: {type: string, enum: [pending, reviewing, retrying, reviewed, unreadable, failed]}
+              failureReason: {type: string}
               failedChecks: {type: integer, minimum: 1}
               manualChecks: {type: integer, minimum: 1}
+              activeGroup: {type: string, description: 当前独立审核的规则组}
+              completedRules: {type: integer, minimum: 0, maximum: 11}
+              totalRules: {type: integer, minimum: 1, maximum: 11}
         recommendation:
           type: object
-          description: 当前材料版本的预审审核建议
-          required: [action]
+          description: 当前材料版本的预审结论及建议
+          required: [action, summary, ruleCounts, confirmedIssueCount, pendingIssueCount]
           properties:
             action: {type: string, enum: [correct, manual_review, pass]}
+            summary: {type: string, description: 概括已确认的缺项或差异与待核事项}
             missingMaterials: {type: array, items: {type: string}}
             failedChecks: {type: array, items: {type: string}}
             manualChecks: {type: array, items: {type: string}}
             incomplete: {type: boolean}
+            ruleCounts:
+              type: object
+              description: 按最终状态分类的规则数量，已判定包括通过与不通过，覆盖缺口另列
+              required: [verified, pending, notApplicable, withoutResult]
+              properties:
+                verified: {type: integer, minimum: 0}
+                pending: {type: integer, minimum: 0}
+                notApplicable: {type: integer, minimum: 0}
+                withoutResult: {type: integer, minimum: 0}
+            confirmedIssueCount: {type: integer, minimum: 0, description: 去重后的已确认独立问题数}
+            pendingIssueCount: {type: integer, minimum: 0, description: 去重后的独立待核事项数，覆盖缺口另列}
         failure:
           type: string
+    FilingAuditIssue:
+      type: object
+      required: [issueId, kind, status, message, source]
+      properties:
+        issueId: {type: string, pattern: '^[a-f0-9]{64}$'}
+        ruleId: {type: string}
+        code: {type: string}
+        field: {type: string}
+        subject: {type: string}
+        place: {type: string}
+        kind: {type: string}
+        status: {type: string, enum: [confirmed, pending]}
+        message: {type: string}
+        source: {type: string, enum: [local_rules, deepseek, summary, coverage, human]}
+        evidence:
+          type: array
+          items:
+            type: object
+            required: [attachmentId, fileName, location, quote]
+            properties:
+              attachmentId: {type: string}
+              fileName: {type: string}
+              location: {type: string}
+              quote: {type: string}
+              kind: {type: string}
+        review:
+          type: object
+          required: [decision, remark, version, reviewer, reviewedAt]
+          properties:
+            decision: {type: string, enum: [confirmed, dismissed, checked]}
+            remark: {type: string}
+            version: {type: integer, format: int64, minimum: 1}
+            reviewer: {type: string}
+            reviewedAt: {type: string, format: date-time}
     FilingMaterialCheck:
       type: object
       required: [ruleId, status, message]
@@ -18179,6 +18682,9 @@ components:
         ruleId: {type: string}
         status: {type: string, enum: [pass, fail, manual, not_applicable]}
         message: {type: string}
+        crossMaterial:
+          type: boolean
+          description: 已引用并核验备案表与定级报告双方原文的跨材料矛盾
         evidence:
           type: array
           items:

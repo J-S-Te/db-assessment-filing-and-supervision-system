@@ -92,12 +92,14 @@ func allowed(actor Principal, pattern string) bool {
 	}
 }
 
-// regulatorAllowed 只开放已经接通辖区筛选的业务接口和共享知识条目。
+// regulatorAllowed 用途为开放已接通辖区筛选的业务接口和共享知识条目。
 // 参数 method、path 为实际匹配的接口方法和路径。
 // 返回值 确认具备辖区校验或属于共享知识数据时为真。
 func regulatorAllowed(method, path string) bool {
 	switch method + " " + strings.TrimPrefix(path, "/api/v1") {
 	case "PUT /filings/{id}/prechecks/review/{ruleId}",
+		"PUT /filings/{id}/prechecks/{jobId}/issues/{issueId}/review",
+		"POST /filings/{id}/prechecks/{jobId}/issues",
 		"POST /filings/{id}/review-actions",
 		"POST /filings/{id}/prechecks",
 		"POST /filings/{id}/withdrawal/decision",
@@ -120,6 +122,7 @@ func regulatorAllowed(method, path string) bool {
 		return true
 	case "GET /filings", "GET /filings/{id}", "GET /filings/{id}/review-history",
 		"GET /filings/{id}/prechecks/{jobId}", "GET /filings/{id}/prechecks/review",
+		"GET /filings/{id}/prechecks/{jobId}/issues",
 		"GET /filings/{id}/withdrawal",
 		"GET /reports", "GET /reports/{id}", "GET /reports/{id}/review-history",
 		"GET /filings/{id}/attachments", "GET /filings/{id}/attachments/{attachmentId}",
