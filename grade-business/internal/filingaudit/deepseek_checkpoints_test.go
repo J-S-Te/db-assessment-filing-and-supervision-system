@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -344,21 +345,50 @@ func TestCheckpointIdentity(t *testing.T) {
 // 返回值 无。
 func TestCheckpointRejectsInvalidEvidence(t *testing.T) {
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		writeBatchCompletion(w, "S1", "这段文字不在原件中")
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		request, _ := readGroupFixture(t, raw)
+		items := make([]aiItem, 0, len(request.Rules))
+		for _, rule := range request.Rules {
+			item := aiItem{RuleID: rule.ID, Status: "manual", Message: "需人工核实"}
+			if rule.ID == "object_number" {
+				item.Status, item.Message = "pass", "原件已核对"
+				item.Evidence = []aiCitation{{SourceID: "S1", Quote: "这段文字不在原件中"}}
+			}
+			items = append(items, item)
+		}
+		body, err := json.Marshal(map[string][]aiItem{"items": items})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, body)
 	}))
 	defer server.Close()
 	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
 	model.endpoint = server.URL
 	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
 	for range 2 {
+		before := calls.Load()
 		result, err := model.AssessWithCheckpoints(t.Context(), checkpointDocuments()[:1], Unit{}, nil, store)
-		if err != nil || len(result.Checks) != 11 || result.Checks[0].Status != "manual" {
-			t.Fatalf("无效引文应转人工核验：%+v，%v", result, err)
+		if !errors.Is(err, ErrSummaryIncomplete) || len(result.Checks) != len(Rules()) ||
+			result.Checks[0].Status != "manual" || len(result.Checks[0].Evidence) != 0 {
+			t.Fatalf("无法恢复的无效引文应留下待核项和原有规则结果：%+v，%v", result, err)
+		}
+		if calls.Load() <= before {
+			t.Fatal("存在未完成规则时不应命中整批缓存")
 		}
 	}
-	if calls.Load() != 4 || len(store.results) != 0 {
-		t.Fatalf("无效引文不应写入复用结果：调用 %d，缓存 %d", calls.Load(), len(store.results))
+	for _, cached := range store.results {
+		for _, check := range cached.Checks {
+			if check.RuleID == "object_number" || check.Message == invalidEvidenceMessage {
+				t.Fatalf("无效引文对应的规则不应写入检查点：%+v", check)
+			}
+		}
 	}
 }

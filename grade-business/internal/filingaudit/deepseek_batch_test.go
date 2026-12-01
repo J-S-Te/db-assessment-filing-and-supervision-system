@@ -56,7 +56,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 	const partlyFilled = "安全主管部门为合成安全管理部，直接负责的主管人员为XXX。"
 	const unused = "从未被引用的正文"
 	const outsideScopeText = "范围外附件的合成正文"
-	var calls, documents atomic.Int32
+	var calls, documents, windows atomic.Int32
 	bothStarted := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
@@ -72,11 +72,12 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			return
 		}
 		n := calls.Add(1)
-		if n == 3 && len(input.Messages) == 4 {
+		if len(input.Messages) == 4 {
 			instructions := string(input.Messages[0].Content)
 			history := string(input.Messages[2].Content)
 			next := string(input.Messages[3].Content)
-			if input.Messages[2].Role != "assistant" || input.Messages[3].Role != "user" ||
+			if n != 4 || windows.Load() != 1 ||
+				input.Messages[2].Role != "assistant" || input.Messages[3].Role != "user" ||
 				!strings.Contains(instructions, "comparisons") || !strings.Contains(history, reportText) ||
 				!strings.Contains(next, formText) || !strings.Contains(next, reportText) {
 				t.Error("定级报告续审缺少已核验的上轮结果或备案表出处")
@@ -91,6 +92,14 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 		}
 		payload := string(input.Messages[1].Content)
 		instructions := string(input.Messages[0].Content)
+		if strings.Contains(payload, `\"window\"`) {
+			windows.Add(1)
+			if n != 3 || !strings.Contains(payload, reportText) || strings.Contains(payload, formText) {
+				t.Error("截断的报告应先独立补查原文分段，再跨材料续审")
+			}
+			writeScopedFixture(w, documentRules(report), false)
+			return
+		}
 		if strings.Contains(payload, outsideScopeText) || strings.Contains(payload, "范围外合成附件") ||
 			strings.Contains(payload, "专家意见") {
 			t.Error("模型请求不得携带范围外附件或要求审核其内容")
@@ -187,7 +196,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			}
 			writeBatchCompletion(w, "S1", reportText)
 		case strings.Contains(payload, "fileReviews"):
-			if n != 4 || input.ReasoningEffort != "low" {
+			if n != 5 || input.ReasoningEffort != "low" {
 				t.Errorf("终审必须最后请求并默认使用 low，实际第 %d 次、%q", n, input.ReasoningEffort)
 			}
 			if !strings.Contains(payload, formText) || !strings.Contains(payload, reportText) ||
@@ -246,8 +255,8 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 		form, {Kind: "supporting", FileName: "范围外合成附件.pdf"}, report,
 	}, Unit{Name: filingUnit}, nil)
 	results := batch.Checks
-	if err != nil || calls.Load() != 4 || len(results) != 11 {
-		t.Fatalf("需要两次单件审核及一次终审，实际调用 %d 次，结果 %d，错误 %v", calls.Load(), len(results), err)
+	if err != nil || calls.Load() != 5 || len(results) != len(Rules()) {
+		t.Fatalf("应完成两份单件、原文分段、续审和终审，实际调用 %d 次，结果 %d，错误 %v", calls.Load(), len(results), err)
 	}
 	if len(batch.Materials) != 2 || batch.Materials[0].AttachmentID != "form-id" ||
 		batch.Materials[1].AttachmentID != "report-id" {
@@ -351,7 +360,7 @@ func writeBatchCompletion(w http.ResponseWriter, source, quote string) {
 	items := make([]aiItem, 0, len(Rules()))
 	for _, rule := range Rules() {
 		item := aiItem{RuleID: rule.ID, Status: "manual", Message: "需人工核实"}
-		if rule.ID == "object_number" {
+		if rule.ID == "object_number" && source != "" && quote != "" {
 			item.Status, item.Message, item.Evidence = "pass", "原件已核对", []aiCitation{{SourceID: source, Quote: quote}}
 		}
 		items = append(items, item)

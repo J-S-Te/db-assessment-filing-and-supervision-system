@@ -115,7 +115,7 @@ func waitBatchCheck(t *testing.T, service *Service, filing, job string) {
 			t.Fatal(err)
 		}
 		if result.Status == "succeeded" {
-			if len(result.Checks) != 1 || result.Checks[0].Message != filing {
+			if len(result.Checks) != len(filingaudit.Rules()) || result.Checks[0].Message != filing {
 				t.Fatalf("批次结果与备案不符：%+v", result)
 			}
 			return
