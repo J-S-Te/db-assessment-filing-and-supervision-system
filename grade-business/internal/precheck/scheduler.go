@@ -97,7 +97,7 @@ func (s *Service) claimFiling(ctx context.Context, filing string) (filingClaim, 
 	run := &claim.run
 	err = tx.QueryRow(ctx, claimPrecheckSQL, maxPrecheckAttempts, int(run.lease.Seconds()), filing).
 		Scan(&run.job, &run.filing, &run.revision, &run.claim, &claim.materials, &claim.rules,
-			&run.policy, &run.force, &claim.durations, &run.attempt)
+			&run.policy, &run.force, &claim.durations)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return claim, err
 	}
@@ -125,7 +125,8 @@ func (s *Service) releaseStoppedReview(ctx context.Context, run *aiExecution) {
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	_, err := s.pool.Exec(releaseCtx, `UPDATE filing_prechecks SET attempt=GREATEST(0,attempt-1),
-		claim_token=NULL,lease_until=statement_timestamp(),progress_started_at=NULL,progress_observed_at=NULL,
+		claim_token=NULL,lease_until=statement_timestamp(),progress_stage='',progress_started_at=NULL,
+		progress_observed_at=NULL,
 		fallback_reason='服务重启，等待自动续审',
 		stage_durations_ms=`+stageDurationsThroughSQL("statement_timestamp()")+`
 		`+currentPrecheckClaim,

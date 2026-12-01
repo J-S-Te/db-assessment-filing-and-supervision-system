@@ -213,7 +213,7 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	}
 }
 
-// assertOperatorFilingWithoutInstitution 验证无机构首报、补正及后续变更和注销。
+// assertOperatorFilingWithoutInstitution 用途 验证无机构首报、补正及后续变更和注销。
 // 参数 t、handler 为隔离测试与实际路由，四个 Cookie 为已完成登录的业务角色。
 // 返回值 无，任一步未进入预期状态或发生机构串读时测试失败。
 func assertOperatorFilingWithoutInstitution(t *testing.T, handler http.Handler,
@@ -247,14 +247,16 @@ func assertOperatorFilingWithoutInstitution(t *testing.T, handler http.Handler,
 	decision["decision"], decision["expectedVersion"] = "approve", draft.Version+6
 	delete(decision, "comment")
 	hit(regulator, "POST", review, decision, 200)
-	decision["filingNumber"], decision["expectedVersion"] = "BA-ACCESS-OPTIONAL", draft.Version+7
+	decision["expectedVersion"] = draft.Version + 7
+	decision["filingIndustry"] = "其他"
 	hit(regulator, "POST", review, decision, 200)
 	var detail struct {
 		Number, Status, AssessmentOrg string
 		AssessmentOrgOptional         bool
 	}
 	body = hit(operator, "GET", local, nil, 200).Body.Bytes()
-	if err := json.Unmarshal(body, &detail); err != nil || detail.Number != "BA-ACCESS-OPTIONAL" ||
+	if err := json.Unmarshal(body, &detail); err != nil || len(detail.Number) != 17 ||
+		!strings.HasPrefix(detail.Number, "33080099") ||
 		detail.Status != "approved" || detail.AssessmentOrg != "" || !detail.AssessmentOrgOptional {
 		t.Fatalf("无测评机构的首报终审结果错误：%s", body)
 	}
@@ -382,12 +384,12 @@ func assertOperatorFilingNotice(t *testing.T, hit requestAccess, operator *http.
 	t.Fatalf("运营者未收到单据 %s 的 %s 通知", id, state)
 }
 
-// assertOperatorFilingWorkflow 通过已登录的三端角色执行从首报到正式回执的完整流程。
+// assertOperatorFilingWorkflow 用途 通过三端会话验证首报、核实行业和正式回执。
 // 参数 t、handler 为隔离测试会话和真实路由，admin、regulator、institution、operator 为四种角色会话。
-// 返回值 无。
+// 返回值 终审通过的同一备案标识，供后续跨角色办理。
 func assertOperatorFilingWorkflow(t *testing.T, handler http.Handler,
 	admin, regulator, institution, operator *http.Cookie,
-) {
+) string {
 	t.Helper()
 	hit := accessRequest(t, handler)
 	const collection = "/api/v1/operator/filings"
@@ -413,40 +415,42 @@ func assertOperatorFilingWorkflow(t *testing.T, handler http.Handler,
 	if !strings.Contains(receipt, "当前备案编号：待分配") {
 		t.Fatalf("送审回执未显示待分配: %s", receipt)
 	}
-	checkFilingNumberReview(t, hit, review, draft.ID, draft.Version+3, admin, regulator, institution, operator)
+	number := checkFilingNumberReview(t, hit, review, draft.ID, draft.Version+3, admin, institution, operator)
 	receipt = hit(operator, "GET", local+"/receipt", nil, 200).Body.String()
-	if !strings.Contains(receipt, "审核通过回执") || !strings.Contains(receipt, "当前备案编号：BA-ACCESS-001") {
+	if !strings.Contains(receipt, "审核通过回执") || !strings.Contains(receipt, "当前备案编号："+number) {
 		t.Fatalf("最终回执未显示已分配编号: %s", receipt)
 	}
+	return draft.ID
 }
 
-// checkFilingNumberReview 核对管理端分配时点、角色权限以及审批后的用户可见状态。
+// checkFilingNumberReview 用途 核对管理端行业核实、正式发号和审批后的运营者可见状态。
 // 参数 t、hit 为测试与请求入口，path、id、version 为送审记录，各 Cookie 代表已登录角色。
-// 返回值 无。
+// 返回值 终审分配的正式备案编号。
 func checkFilingNumberReview(t *testing.T, hit requestAccess, path, id string, version int64,
-	admin, regulator, institution, operator *http.Cookie,
-) {
+	admin, institution, operator *http.Cookie,
+) string {
 	t.Helper()
-	decision := map[string]any{"decision": "approve", "expectedVersion": version, "filingNumber": "BA-ACCESS-001"}
+	decision := map[string]any{"decision": "approve", "expectedVersion": version, "filingIndustry": "其他"}
 	hit(operator, "POST", path, decision, 403)
 	verifyInstitutionReviewAction(t, hit(institution, "GET", "/api/v1/institution/filings/"+id, nil, 200))
 	hit(institution, "POST", "/api/v1/institution/filings/"+id+"/review-actions", decision, 400)
-	delete(decision, "filingNumber")
+	delete(decision, "filingIndustry")
 	hit(institution, "POST", "/api/v1/institution/filings/"+id+"/review-actions", decision, 200)
 	decision["expectedVersion"] = version + 1
 	hit(institution, "POST", "/api/v1/institution/filings/"+id+"/review-actions", decision, 409)
 	missing := hit(admin, "POST", path, decision, 400).Body.String()
-	if !strings.Contains(missing, "filing_number_required") {
-		t.Fatalf("终审缺少编号的错误不符: %s", missing)
+	if !strings.Contains(missing, "filing_industry_unverified") {
+		t.Fatalf("终审缺少已核实行业的错误不符: %s", missing)
 	}
-	decision["filingNumber"] = "BA-ACCESS-001"
+	decision["filingIndustry"] = "其他"
 	hit(admin, "POST", path, decision, 200)
 	var detail struct{ Number, Status string }
 	body := hit(operator, "GET", "/api/v1/operator/filings/"+id, nil, 200).Body.Bytes()
-	if err := json.Unmarshal(body, &detail); err != nil || detail.Number != "BA-ACCESS-001" ||
-		detail.Status != "approved" {
+	if err := json.Unmarshal(body, &detail); err != nil || detail.Status != "approved" ||
+		!strings.HasPrefix(detail.Number, "33080099") || len(detail.Number) != 17 {
 		t.Fatalf("运营者详情未同步最终编号和审批状态: %s", body)
 	}
+	return detail.Number
 }
 
 // verifyInstitutionReviewAction 核对机构待初审详情向机构席位声明可执行的初审动作。

@@ -9,11 +9,16 @@ import (
 // 参数 rule、finding、index 为规则、单条发现及本轮证据。
 // 返回值 校正后的发现及是否已经核对。
 func scopedFilingFinding(rule string, finding reviewFinding, index map[string]preparedSource) (reviewFinding, bool) {
+	if verified, ok := verifyFilingDetailFact(rule, finding, index); ok {
+		return verified, true
+	}
 	switch rule {
 	case "filing_certificate":
 		return verifyFilingCertificateFact(finding, index)
 	case "business_description":
 		return verifyServiceAudienceFact(finding, index)
+	case filingObjectField:
+		return verifyFilingObjectFact(finding, index)
 	default:
 		return verifyFilingFact(rule, finding, index)
 	}
@@ -23,6 +28,9 @@ func scopedFilingFinding(rule string, finding reviewFinding, index map[string]pr
 // 参数 finding 为模型发现，index 为此次审核的可用证据。
 // 返回值 已按原件限定的结论及是否找到原件依据。
 func verifyFilingCertificateFact(finding reviewFinding, index map[string]preparedSource) (reviewFinding, bool) {
+	if finding, ok := verifyCloudCertificateImage(finding, index); ok {
+		return finding, true
+	}
 	technology, field, ok := strings.Cut(finding.Field, "_")
 	if !ok || technology != "cloud" && technology != "bigdata" {
 		return finding, false
@@ -44,7 +52,7 @@ func verifyFilingCertificateFact(finding reviewFinding, index map[string]prepare
 		if !hasReadableCertificate(index, technology, finding.Evidence) {
 			finding.Kind = "pending"
 			finding.Source, finding.Evidence = "local_rules", refs
-			finding.Text = refs[0].Quote + "图片内容及平台归属待核实。"
+			finding.Text = "备案表表四大数据平台备案证明已附图，图中关键信息需人工复核。"
 			return finding, true
 		}
 	}
@@ -197,10 +205,124 @@ func guardFilingCertificateStatus(result Result, index map[string]preparedSource
 			_, choice := filingTechnologyChoice(index, technology, result.Evidence)
 			if choice != "no" && len(refs) != 0 && !hasReadableCertificate(index, technology, result.Evidence) {
 				result.Status = "manual"
-				result.Message = refs[0].Quote + "图片内容及平台归属待核实。"
+				result.Message = certificateImageReviewMessage(technology)
 				result.Evidence = mergeProvenIssues(result, Result{Evidence: refs}).Evidence
 			}
 		}
+	}
+	return result
+}
+
+// certificateImageReviewMessage 用途 说明已定位原图及人工核对内容。
+// 参数 technology 为对应证明的技术类别。
+// 返回值 单句待核对提示。
+func certificateImageReviewMessage(technology string) string {
+	if technology == "cloud" {
+		return "备案表表四云平台备案证明已附图，图中关键信息需人工复核。"
+	}
+	return "备案表表四大数据平台备案证明已附图，图中关键信息需人工复核。"
+}
+
+// verifyCloudCertificateImage 用途 用实际附图校正关于缺图、模糊和无法比对的意见。
+// 参数 finding、index 为单条意见及本轮的原件、已批准图像观察。
+// 返回值 已附图的可定位结论及是否归入云证明图像核查。
+func verifyCloudCertificateImage(finding reviewFinding, index map[string]preparedSource) (reviewFinding, bool) {
+	if cloudImageClaim(finding.Text) == "" && finding.Field != "cloud_certificate_presence" && finding.Field != "cloud_certificate_content" {
+		return finding, false
+	}
+	refs := filingCertificateImages(index, "cloud", finding.Evidence)
+	if len(refs) == 0 {
+		return finding, false
+	}
+	if hasReadableCertificate(index, "cloud", finding.Evidence) {
+		if finding.Field == "cloud_certificate_presence" {
+			return checkedCertificateFact(finding, refs), true
+		}
+		return finding, false
+	}
+	finding.Field, finding.Kind, finding.Source = "cloud_certificate_content", "pending", "local_rules"
+	finding.Text, finding.Evidence = certificateImageReviewMessage("cloud"), refs
+	return finding, true
+}
+
+// cloudImageClaim 用途 识别同一云证明图像的提供、清晰度及原件可读性问题。
+// 参数 text 为模型或前序审核的逐条说明。
+// 返回值 可独立核验的云证明图像字段标识。
+func cloudImageClaim(text string) string {
+	if standaloneCertificateTechnology(text) == "cloud" &&
+		containsOne(text, []string{"备案证明", "平台备案编号"}) &&
+		containsOne(text, []string{"图片", "图像", "附图", "模糊", "未提供", "缺少", "未附", "无法核清"}) {
+		return "cloud_certificate_content"
+	}
+	return ""
+}
+
+// isUnusedBigDataIssue 用途 识别大数据采用条件覆盖的专属检查。
+// 参数 rule、field、text 为审核项、字段及意见文字。
+// 返回值 仅涉及大数据专属分支时为真。
+func isUnusedBigDataIssue(rule, field, text string) bool {
+	switch rule {
+	case "filing_certificate", "assets", "carried_data":
+		if strings.HasPrefix(field, "bigdata_") {
+			return true
+		}
+		if standaloneCertificateTechnology(text) != "bigdata" {
+			return false
+		}
+		return rule == "filing_certificate" ||
+			containsOne(text, []string{"大数据应用场景", "大数据平台", "大数据系统组成", "大数据出境", "大数据技术"})
+	default:
+		return false
+	}
+}
+
+// guardUnusedBigData 用途 在表四明确未采用大数据时跳过该技术独立检查。
+// 参数 result、index 为审核结果及同轮可定位的原件。
+// 返回值 保留仍适用的云端及其他审核结果。
+func guardUnusedBigData(result Result, index map[string]preparedSource) Result {
+	switch result.RuleID {
+	case "filing_certificate", "assets", "carried_data":
+	default:
+		return result
+	}
+	bigdata, choice := filingTechnologyChoice(index, "bigdata", result.Evidence)
+	if choice != "no" {
+		return result
+	}
+	if result.RuleID == "filing_certificate" {
+		cloud, cloudChoice := filingTechnologyChoice(index, "cloud", result.Evidence)
+		if cloudChoice == "no" {
+			return Result{RuleID: result.RuleID, Status: "not_applicable", Evidence: slices.Concat(cloud, bigdata),
+				Message: "备案表表四明确未采用云计算和大数据，备案证明不适用。"}
+		}
+	}
+	result.findings = slices.DeleteFunc(slices.Clone(result.findings), func(finding reviewFinding) bool {
+		return isUnusedBigDataIssue(result.RuleID, finding.Field, finding.Text)
+	})
+	lines := protectionMessageLines(result.Message)
+	retained := slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
+		return isUnusedBigDataIssue(result.RuleID, "", line)
+	})
+	if len(retained) == len(lines) {
+		return result
+	}
+	if len(retained) == 0 {
+		result.Status = "manual"
+		result.Message = "待核对本项适用字段。"
+		if result.RuleID == "filing_certificate" {
+			result.Message = "待核对表四云计算备案证明的适用条件及可用原件。"
+		}
+		return result
+	}
+	result.Message = strings.Join(retained, "\n")
+	if result.Status == "fail" && !slices.ContainsFunc(result.findings, func(finding reviewFinding) bool {
+		return finding.Kind == "defect" || finding.Kind == "cross_defect"
+	}) && !slices.ContainsFunc(retained, func(line string) bool {
+		text := strings.TrimSpace(issueNumber.ReplaceAllString(line, ""))
+		return !skipIssueLine(text) && !protectionPendingLine(text) &&
+			!strings.HasPrefix(text, "待核实") && !strings.HasPrefix(text, "需人工")
+	}) {
+		result.Status = "manual"
 	}
 	return result
 }

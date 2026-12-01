@@ -20,11 +20,14 @@ JSON 示例：{"items":[{"ruleId":"protection_level","status":"manual","message"
 comparisons 的 status 只能是 match、conflict 或 unresolved。match 和 conflict 必须引用双方原文并说明对象和口径。
 不可把近似名称、不同角色、分项与最终等级或不同时间当成矛盾。关联不清用 unresolved。
 日期按同一对象和同一时间含义核对，仅对照双方明确记载的定级或实际投运日期。报告仅载建设年月、落款日期或未写本就无需在报告重复的日期时，保留备案表内日期核对结论。投入运行可早于定级。表三 04 定级时间和填表日期必须为同一公历日期，不同日期是 classification_date 的表内问题，并引用同一表三的两处实填日期。
+` + filingCoverDatesRule + `
 已证实的同口径等级冲突归为“前后不一致”。message 以“【前后不一致】”开头，直接指出具体材料、冲突位置及实际等级，紧接写明同一分项各处的实际值及依据。证据不足以确定应改哪一处时，并列有矛盾的各处。矩阵错标和正文、结论表、备案表的同一处矛盾合为一条。
+` + protectionGradeFrequencyRule + `
 按表二对象名称、表四云服务商或客户字段、报告 R02 定级范围及 R10 服务对象关联本次对象和角色。仅比较同一对象和同一职责。平台等级与业务系统等级分别对应各自对象。
 资产比较先区分部署范围、网络性质、云部署模式和数据存储平台。局域网、业务专网与公有云可并存。按表六 12 与 R04 核对同一数据的主库、备份等实际存储范围及用途。
 拓扑可读时按适用场景核对 R02 正文、图中的实际区域和平台名称、设备位置、跨界链路及边界控制点。图文矛盾逐处定位。没有可用图像依据时写“拓扑图无法核验，需人工进行图文对照”，不推定图未送检或原件缺图。
 业务描述优先读 businessSection 标记的三处正文字段。备案表是可能较简短的功能摘要，逐项确认 R03 承载业务支持的功能，再看 R10 系统服务是否概括对应的用途、服务对象和范围。表二 05 勾选 03 表明同时面向单位内部人员与社会公众。R03 与 R10 分别提及两类人群的内容可以互补。详略不同、合理同义和功能次序变化可为 match。明确相互排除才是 conflict，缺乏相应出处为 unresolved，并指出具体事项。
+` + filingServiceSelectionRule + filingDataCaptionRule + filingDataExchangeRule + filingDataResponsibilityRule + `
 备案表表一 08 联系人和报告 R05 直接负责的主管人员仅比对实际姓名，姓名相同时不因职务、部门称谓或证件号差异认定冲突。已定位到相应的表四证明栏附图时认定已附，另外核对内容。
 保留单件已确认的缺陷。需要修正上一轮时，说明新依据。只在有可定位观察且无需真实性确认的情况下使用视觉证据。`
 
@@ -164,7 +167,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	if err != nil {
 		return nil, err
 	}
-	useGroups, err := useGroupedReview(ctx, store, scope, isLongReport(file.doc))
+	useGroups, err := useGroupedReview(ctx, store, scope, groupInitialReview(file.doc))
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +206,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		checks, validationErr = validateFollowup(raw, sources, len(forms) > 0)
 		return hasInvalidReviewEvidence(checks), validationErr
 	})
-	if errors.Is(err, modelOutputLimit) {
+	if ctx.Err() == nil && (errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout)) {
 		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store)
 	}
 	if err != nil {
@@ -423,12 +426,17 @@ func mergeProvenIssues(primary, other Result) Result {
 	if other.Message != "" {
 		message := other.Message
 		if sameIssueMaterialScope(primary.Evidence, other.Evidence) {
-			lines := strings.Split(strings.TrimSpace(primary.Message), "\n")
+			seen := make(map[string]bool)
+			for _, line := range strings.Split(primary.Message, "\n") {
+				seen[auditIssueTextKey(line)] = true
+			}
 			var added []string
 			for _, line := range strings.Split(other.Message, "\n") {
 				line = strings.TrimSpace(line)
-				if line != "" && !slices.Contains(lines, line) && !slices.Contains(added, line) {
+				key := auditIssueTextKey(line)
+				if line != "" && !seen[key] {
 					added = append(added, line)
+					seen[key] = true
 				}
 			}
 			message = strings.Join(added, "\n")

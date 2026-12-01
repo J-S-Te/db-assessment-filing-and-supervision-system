@@ -19,7 +19,10 @@ func reconcileFilingResult(result Result, adjustments []filingAdjustment) Result
 	}
 	lines := protectionMessageLines(result.Message)
 	var corrected, remaining []string
-	remainingFailure, correctedFailure, pending := false, false, false
+	remainingFailure := slices.ContainsFunc(result.findings, func(finding reviewFinding) bool {
+		return finding.Kind == "defect" || finding.Kind == "cross_defect"
+	})
+	correctedFailure, pending := false, false
 	for _, line := range lines {
 		if line == invalidEvidenceMessage || slices.ContainsFunc(adjustments, func(change filingAdjustment) bool {
 			return filingAdjustmentMatches(result.RuleID, line, change)
@@ -49,8 +52,54 @@ func reconcileFilingResult(result Result, adjustments []filingAdjustment) Result
 	case !remainingFailure && (result.Status == "fail" || pending && result.Status == "pass"):
 		result.Status = "manual"
 	}
-	result.Message = strings.Join(deduplicateProtectionLines(append(remaining, corrected...)), "\n")
+	result.Message = strings.Join(deduplicateAuditLines(append(remaining, corrected...)), "\n")
 	return result
+}
+
+// deduplicateAuditLines 用途 保留同一规则内首次出现且意思相同的说明。
+// 参数 lines 为同轮核验后的逐条意见。
+// 返回值 去掉编号和核实措辞造成的重复后的说明。
+func deduplicateAuditLines(lines []string) []string {
+	seen := make(map[string]bool)
+	var unique []string
+	for _, line := range lines {
+		key := auditIssueTextKey(line)
+		if line != "" && !seen[key] {
+			unique = append(unique, line)
+			seen[key] = true
+		}
+	}
+	return unique
+}
+
+// finalizeFilingResults 用途 在前序与终审结果合并后再次应用会修正缺项误读的原件规则。
+// 参数 results、sources 为已合并的审核结论及本备案的可定位证据。
+// 返回值 无，确认的缺陷和各自出处随核对结果保留。
+func finalizeFilingResults(results []Result, sources []preparedSource) {
+	index := make(map[string]preparedSource, len(sources))
+	for _, source := range sources {
+		index[source.Prompt.ID] = source
+	}
+	for i, result := range results {
+		var changes []filingAdjustment
+		var findings []reviewFinding
+		for _, finding := range result.findings {
+			if finding.Source != "local_rules" {
+				if verified, ok := scopedFilingFinding(result.RuleID, finding, index); ok {
+					changes = append(changes, filingAdjustment{finding.Text, verified})
+					finding = verified
+				}
+			}
+			if finding.Kind != "checked" {
+				findings = append(findings, finding)
+			}
+		}
+		result.findings = mergeReviewFindings(nil, findings)
+		changes = append(changes, unstructuredFilingAdjustments(result, index, true)...)
+		result = reconcileFilingResult(result, changes)
+		result.Message = strings.Join(deduplicateAuditLines(protectionMessageLines(result.Message)), "\n")
+		results[i] = guardFilingCertificateStatus(guardUnusedBigData(result, index), index)
+	}
 }
 
 // filingAdjustmentMatches 用途 确定旧式结论行与格式化字段判断是否属于同一问题。
@@ -69,13 +118,16 @@ func filingAdjustmentMatches(rule, line string, change filingAdjustment) bool {
 }
 
 // unstructuredFilingAdjustments 用途 用原件核对未返回结构化事项的旧格式关键结论。
-// 参数 result 为单项结果，index 为本次可引用证据。
+// 参数 result 为单项结果，index 为本次可引用证据，structured 表示同项是否另有结构化发现。
 // 返回值 可替换的独立意见，其他原文原样保留。
-func unstructuredFilingAdjustments(result Result, index map[string]preparedSource) []filingAdjustment {
+func unstructuredFilingAdjustments(result Result, index map[string]preparedSource, structured bool) []filingAdjustment {
 	var changes []filingAdjustment
 	for _, line := range protectionMessageLines(result.Message) {
 		field := reviewFilingField(result.RuleID, line)
-		if field == "" {
+		alwaysVerify := field == filingCoverDatesField || field == "district_code" ||
+			field == filingDataCaptionField || field == "cloud_certificate_content" || result.RuleID == filingObjectField ||
+			len(filingDetailReviewFields(result.RuleID, line)) > 0
+		if field == "" || structured && !alwaysVerify {
 			continue
 		}
 		kind := "pending"
@@ -86,7 +138,8 @@ func unstructuredFilingAdjustments(result Result, index map[string]preparedSourc
 			kind = "checked"
 		}
 		finding := reviewFinding{Kind: kind, Field: field, Text: line, Evidence: result.Evidence}
-		if verified, ok := scopedFilingFinding(result.RuleID, finding, index); ok && len(verified.Evidence) != 0 {
+		if verified, ok := scopedFilingFinding(result.RuleID, finding, index); ok &&
+			(len(verified.Evidence) != 0 || alwaysVerify) {
 			changes = append(changes, filingAdjustment{original: line, finding: verified})
 		}
 	}

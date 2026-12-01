@@ -8,8 +8,11 @@ const uncertainPrefix = /^(?:待核实|待确认|需人工复核)\s*[：:]/
 const nextAction = /^(?:先|再|请)?(?:补填|补勾|补充|补选|补传|核对|核实|更正|修改|确认|上传|联系|重新|提供|按实际)|^[^，,。；;]{1,12}按实际(?:补填|补选|核对|确认)/
 const listPrefix = /^(?:(?:[•·-]\s+|\d+[、．）)]\s*|\d+\.\s+))+/
 const contrastPrefix = /^(?:但(?:是)?|然而|不过)[，,\s]*/
-const explicitProblem = /不一致|不对应|不符合|不符|不通过|不适用条件|矛盾|冲突|相互排斥|互斥|缺失|缺少|漏填|空白|未填写|未填|未找到|未说明|未写|未见|无法|待核|请核|待确认/
-const positiveEnding = /(?:一致|对应|相符|相同|可对应|符合(?:要求)?|不构成矛盾|可以印证)$/
+const explicitProblem = /不一致|不对应|不符合|不符|不通过|矛盾|冲突|相互排斥|互斥|缺失|缺少|漏填|空白|未填|未找到|未说明|未写|未见|未显示|未明确|无法|不明|待核|请核|待确认|需确认|应为|有误|多选|误选/
+const checkedPrefix = /^【已核对】/
+const overview = /^(?:经核对|总体|综合来看)[，,：:\s].*(?:待核实|如下|有以下问题)[：:]*$/
+const issueLabel = /^(?:【(?:明确缺陷|前后不一致|待核实|待比对)】\s*|(?:待核实|需人工核实)[：:]\s*)+/
+const issueTrailingReview = /[，,。\s]+(?:待核实|待确认|需人工核实)[。\s]*$/
 
 type ReviewStatus = 'pass' | 'fail' | 'manual' | 'not_applicable'
 
@@ -21,8 +24,10 @@ type ReviewStatus = 'pass' | 'fail' | 'manual' | 'not_applicable'
 export function filingReviewMessage(message: string, status: ReviewStatus) {
   const findings: string[] = []
   const advice: string[] = []
+  const seen = new Set<string>()
+  const sourceParts = reviewSentences(message)
   let previousWasAdvice = false
-  for (const part of reviewSentences(message)) {
+  for (const part of sourceParts) {
     let sentence = part.replace(listPrefix, '')
     const explicitAdvice = advicePrefix.test(sentence)
     const explicitFinding = findingPrefix.test(sentence) || uncertainPrefix.test(sentence)
@@ -31,14 +36,30 @@ export function filingReviewMessage(message: string, status: ReviewStatus) {
     else if (explicitFinding && !uncertainPrefix.test(sentence)) sentence = sentence.replace(findingPrefix, '')
     sentence = sentence.replace(listPrefix, '').replace(contrastPrefix, '').trim()
     const destination = isAdvice ? advice : findings
-    if (sentence && !destination.includes(sentence)) destination.push(sentence)
+    const key = (isAdvice ? 'advice:' : '') + reviewPointKey(sentence)
+    if (sentence && !seen.has(key)) {
+      destination.push(sentence)
+      seen.add(key)
+    }
     previousWasAdvice = isAdvice
   }
   const numbered = status === 'fail' || status === 'manual'
-  const points = numbered && findings.some(point => explicitProblem.test(point))
-    ? findings.filter(point => !positiveEnding.test(point) || explicitProblem.test(point))
-    : findings
-  return { points, advice, numbered, expandable: points.length < findings.length }
+  const problems = findings.filter(point => !checkedPrefix.test(point) && !overview.test(point) &&
+    (explicitProblem.test(point) || issueLabel.test(point)))
+  const points = numbered && problems.length ? problems : findings
+  return { points, advice, numbered, expandable: points.length < findings.length ||
+    points.length + advice.length < sourceParts.length }
+}
+
+/**
+ * 用途 归一相同问题的核实前缀和标点，保留实际位置和问题。
+ * 参数 sentence 为页面提取的单条说明。
+ * 返回值 判断两条说明是否重复的比对键。
+ */
+function reviewPointKey(sentence: string): string {
+  return sentence.replace(issueLabel, '').replace(issueTrailingReview, '')
+    .replaceAll('数据管理责任单位或部门', '数据管理责任单位部门')
+    .normalize('NFKC').replace(/[\p{P}\s]/gu, '').toLowerCase()
 }
 
 /**

@@ -36,9 +36,9 @@ const recordFilters = `
 const recordSearchFields = `c.number,f.number,COALESCE(f.system_name,c.system_name),
 	COALESCE(f.organization_name,c.organization_name),c.assessment_org`
 const recordSearch = ` AND ($3='' OR strpos(lower(concat_ws(' ',` + recordSearchFields + `)),lower($3))>0)`
-const filingListIndustry = `CASE WHEN p.status='succeeded' THEN p.industry_type ELSE '' END`
+const filingListIndustry = `CASE WHEN $13::bool AND c.kind='filing' THEN c.industry_type ELSE '' END`
 const filingListIndustryStatus = `CASE
-    WHEN p.status='succeeded' AND p.industry_type<>'' THEN 'verified'
+    WHEN ` + filingListIndustry + `<>'' THEN 'verified'
     WHEN p.status='succeeded' AND p.check_source='deepseek'
       AND jsonb_path_exists(p.check_results, '$[*] ? (@.ruleId == "system_and_unit" && @.industry.status == "manual")')
     THEN 'manual' ELSE '' END`
@@ -147,7 +147,7 @@ func scanFields(row *recordRow) []any {
 
 // list 用途为使用稳定游标查询业务记录及当前预审摘要。
 // 参数 ctx 携带可选运营单位，kind 为业务类型，input 为筛选与分页条件。
-// 返回值 一页业务字段、监管备案预审摘要及可选下一页游标。
+// 返回值 一页业务字段、监管备案已保存的行业和预审摘要及可选下一页游标。
 func (s *Service) list(ctx context.Context, kind string, input listQuery) (listResponse, error) {
 	var created *time.Time
 	var id *string

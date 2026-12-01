@@ -81,9 +81,10 @@ def precheck(path):
     raise AssertionError("预审任务未完成")
 
 
-def transition(path, action, expected, comment=None):
+def transition(path, action, expected, comment=None, filing_industry=None):
     """按当前版本执行提交或审核，检查响应状态与字段。
-    参数 path 为记录地址，action 为操作，expected 为预期阶段，comment 为人工意见。
+    参数 path 为记录地址，action 为操作，expected 为预期阶段，comment 为人工意见，
+    filing_industry 为终审确认的备案行业。
     返回值 已保存的业务状态和版本。
     """
     current = request("GET", path)
@@ -94,6 +95,8 @@ def transition(path, action, expected, comment=None):
         body["decision"] = action
         if comment:
             body["comment"] = comment
+        if filing_industry:
+            body["filingIndustry"] = filing_industry
         result = request("POST", path + "/review-actions", body)
     assert result["status"] == expected and set(result) == {"id", "status", "version"}, result
     assert request("GET", path)["status"] == expected

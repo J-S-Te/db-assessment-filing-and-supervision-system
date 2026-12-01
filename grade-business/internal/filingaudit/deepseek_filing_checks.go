@@ -5,17 +5,30 @@ import (
 	"strings"
 )
 
+const filingCoverDatesField = "filing_cover_dates"
+
 var filingFactFields = map[string]struct{ rule, success string }{
-	"district_code":               {"system_and_unit", "备案表行政区划代码为四位数字。"},
+	"district_code":               {"system_and_unit", "备案表行政区划代码位数符合要求。"},
 	"filing_affiliation":          {"system_and_unit", "备案表隶属关系恰好勾选一项。"},
 	"filing_form_dates":           {"classification_date", "备案表定级时间与填表日期为同一天。"},
+	filingDataCaptionField:        {"carried_data", "已按各张表六的原件顺序核对标题编号。"},
 	"responsibility_contact_name": {"responsible_person", "表一 08 联系人与报告 R05 直接负责的主管人员姓名一致。"},
 }
 
-// verifyFilingFact 用途 以原件实填值校正模型对四个固定字段的结论。
+// verifyFilingFact 用途 以表单规则和原件实填值校正单字段结论。
 // 参数 rule、finding、index 为正式规则、单条发现及本轮证据。
 // 返回值 按原件确认的结论及是否识别当前字段。
 func verifyFilingFact(rule string, finding reviewFinding, index map[string]preparedSource) (reviewFinding, bool) {
+	field := reviewFilingField(rule, finding.Text)
+	if field == filingCoverDatesField {
+		finding.Kind, finding.Field, finding.Source = "checked", field, "local_rules"
+		finding.Text = "备案表封面的备案日期和受理日期都可以留空。"
+		finding.Evidence = nil
+		return finding, true
+	}
+	if field == filingDataCaptionField {
+		finding.Field = field
+	}
 	spec := filingFactFields[finding.Field]
 	if spec.rule != rule {
 		return finding, false
@@ -62,6 +75,10 @@ func evaluateFormFact(verified *evaluation, field string, docs []Document) {
 		affiliationCheck(verified, fields["relation"])
 	case "filing_form_dates":
 		evaluateFilingFormDates(verified, docs)
+	case filingDataCaptionField:
+		if len(docs) == 1 && docs[0].Kind == form {
+			verified.addEvidence(checkFilingDataCaptions(docs[0], verified)...)
+		}
 	}
 }
 
@@ -121,15 +138,26 @@ func supportsFilingFact(field string, actual, cited []Evidence) bool {
 // 参数 rule、line 为审核项及该条结论。
 // 返回值 对应字段标识，其他检查的结论原样保留。
 func reviewFilingField(rule, line string) string {
+	if field := filingDetailReviewGroup(filingDetailReviewFields(rule, line)); field != "" {
+		return field
+	}
 	switch rule {
 	case "system_and_unit":
-		if strings.Contains(line, "行政区划代码") {
+		text := comparable(line)
+		if containsOne(text, labels["district_code"]) ||
+			strings.Contains(text, "表一05") && containsOne(text, []string{"四位", "六位", "位数"}) ||
+			strings.Contains(text, "前导零") && containsOne(text, []string{"四位数字", "六位数字"}) {
 			return "district_code"
 		}
 		if strings.Contains(line, "隶属关系") {
 			return "filing_affiliation"
 		}
 	case "classification_date":
+		text := comparable(line)
+		if containsOne(text, []string{"备案日期", "受理日期", "备案时间", "受理时间"}) &&
+			!containsOne(text, []string{"填表日期", "定级时间", "定级日期", "投运", "投入运行"}) {
+			return filingCoverDatesField
+		}
 		if strings.Contains(line, "定级时间") && strings.Contains(line, "填表日期") {
 			return "filing_form_dates"
 		}
@@ -149,8 +177,19 @@ func reviewFilingField(rule, line string) string {
 			}
 		}
 	case "filing_certificate":
+		if field := cloudImageClaim(line); field != "" {
+			return field
+		}
 		if tech := legacyCertificateAbsenceTechnology(line); tech != "" {
 			return tech + "_certificate_presence"
+		}
+	case filingObjectField:
+		return filingObjectReviewField(line)
+	case "carried_data":
+		if strings.Contains(line, "表六") && containsOne(line, []string{
+			"标题", "编号", "分母", "分子", "张数", "实际读到", "缺第二张", "缺少第二张",
+		}) {
+			return filingDataCaptionField
 		}
 	}
 	return ""

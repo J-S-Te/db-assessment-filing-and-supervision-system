@@ -46,14 +46,14 @@ def one_winner(path, payload):
 
 def verify_initial_review():
     """验证运营者首报只能由对应机构初审，再由监管终审。
-    参数 无，测试单位和编号来自本批唯一标识。
+    参数 无，测试单位来自本批唯一标识。
     返回值 无。
     """
     root = API + "/filings"
     scoped = API + "/operator/filings"
     partners = API + "/institution/filings"
     op = request("POST", scoped + OPER, {
-        "number": "INSTITUTION-REVIEW-" + RUN, "systemName": "三端初审验收系统",
+        "systemName": "三端初审验收系统",
         "assessmentOrg": INST, "level": "3",
     }, status=201)
     identifier = op["id"]
@@ -82,7 +82,7 @@ def verify_initial_review():
     final = request("GET", root)
     request("POST", partner + "/review-actions" + PARTNER,
             {**action, "expectedVersion": final["version"]}, status=409)
-    transition(root, "approve", "approved")
+    transition(root, "approve", "approved", filing_industry="其他")
     assert request("GET", scoped + OPER)["status"] == "approved"
     assert request("GET", partner + PARTNER)["status"] == "approved"
     history = request("GET", partner + "/review-history" + PARTNER)["items"]

@@ -58,6 +58,7 @@ type recordDetail struct {
 	Classification          *classification.Assessment `json:"classificationAssessment,omitempty"`
 	PolicyMaterials         []filingpolicy.Rule        `json:"policyMaterials,omitempty"`
 	FilingNumberProvisional bool                       `json:"filingNumberProvisional,omitempty"`
+	FilingIndustryOptions   []string                   `json:"filingIndustryOptions,omitempty"`
 	AssessmentOrgOptional   bool                       `json:"assessmentOrgOptional,omitempty"`
 	operatorOrigin          bool
 	withdrawalPending       bool
@@ -94,6 +95,7 @@ type reviewInput struct {
 	Decision            string `json:"decision"`
 	Comment             string `json:"comment"`
 	FilingNumber        string `json:"filingNumber,omitempty"`
+	FilingIndustry      string `json:"filingIndustry,omitempty"`
 	institution         string
 	institutionReviewer string
 }

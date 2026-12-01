@@ -45,7 +45,8 @@ func (d *DeepSeek) reviewDocumentWindows(ctx context.Context, files []reviewedDo
 			continue
 		}
 		_, truncated := prepareAISources(file.doc)
-		if !truncated && !isLongReport(file.doc) {
+		long := (file.doc.Kind == form || file.doc.Kind == report) && isLongReviewText(file.doc)
+		if !truncated && !long {
 			continue
 		}
 		if err := d.reviewFileWindows(ctx, file, index, unit, progress, batch, store); err != nil {
@@ -62,11 +63,16 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 	progress BatchProgress, batch *BatchResult, store ReviewCheckpoints,
 ) error {
 	masked := maskedLineTexts(file.doc.Lines)
-	windows := documentWindows(file.doc.Lines, masked)
+	textBudget := windowTextBudget
+	if file.doc.Kind == form {
+		textBudget = groupedSourceTextBudget
+	}
+	windows := documentWindows(file.doc.Lines, masked, textBudget)
 	firstTableRows := documentFirstTableRows(file.doc.Lines, masked)
 	if batch.Coverage == nil {
 		batch.Coverage = &Coverage{Status: "complete"}
 	}
+	var timeout error
 	for i, lines := range windows {
 		meta := reviewWindow{Number: i + 1, Total: len(windows), First: lines[0].Location, Last: lines[len(lines)-1].Location}
 		if loc := lines[0].Structure; loc != nil && loc.Row > 1 && len(firstTableRows[loc.Table]) != 0 {
@@ -90,14 +96,15 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 		if err != nil || truncated {
 			batch.Coverage.Add(file.doc, location, "该原文分段未完成模型核验")
 		}
-		if err == nil {
-			err = ctx.Err()
-		}
-		if IsReviewTimeout(err) || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			if i+1 < len(windows) {
 				batch.Coverage.Add(file.doc, windows[i+1][0].Location, "后续原文分段尚未送审")
 			}
-			return err
+			return ctx.Err()
+		}
+		if IsReviewTimeout(err) {
+			timeout = err
+			continue
 		}
 		var failure modelFailure
 		if err != nil && !errors.As(err, &failure) && !errors.Is(err, ErrNoEvidence) {
@@ -108,7 +115,7 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 	outcome := materialOutcome(file.doc, file.checks, nil)
 	outcome.CompletedRules, outcome.TotalRules = previous.CompletedRules, previous.TotalRules
 	batch.Materials[index] = outcome
-	return nil
+	return timeout
 }
 
 // assessDocumentWindow 用途 在原有全局请求并发、租约和输出重试约束下审核一块原文。
@@ -119,6 +126,10 @@ func (d *DeepSeek) assessDocumentWindow(ctx context.Context, file Document, line
 ) (BatchResult, bool, error) {
 	part := Document{AttachmentID: file.AttachmentID, FileName: file.FileName, Kind: file.Kind, Lines: lines}
 	sources, truncated := prepareAISources(part)
+	for index := range sources {
+		// 只向模型发送当前分块，服务端仍用同一原件的完整正文复核实际字段。
+		sources[index].OriginalText = file.Lines
+	}
 	if len(sources) == 0 {
 		return BatchResult{}, truncated, ErrNoEvidence
 	}
@@ -175,9 +186,9 @@ func documentFirstTableRows(original []Line, masked []string) map[int][]tableCon
 }
 
 // documentWindows 用途 按实际原件顺序拆分有界段落，保留原有结构和相邻上下文。
-// 参数 original、masked 分别为原件各段及其同序脱敏文本。
+// 参数 original、masked 为原件各段及其同序脱敏文本，textBudget 为块内文字字节上限。
 // 返回值 每块都不会超出常规模型的文字和引用条数上限。
-func documentWindows(original []Line, masked []string) [][]Line {
+func documentWindows(original []Line, masked []string, textBudget int) [][]Line {
 	const maxSourceRunes = 1000
 	var lines []Line
 	for i, text := range masked {
@@ -196,7 +207,7 @@ func documentWindows(original []Line, masked []string) [][]Line {
 	}
 	var windows [][]Line
 	for start := 0; start < len(lines); {
-		end := windowEnd(lines, start)
+		end := windowEnd(lines, start, textBudget)
 		windows = append(windows, lines[start:end])
 		if end == len(lines) {
 			break
@@ -212,19 +223,19 @@ func documentWindows(original []Line, masked []string) [][]Line {
 }
 
 // windowEnd 用途 优先将同一章中的完整表格放入一块，超限则按完整行拆分。
-// 参数 lines 为已清理的原件正文，start 为本块起始位置。
+// 参数 lines 为已清理的原件正文，start 为本块起始位置，textBudget 为块内文字字节上限。
 // 返回值 至少消费一条正文的独占结束位置。
-func windowEnd(lines []Line, start int) int {
+func windowEnd(lines []Line, start int, textBudget int) int {
 	end, size := start, 0
 	for end < len(lines) && end-start < windowSourceBudget {
 		groupEnd, bytes := tableRun(lines, end, false)
-		if groupEnd-end > windowSourceBudget || bytes > windowTextBudget {
+		if groupEnd-end > windowSourceBudget || bytes > textBudget {
 			groupEnd, bytes = tableRun(lines, end, true)
 		}
-		if groupEnd-end > windowSourceBudget || bytes > windowTextBudget {
+		if groupEnd-end > windowSourceBudget || bytes > textBudget {
 			groupEnd, bytes = end+1, len(lines[end].Text)
 		}
-		if groupEnd-start > windowSourceBudget || size+bytes > windowTextBudget {
+		if groupEnd-start > windowSourceBudget || size+bytes > textBudget {
 			break
 		}
 		first, next := lines[start].Structure, lines[end].Structure

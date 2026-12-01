@@ -55,8 +55,9 @@ func TestInstitutionInitialReviewOfOperatorFiling(t *testing.T) {
 	}
 	assertError(t, scopedReview(handler, institution, scope, approve, sent.Version+1), 409, "conflict")
 	assertAssignedNotice(t, service, "filings", created.ID, sent.Version+1, pendingFinal, "operator", "本地备案单位")
+	setFilingNumberIndustry(t, service.db, created.ID, "其他")
 	readResponse[mutation](t, requestJSON(handler, "POST", admin+"/review-actions", reviewInput{
-		versionInput: versionInput{sent.Version + 1}, Decision: approve, FilingNumber: "BA-INSTITUTION-01",
+		versionInput: versionInput{sent.Version + 1}, Decision: approve,
 	}), 200)
 	assertInstitutionApprovalAudit(t, handler, institution+"/review-history"+scope, "隔离测评机构")
 	page = readResponse[listResponse](t, requestJSON(handler, "GET", collection+scope+"&review=assigned", nil), 200)

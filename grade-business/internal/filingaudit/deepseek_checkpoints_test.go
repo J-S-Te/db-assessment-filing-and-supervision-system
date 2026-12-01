@@ -126,22 +126,33 @@ func TestDeepSeekCheckpointParity(t *testing.T) {
 	logCheckpointCost(t, "汇总失败后的续跑", usage)
 }
 
-// TestDeepSeekResumesAfterOutputLimit 用途 验证达到输出上限时可定位单件失败并复用另一份材料。
+// TestDeepSeekResumesAfterOutputLimit 用途 验证备案表截断后分组审核并仅补跑超时规则。
 // 参数 t 为合成材料、HTTP 模型替身和临时检查点的测试上下文。
 // 返回值 无。
 func TestDeepSeekResumesAfterOutputLimit(t *testing.T) {
-	var calls, formCalls, failSummary atomic.Int32
+	var formCalls, otherCalls, groupCalls, timedOutCalls, failSummary atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Error(err)
 			return
 		}
-		if strings.Contains(string(body), "合成备案表.docx") && !strings.Contains(string(body), "fileReviews") && !strings.Contains(string(body), "cross_check") && formCalls.Add(1) <= 2 {
+		if group, grouped := readGroupFixture(t, body); grouped && group.Stage == "" {
+			groupCalls.Add(1)
+			if group.RuleGroup == "business" && timedOutCalls.Add(1) == 1 {
+				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			}
+			writeScopedFixture(w, group.Rules, false)
+			return
+		}
+		if bytes.Contains(body, []byte("合成备案表.docx")) &&
+			!bytes.Contains(body, []byte("fileReviews")) && !bytes.Contains(body, []byte("cross_check")) {
+			formCalls.Add(1)
 			fmt.Fprint(w, `{"choices":[{"finish_reason":"length","message":{"content":""}}]}`)
 			return
 		}
+		otherCalls.Add(1)
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		if err := writeCheckpointFixture(w, r, &failSummary); err != nil {
 			t.Error(err)
@@ -155,12 +166,13 @@ func TestDeepSeekResumesAfterOutputLimit(t *testing.T) {
 	var events []Usage
 	ctx := WithUsageObserver(t.Context(), func(_ context.Context, usage Usage) { events = append(events, usage) })
 	failed, err := model.AssessWithCheckpoints(ctx, docs, Unit{}, nil, store)
-	if err == nil || !strings.Contains(err.Error(), "输出上限") || calls.Load() != 3 ||
+	if !errors.Is(err, modelTimeout) || formCalls.Load() != 1 ||
+		groupCalls.Load() != int32(len(auditRuleGroups)) || otherCalls.Load() != 1 ||
 		len(failed.Materials) != 2 || failed.Materials[0].Status != "failed" ||
-		!strings.Contains(failed.Materials[0].FailureReason, "输出上限") || failed.Materials[1].Status != "reviewed" {
-		t.Fatalf("应保留输出截断原因和另一份结论：%+v, %v", failed, err)
+		failed.Materials[0].CompletedRules != len(Rules())-1 || failed.Materials[1].Status != "reviewed" {
+		t.Fatalf("应保存备案表已完成的规则组和定级报告结果：%+v，%v", failed, err)
 	}
-	if len(events) != 3 || !slices.ContainsFunc(events, func(event Usage) bool {
+	if !slices.ContainsFunc(events, func(event Usage) bool {
 		return event.Outcome == "incomplete_response" && event.FinishReason == "length" && event.Validation == ""
 	}) || !slices.ContainsFunc(events, func(event Usage) bool {
 		return event.Outcome == "success" && event.FinishReason == "stop" && event.Validation == "valid"
@@ -168,8 +180,9 @@ func TestDeepSeekResumesAfterOutputLimit(t *testing.T) {
 		t.Fatalf("应记录上游终止原因和独立的业务校验状态：%+v", events)
 	}
 	resumed, err := model.AssessWithCheckpoints(t.Context(), docs, Unit{}, nil, store)
-	if err != nil || calls.Load() != 6 || formCalls.Load() != 3 || len(resumed.Checks) != 11 {
-		t.Fatalf("续跑只应调用失败的备案表、材料对照及终审：%+v, %v", resumed, err)
+	if err != nil || formCalls.Load() != 1 || groupCalls.Load() != int32(len(auditRuleGroups)+1) ||
+		otherCalls.Load() != 3 || len(resumed.Checks) != len(Rules()) {
+		t.Fatalf("续审只应补跑超时分组，再做对照和终审：%+v，%v", resumed, err)
 	}
 }
 

@@ -7,6 +7,43 @@ import (
 	"time"
 )
 
+// TestFilingCoverDatesMayBeBlank 用途 验证封面两栏可留空且不遮盖表三的实际日期冲突。
+// 参数 t 为同一合成备案表及模型输出的测试上下文。
+// 返回值 无。
+func TestFilingCoverDatesMayBeBlank(t *testing.T) {
+	doc := Document{Kind: form, AttachmentID: "cover-fixture", FileName: "合成备案表.docx",
+		Lines: wordLines([]string{"备 案 日 期：____", "受 理 日 期：____", "表三 定级对象定级情况",
+			"定级时间：2026年10月22日", "填表日期：2026年10月21日"})}
+	index := make(map[string]preparedSource)
+	citations := make(map[string]aiCitation)
+	sources, _ := prepareAISources(doc)
+	for _, source := range sources {
+		index[source.Prompt.ID] = source
+		citations[source.Prompt.Text] = aiCitation{SourceID: source.Prompt.ID, Quote: source.Prompt.Text}
+	}
+	coverRef := citations["备 案 日 期：____"]
+	const filing = "备案表封面备 案 日 期留空，需要补填。"
+	const acceptance = "待核实：受 理 日 期后未见日期，需确认是否漏填。"
+	const mismatch = "表三定级时间与填表日期不一致。"
+	for _, conflict := range []bool{false, true} {
+		item := aiItem{RuleID: "classification_date", Status: "fail", Message: filing + "\n" + acceptance,
+			Evidence: []aiCitation{coverRef}, Findings: []aiFinding{{Kind: "defect", Field: "filing_form_dates",
+				Text: filing, Evidence: []aiCitation{coverRef}}}}
+		if conflict {
+			item.Message += "\n" + mismatch
+			dateRefs := []aiCitation{citations["定级时间：2026年10月22日"], citations["填表日期：2026年10月21日"]}
+			item.Evidence = append(item.Evidence, dateRefs...)
+			item.Findings = append(item.Findings, aiFinding{Kind: "defect", Field: "filing_form_dates",
+				Text: mismatch, Evidence: dateRefs})
+		}
+		got := verifiedAIItem(item, index)
+		if (got.Status == "fail") != conflict || strings.Contains(got.Message, filing) ||
+			strings.Contains(got.Message, acceptance) || !strings.Contains(got.Message, "可以留空") {
+			t.Errorf("封面日期留空不产生问题，表三冲突=%t：%+v", conflict, got)
+		}
+	}
+}
+
 // TestFilingFormUnitFields 用途 核对表一代码格式及实际勾选数，保留相应原件依据。
 // 参数 t 为合成备案表和独立名录的测试上下文。
 // 返回值 无。
@@ -20,7 +57,7 @@ func TestFilingFormUnitFields(t *testing.T) {
 		{"其他选项", "0000", firstOptions, "□4县 ☑9其他", "pass", ""},
 		{"未选其他的预留文字", "0576", firstOptions, "☑4县 □9其他 XXX", "pass", ""},
 		{"全角数字", "０５７６", firstOptions, checkedOptions, "pass", ""},
-		{"旧六位编码", "330802", firstOptions, checkedOptions, "fail", "四位"},
+		{"六位编码", "330802", firstOptions, checkedOptions, "pass", ""},
 		{"字母", "0A76", firstOptions, checkedOptions, "fail", "四位"},
 		{"分隔符", "05-76", firstOptions, checkedOptions, "fail", "四位"},
 		{"少一位", "576", firstOptions, checkedOptions, "fail", "四位"},

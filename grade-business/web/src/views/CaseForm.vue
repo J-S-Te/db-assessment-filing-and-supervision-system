@@ -35,7 +35,7 @@ const showNumber = computed(() => props.kind === 'reports' ? !props.institutiona
 const lockedNumber = computed(() => props.kind === 'filings'
   && props.institutional && Boolean(id.value) && !provisionalNumber.value)
 const optionalNumber = computed(() => props.kind === 'filings' && !lockedNumber.value
-  && (props.institutional || provisionalNumber.value))
+  && (!id.value || props.institutional || provisionalNumber.value))
 const requireNumber = computed(() => showNumber.value && !optionalNumber.value && !lockedNumber.value)
 const version = ref<number>()
 const classificationInitial = ref<ClassificationAssessment>()
@@ -265,7 +265,7 @@ onBeforeUnmount(() => {
             <label v-if="showNumber" class="field">
               <span>{{ optionalNumber ? '预填备案编号（选填）' : label.number }}</span>
               <input v-model="fields.number" :required="requireNumber" :readonly="lockedNumber"
-                maxlength="80" :placeholder="optionalNumber ? '终审通过后生效' : '请输入' + label.number">
+                maxlength="80" :placeholder="optionalNumber ? '留空时终审自动生成' : '请输入' + label.number">
             </label>
             <div v-if="!institutional" class="field directory-field">
               <DirectoryPicker v-if="institutionPicker" v-model="fields.assessmentOrg" kind="institution"

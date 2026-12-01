@@ -36,15 +36,8 @@ type stateRow struct {
 	implementationID   *string
 }
 
-// filingFields 去除备案表单的首尾空白并检查业务字段。
-// 参数 input 为备案录入或编辑表单。
-// 返回值 待持久化字段或表单错误。
-func filingFields(input filingInput) (saveFields, error) {
-	return parseFilingFields(input, true, true)
-}
-
-// parseFilingFields 校验不同办理入口的备案字段。
-// 参数 input 为备案表单，requireNumber 和 requireAssessmentOrg 指定必填字段。
+// parseFilingFields 用途 校验各办理入口的备案字段。
+// 参数 input 为备案表单，requireNumber 和 requireAssessmentOrg 指定该入口的必填字段。
 // 返回值 待保存字段或输入校验错误。
 func parseFilingFields(input filingInput, requireNumber, requireAssessmentOrg bool) (saveFields, error) {
 	fields := saveFields{
@@ -230,7 +223,7 @@ func (s *Service) update(ctx context.Context, kind, id string, expected int64,
 	return result, tx.Commit(ctx)
 }
 
-// filingNumberAfterEdit 用途为检查编辑时可变更的备案编号，保护已占用的历史编号。
+// filingNumberAfterEdit 用途 核对备案编号能否编辑，保留待分配状态及已占用的历史编号。
 // 参数 ctx 为当前会话，current 为锁定记录，number 为表单编号，institution 为机构范围。
 // 返回值 应保存的编号或输入错误。
 func filingNumberAfterEdit(ctx context.Context, current stateRow, number, institution string) (string, error) {
@@ -239,6 +232,8 @@ func filingNumberAfterEdit(ctx context.Context, current stateRow, number, instit
 		return current.number, nil
 	case current.numberProvisional:
 		return number, nil
+	case number == "" && current.number == "":
+		return "", nil
 	case institution != "" && (number == "" || number == current.number):
 		return current.number, nil
 	case institution != "" || number == "":
@@ -356,7 +351,7 @@ func (s *Service) changeStatus(ctx context.Context, kind, id string, input revie
 	return result, tx.Commit(ctx)
 }
 
-// changeStatusInTx 在单笔办理和批量保存点中执行同一审核规则、状态与材料校验。
+// changeStatusInTx 用途 在同一事务中执行审核校验、状态流转和备案发号。
 // 参数 ctx、tx 为请求和写入事务，kind、id、input 为记录类型、标识及操作。
 // 返回值 本事务内已推进的状态及版本，或业务与数据库错误。
 func (s *Service) changeStatusInTx(ctx context.Context, tx pgx.Tx, kind, id string, input reviewInput) (mutation, error) {
@@ -405,33 +400,45 @@ func (s *Service) changeStatusInTx(ctx context.Context, tx pgx.Tx, kind, id stri
 			return mutation{}, err
 		}
 	}
-	current.number, err = filingNumberAfterReview(kind, current, next, input.FilingNumber)
+	current.number, err = filingNumberAfterReview(ctx, tx, id, kind, current, next, input)
 	if err != nil {
 		return mutation{}, err
+	}
+	if input.FilingIndustry != "" {
+		confirmed := "已人工核实行业类型为「" + input.FilingIndustry + "」。"
+		comment = strings.TrimSpace(confirmed + " " + comment)
 	}
 	operator := input.reviewActor(ctx, s.operator, operatorFilingScope(ctx))
 	return s.persistDecision(ctx, tx, kind, id, current, next, input.Decision, comment, operator)
 }
 
-// filingNumberAfterReview 用途为在终审时确认预填编号或为无号首报分配正式编号。
-// 参数 kind、current、next 为记录类型、已有状态和目标状态，assigned 为管理端给出的正式编号。
+// filingNumberAfterReview 用途 在终审时为无号备案自动发号或确认原有预填编号。
+// 参数 ctx、tx、id 为办理事务及备案，kind、current、next 为类型、当前记录和目标状态，input 为审核输入。
 // 返回值 应保存的编号或输入错误。
-func filingNumberAfterReview(kind string, current stateRow, next, assigned string) (string, error) {
-	needsNumber := current.numberProvisional || (current.operatorOrigin && current.number == "")
-	if kind != filing || next != approved || !needsNumber {
+func filingNumberAfterReview(ctx context.Context, tx pgx.Tx, id, kind string, current stateRow, next string, input reviewInput) (string, error) {
+	assigned := input.FilingNumber
+	finalFilingApproval := kind == filing && next == approved
+	if input.FilingIndustry != "" && (!finalFilingApproval || current.number != "") {
+		return "", ErrInvalid
+	}
+	needsNumber := current.numberProvisional || current.number == ""
+	if !finalFilingApproval || !needsNumber {
 		if assigned != "" {
 			return "", ErrInvalid
 		}
 		return current.number, nil
 	}
 
-	number := strings.TrimSpace(assigned)
+	if current.number == "" {
+		if assigned != "" {
+			return "", errFilingNumberAutomatic
+		}
+		return generateFilingNumber(ctx, tx, id, input.FilingIndustry)
+	}
 	if assigned == "" {
-		number = current.number
+		return current.number, nil
 	}
-	if number == "" {
-		return "", errFilingNumberRequired
-	}
+	number := strings.TrimSpace(assigned)
 	if !validText(number, 80) {
 		return "", ErrInvalid
 	}

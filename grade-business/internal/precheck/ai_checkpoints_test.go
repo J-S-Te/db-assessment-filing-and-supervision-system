@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"grade-business/internal/filingaudit"
 )
@@ -264,49 +263,71 @@ func TestForcePrecheckClaimConflict(t *testing.T) {
 	}
 }
 
-type checkpointTimeoutProbe struct{ checkpointAssessorProbe }
+type checkpointTimeoutProbe struct {
+	checkpointAssessorProbe
+	timeouts int
+}
 
-// Timeout 用途 模拟模型总期限在查询检查点前到期。
-// 参数 无。
-// 返回值 立即到期的测试期限。
-func (model *checkpointTimeoutProbe) Timeout() time.Duration { return 0 }
+// AssessWithCheckpoints 用途 模拟保存已完成项之后，未完成项连续超时并最终恢复。
+// 参数 ctx、docs、unit、progress、store 为模型上下文、合成材料、名录、进度和真实检查点。
+// 返回值 已核验的项、模拟超时或持久化错误。
+func (model *checkpointTimeoutProbe) AssessWithCheckpoints(ctx context.Context,
+	docs []filingaudit.Document, unit filingaudit.Unit, progress filingaudit.BatchProgress,
+	store filingaudit.ReviewCheckpoints,
+) (filingaudit.BatchResult, error) {
+	result, err := model.checkpointAssessorProbe.AssessWithCheckpoints(ctx, docs, unit, progress, store)
+	if err == nil && model.timeouts > 0 {
+		model.timeouts--
+		return result, context.DeadlineExceeded
+	}
+	return result, err
+}
 
-// TestCheckpointTimeoutResumesBeforeFallback 用途 验证模型超时自动恢复，耗尽尝试次数后仍可完成本地核对。
+// TestCheckpointTimeoutRetriesUntilSuccess 用途 验证连续超时不消耗崩溃尝试次数，能从原批次继续。
 // 参数 t 提供隔离 PostgreSQL 与合成材料。
 // 返回值 无。
-func TestCheckpointTimeoutResumesBeforeFallback(t *testing.T) {
+func TestCheckpointTimeoutRetriesUntilSuccess(t *testing.T) {
 	pool := isolatedPool(t)
-	const filing = "00000000-0000-4000-8000-100000000003"
+	var filing string
+	if err := pool.QueryRow(t.Context(), `INSERT INTO business_cases
+		(kind,number,system_name,organization_name,assessment_org,level)
+		VALUES ('filing','AI-TIMEOUT','测试系统','测试单位','测试机构','2')
+		RETURNING id::text`).Scan(&filing); err != nil {
+		t.Fatal(err)
+	}
 	service := New(pool, func(ctx context.Context, _ string) (Snapshot, error) {
 		return Snapshot{Revision: 1}, ctx.Err()
 	}, func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
 		return []filingaudit.Document{{Kind: "filing_form"}}, filingaudit.Unit{}, nil
 	})
-	model := &checkpointTimeoutProbe{}
+	const timeoutCount = maxPrecheckAttempts + 2
+	model := &checkpointTimeoutProbe{timeouts: timeoutCount}
 	service.WithAssessor(model)
 	job, err := service.Start(t.Context(), filing)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for attempt := 1; attempt < maxPrecheckAttempts; attempt++ {
+	for attempt := 1; attempt <= timeoutCount; attempt++ {
 		if err := service.runOne(t.Context(), filing); err != nil {
 			t.Fatal(err)
 		}
 		waiting, err := service.Get(t.Context(), filing, job.ID)
-		if err != nil || waiting.Status != "running" || waiting.Fallback != errResumeTimedOutReview.Error() {
+		if err != nil || waiting.Status != "running" || waiting.Stage != "" ||
+			waiting.StageStartedAt != nil || waiting.Fallback != errResumeTimedOutReview.Error() {
 			t.Fatalf("第 %d 次超时应保留原批次等待续审：%+v，%v", attempt, waiting, err)
 		}
-		if _, err := pool.Exec(t.Context(), `UPDATE filing_prechecks SET lease_until=now()-interval '1 second'
-			WHERE id=$1 AND claim_token IS NULL AND attempt=$2`, job.ID, attempt); err != nil {
-			t.Fatal(err)
+		tag, err := pool.Exec(t.Context(), `UPDATE filing_prechecks SET lease_until=now()-interval '1 second'
+			WHERE id=$1 AND claim_token IS NULL AND attempt=0 AND lease_until>statement_timestamp()`, job.ID)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("续审应释放领取，保留等待期及崩溃次数：%v", err)
 		}
 	}
 	if err := service.runOne(t.Context(), filing); err != nil {
 		t.Fatal(err)
 	}
 	result, err := service.Get(t.Context(), filing, job.ID)
-	if err != nil || result.Status != "succeeded" || result.Source != "local_rules" ||
-		result.Fallback == "" || model.calls != 0 {
-		t.Fatalf("模型期限到期应完成本地回退：%+v，%v", result, err)
+	if err != nil || result.Status != "succeeded" || result.Source != "deepseek" ||
+		result.Fallback != "" || model.calls != 1 || len(result.Checks) == 0 {
+		t.Fatalf("恢复后应复用已核验项并在原批次写入 AI 结果：%+v，%v", result, err)
 	}
 }

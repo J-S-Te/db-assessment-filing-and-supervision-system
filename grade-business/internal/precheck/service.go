@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,6 +26,7 @@ var errPrecheckEnded = errors.New("precheck already ended")
 var errResumeTimedOutReview = errors.New("备案审核超时，等待自动续审")
 
 const maxPrecheckAttempts = jobqueue.DefaultMaxAttempts
+const modelTimeoutRetryDelay = 15 * time.Second
 
 var precheckQueue = jobqueue.Table{
 	Name: "filing_prechecks", Key: "id", EnqueuedAt: "created_at", Partition: "filing_id",
@@ -40,9 +42,16 @@ var claimPrecheckSQL = precheckQueue.ClaimSQL(`,progress_stage='materials',
 		jsonb_build_object('queued',COALESCE(j.stage_durations_ms->'queued',
 			to_jsonb(GREATEST(0, (extract(epoch FROM (statement_timestamp()-j.created_at))*1000)::bigint))))`,
 	`j.id::text,j.filing_id::text,j.revision,j.claim_token::text,j.materials,j.policy_rules,
-	 j.policy_version,j.force_ai,j.stage_durations_ms,j.attempt`)
+	 j.policy_version,j.force_ai,j.stage_durations_ms`)
 
 const currentPrecheckClaim = `WHERE id=$1 AND claim_token=$2 AND ` + jobqueue.ActiveLeaseSQL
+
+// 与人工复核采用相同的锁顺序，先锁备案，再核对规则和保存批次。
+const filingIndustryCandidate = `SELECT true FROM filing_material_policy
+	WHERE singleton AND version=$3 AND EXISTS (
+		SELECT 1 FROM business_cases WHERE id=$1 AND kind='filing' AND material_revision=$2
+		AND discarded_at IS NULL AND industry_type='' FOR NO KEY UPDATE
+	) FOR SHARE`
 
 type Material = filingpolicy.Material
 type Snapshot struct {
@@ -334,29 +343,60 @@ func (s *Service) runOne(serviceCtx context.Context, filing string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	durations[phase] += time.Since(started).Milliseconds()
+	return s.completePrecheck(ctx, run, evaluateWithPolicy(materials, rules), result, durations)
+}
+
+// completePrecheck 保存当前预审批次，在同一事务中首次写入已核实的备案行业。
+// 参数 ctx、run 为上下文和领取凭据，findings、result、durations 为规则发现、审核结论和阶段耗时。
+// 返回值 保存批次或备案行业时的数据库错误，领取已失效时为空。
+func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findings []Finding,
+	result contentResult, durations map[string]int64,
+) error {
 	status := "succeeded"
 	if result.failure != "" {
 		status = "failed"
 	}
-	durations[phase] += time.Since(started).Milliseconds()
-	_, err = s.pool.Exec(ctx, `UPDATE filing_prechecks SET status=$3,findings=$4,
+	query := `UPDATE filing_prechecks SET status=$3,findings=$4,
 		check_results=$5,check_source=$6,check_profile=$7,failure=$8,fallback_reason=$9,unit_fingerprint=$10,
 		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,industry_type=$14,
 		lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL,progress_observed_at=NULL
-		`+currentPrecheckClaim,
-		run.job, run.claim, status, evaluateWithPolicy(materials, rules), result.checks, result.source,
-		s.profile(), result.failure, result.fallback, run.unitKey, durations, result.coverage, result.issues, result.industryType)
-	return err
+		` + currentPrecheckClaim
+	args := []any{run.job, run.claim, status, findings, result.checks, result.source,
+		s.profile(), result.failure, result.fallback, run.unitKey, durations, result.coverage,
+		result.issues, result.industryType}
+
+	industry := strings.TrimSpace(result.industryType)
+	if status != "succeeded" || result.source != "deepseek" || industry == "" || industry == "待核实" {
+		_, err := s.pool.Exec(ctx, query, args...)
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var eligible bool
+		err := tx.QueryRow(ctx, filingIndustryCandidate, run.filing, run.revision, run.policy).Scan(&eligible)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		tag, err := tx.Exec(ctx, query, args...)
+		if err != nil || !eligible || tag.RowsAffected() == 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE business_cases SET industry_type=$2 WHERE id=$1 AND industry_type=''`,
+			run.filing, industry)
+		return err
+	})
 }
 
 // scheduleTimedOutReview 用途 保留超时批次的进度，释放当前领取并安排自动续审。
 // 参数 ctx、run、durations 为后台生命周期、当前领取凭据及阶段耗时。
 // 返回值 更新失败时返回数据库错误。
 func (s *Service) scheduleTimedOutReview(ctx context.Context, run *aiExecution, durations map[string]int64) error {
-	_, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET claim_token=NULL,progress_started_at=NULL,
+	// 主动续审已经安全移交进度，只有未能移交的领取才消耗队列尝试次数。
+	_, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET attempt=GREATEST(0,attempt-1),
+		claim_token=NULL,progress_stage='',progress_started_at=NULL,
 		progress_observed_at=NULL,stage_durations_ms=$4,lease_until=clock_timestamp()+$3::integer*interval '1 second',fallback_reason=$5
 		`+currentPrecheckClaim,
-		run.job, run.claim, 5*run.attempt, durations, errResumeTimedOutReview.Error())
+		run.job, run.claim, int(modelTimeoutRetryDelay.Seconds()), durations, errResumeTimedOutReview.Error())
 	return err
 }
 
@@ -469,7 +509,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		}
 		var modelErr, progressErr error
 		batch, modelErr, progressErr = s.assessContents(ctx, modelDocs, materials, unit, run, progress)
-		if errors.Is(progressErr, errAIInputSuperseded) {
+		if errors.Is(progressErr, errAIInputSuperseded) || errors.Is(modelErr, errAIInputSuperseded) {
 			return result, nil
 		}
 		if progressErr != nil {
@@ -484,6 +524,9 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		}
 		if canResumeReview(ctx, modelErr, run) {
 			return result, errResumeTimedOutReview
+		}
+		if errors.Is(modelErr, filingaudit.ErrReviewCheckpoint) {
+			return result, modelErr
 		}
 		if errors.Is(modelErr, filingaudit.ErrSummaryIncomplete) {
 			fallback := "AI 审核未全部完成，已保留完成的分组与前序审核结论。请复核未完成项。"
@@ -516,10 +559,10 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 }
 
 // canResumeReview 用途 判断当前批次超时后能否自动重新领取。
-// 参数 ctx、err、run 为后台生命周期、实际超时错误及领取轮次。
-// 返回值 任务仍运行且有剩余尝试次数时为真。
+// 参数 ctx、err、run 为后台生命周期、实际超时错误及可持久化的领取记录。
+// 返回值 同一批次可安全移交时为真。
 func canResumeReview(ctx context.Context, err error, run *aiExecution) bool {
-	return run != nil && run.attempt < maxPrecheckAttempts && ctx.Err() == nil && filingaudit.IsReviewTimeout(err)
+	return run != nil && ctx.Err() == nil && filingaudit.IsReviewTimeout(err)
 }
 
 // localChecks 执行本地规则供人工复核或模型失败时参考。

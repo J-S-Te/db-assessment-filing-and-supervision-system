@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,7 +16,10 @@ field（稳定英文标识）、code（适用的 R01 到 R14）、subject（实�
 跨材料结论引用同对象和同口径的双方原文。最终安全保护等级比对使用 form_report_final_level，与分项和专家意见分列。
 引用跨材料差异时保留实际字段和值，表格中有空白间隔时引用原有间隔，不添加原件里没有的冒号。
 表一 05 行政区划代码使用 district_code，表一 11 隶属关系使用 filing_affiliation，两项归 system_and_unit。表三两个日期是否同日使用 filing_form_dates，归 classification_date。
+表二 02 编号使用 object_number，表一 14 本次备案数量使用 current_count，表一 15 累计数量使用 total_count，两栏合计关系使用 object_count_relation，均归 object_number。表六标题编号使用 filing_data_caption，归 carried_data。
 表一 08 与 R05 直接负责主管人员姓名使用 responsibility_contact_name，归 responsible_person。备案表服务对象勾选使用 filing_service_audience，跨材料服务对象比对使用 service_audience_consistency，两项归 business_description。
+表二服务范围和网络互联实填使用 filing_service_scope、filing_interconnection，归 business_description。
+表六 04、05 的实填分别使用 filing_data_department、filing_data_officer，第 10 项与第 11 项分别使用 filing_internal_data_flow、filing_external_data_interaction，归 carried_data。
 云计算和大数据的勾选分别使用 cloud_adoption、bigdata_adoption；证明已提供用 cloud_certificate_presence 或 bigdata_certificate_presence；内容与平台核验用 cloud_certificate_content 或 bigdata_certificate_content。附图位置只支持已提供。
 R09 引用报告实填数据分类及业务等级。R13 引用表二实际选择，表题只用于定位。R14 引用明确填写的最终等级及分项。
 `
@@ -120,14 +124,41 @@ func mergeReviewFindings(existing, incoming []reviewFinding) []reviewFinding {
 		position := slices.IndexFunc(merged, func(other reviewFinding) bool {
 			return finding.Kind == other.Kind && finding.Code == other.Code && finding.Field == other.Field &&
 				finding.Subject == other.Subject &&
-				((finding.Text == other.Text && finding.Place == other.Place && slices.Equal(finding.Evidence, other.Evidence)) ||
-					(finding.Field != "" && len(finding.Evidence) > 0 && slices.Equal(finding.Evidence, other.Evidence)))
+				((auditIssueTextKey(finding.Text) == auditIssueTextKey(other.Text) &&
+					comparable(finding.Place) == comparable(other.Place) &&
+					sameIssueEvidenceLocations(finding.Evidence, other.Evidence)) ||
+					(finding.Field != "" && len(finding.Evidence) > 0 &&
+						len(finding.Evidence) == len(other.Evidence) &&
+						!slices.ContainsFunc(finding.Evidence, func(ref Evidence) bool {
+							return !slices.Contains(other.Evidence, ref)
+						})))
 		})
 		if position < 0 {
 			merged = append(merged, finding)
+			continue
+		}
+		evidence := evaluation{Evidence: slices.Clone(merged[position].Evidence)}
+		evidence.addEvidence(finding.Evidence...)
+		merged[position].Evidence = evidence.Evidence
+		if len([]rune(finding.Text)) < len([]rune(merged[position].Text)) {
+			merged[position].Text = finding.Text
 		}
 	}
 	return merged
+}
+
+// sameIssueEvidenceLocations 用途 判断两组证据是否引用同一批原件位置。
+// 参数 first、second 为两条问题的核验依据。
+// 返回值 即使引用顺序或同位置的摘录不同，实际位置相同也为真。
+func sameIssueEvidenceLocations(first, second []Evidence) bool {
+	locations := func(refs []Evidence) map[[3]string]bool {
+		result := make(map[[3]string]bool)
+		for _, ref := range refs {
+			result[[3]string{ref.AttachmentID, ref.FileName, ref.Location}] = true
+		}
+		return result
+	}
+	return maps.Equal(locations(first), locations(second))
 }
 
 // crossFindingHasDifferentValues 用途 排除不同字段、同值或单件证据形成跨材料差异。

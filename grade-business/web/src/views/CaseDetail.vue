@@ -57,6 +57,8 @@ const dialog = ref<HTMLDialogElement>()
 const command = ref<ReviewAction | 'submit'>('submit')
 const comment = ref('')
 const assignedFilingNumber = ref('')
+const confirmedFilingIndustry = ref('')
+const needsFilingIndustry = ref(false)
 const changing = ref(false)
 const reportSourceSaving = ref(false)
 const actionError = ref('')
@@ -67,11 +69,14 @@ let attachmentRequest: AbortController | undefined
 let historyRequest: AbortController | undefined
 let reportRefresh: ReturnType<typeof setInterval> | undefined
 const decisionText = computed(() => record.value?.status === 'pending_final' ? '终审通过' : '初审通过')
-const assignsFilingNumber = computed(() => props.kind === 'filings' && command.value === 'approve'
-  && record.value?.status === 'pending_final' && (!record.value.number || record.value.filingNumberProvisional))
-const numberLabel = computed(() => record.value?.filingNumberProvisional ? '预填备案编号' : label.value.number)
-const numberPlaceholder = computed(() => props.kind === 'reports' ? '未登记'
-  : record.value?.filingNumberProvisional ? '未填写' : '待分配')
+const filingFinalApproval = computed(() => props.kind === 'filings' && command.value === 'approve'
+  && record.value?.status === 'pending_final')
+const assignsFilingNumber = computed(() => filingFinalApproval.value
+  && Boolean(record.value?.number && record.value.filingNumberProvisional))
+const generatesFilingNumber = computed(() => filingFinalApproval.value && !record.value?.number)
+const numberLabel = computed(() => record.value?.number && record.value.filingNumberProvisional
+  ? '预填备案编号' : label.value.number)
+const numberPlaceholder = computed(() => props.kind === 'reports' ? '未登记' : '待分配')
 const returnedCase = computed(() => record.value?.status === 'returned')
 const submitText = computed(() => returnedCase.value ? '重新提交' : '提交审核')
 const returnReason = computed(() => returnedCase.value
@@ -194,7 +199,7 @@ function jumpToFilingSection(id: string) {
 }
 
 /**
- * 用途 打开业务提交与意见确认窗口。
+ * 用途 打开本次业务操作的确认窗口，并重置行业核实输入。
  * 参数 value 为当前记录支持的流转动作。
  * 返回值 无。
  */
@@ -203,6 +208,8 @@ function confirm(value: ReviewAction | 'submit') {
   command.value = value
   comment.value = ''
   assignedFilingNumber.value = assignsFilingNumber.value ? record.value.number : ''
+  confirmedFilingIndustry.value = ''
+  needsFilingIndustry.value = false
   actionError.value = ''
   stale.value = false
   dialog.value?.showModal()
@@ -220,7 +227,7 @@ function reloadForReview() {
 }
 
 /**
- * 用途 按当前版本提交业务决定。
+ * 用途 按当前版本提交业务决定，必要时携带管理员已核实的行业。
  * 参数 无，使用确认窗口的审核意见。
  * 返回值 提交任务。
  */
@@ -246,7 +253,8 @@ async function act() {
     const endpoint = selected === 'submit' ? '/submit' : '/review-actions'
     const body = selected === 'submit' ? { expectedVersion: snapshot.version }
       : { decision: selected, expectedVersion: snapshot.version, ...(note ? { comment: note } : {}),
-        ...(assignsFilingNumber.value ? { filingNumber } : {}) }
+        ...(assignsFilingNumber.value ? { filingNumber } : {}),
+        ...(needsFilingIndustry.value ? { filingIndustry: confirmedFilingIndustry.value } : {}) }
     await api<CaseMutation>(pathAtStart + endpoint, { method: 'POST', body })
     void refreshWorkbench()
     if (path.value !== pathAtStart) return
@@ -256,8 +264,11 @@ async function act() {
   } catch (error) {
     if (path.value !== pathAtStart) return
     actionError.value = errorText(error)
-    if (error instanceof ApiError && error.status === 409 && error.code !== 'duplicate_number') {
-      stale.value = true
+    if (error instanceof ApiError) {
+      if (error.code === 'filing_industry_unverified') needsFilingIndustry.value = true
+      if (error.status === 409 && !['duplicate_number', 'filing_serial_exhausted'].includes(error.code)) {
+        stale.value = true
+      }
     }
   } finally {
     changing.value = false
@@ -491,9 +502,17 @@ onBeforeUnmount(() => {
         <label v-if="assignsFilingNumber" class="field">
           <span>正式备案编号</span>
           <input v-model="assignedFilingNumber" maxlength="80" required :disabled="changing">
-          <small class="muted" v-if="record?.filingNumberProvisional">可确认预填编号或另填，终审通过后生效。</small>
+          <small class="muted">可确认预填编号或另填，终审通过后生效。</small>
         </label>
+        <p v-if="generatesFilingNumber">终审通过时，系统按备案的行业类型生成正式编号。</p>
         <p v-if="actionError" class="form-message error-message" role="alert">{{ actionError }}</p>
+        <label v-if="needsFilingIndustry" class="field">
+          <span>核实后的行业类型</span>
+          <select v-model="confirmedFilingIndustry" required :disabled="changing || stale">
+            <option disabled value="">请选择核实后的行业</option>
+            <option v-for="industry in record?.filingIndustryOptions" :key="industry" :value="industry">{{ industry }}</option>
+          </select>
+        </label>
         <div class="form-actions">
           <button type="button" class="button neutral" :disabled="changing" @click="dialog?.close()">取消</button>
           <button v-if="stale" type="button" class="button neutral" @click="reloadForReview">重新加载记录</button>

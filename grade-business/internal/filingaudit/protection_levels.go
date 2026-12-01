@@ -19,6 +19,9 @@ var degreeDeclaration = regexp.MustCompile(`(?:造成|构成|属于|判定为|�
 var nonActualProtectionText = regexp.MustCompile(`示例|样例|例如|填写说明|填表说明|模板|假设|如果|如有|若|[□☐]`)
 var standaloneProtectionExample = regexp.MustCompile(`^(?:填写示例|填表示例|示例|样例|例如)\s*[:：]?$`)
 var protectionFieldDeclaration = regexp.MustCompile(`^(.+?)\s*(?:确定为|定级为|填报为|填写为|评定为|为|[:：\t]| {2,})\s*(.*)$`)
+var narrativeGradeDeclaration = regexp.MustCompile(
+	`(业务信息安全保护等级|系统服务安全保护等级|定级对象安全保护等级|最终安全保护等级|最终等级|安全保护等级)(?:确定为|定级为|评定为|为|是)(第?[一二三四五1-5]级)(?:$|[）)])`)
+var otherPeriodGrade = regexp.MustCompile(`历史|上次|原先|此前|既有等级|之前定级|拟定为|拟确定|建议定为|最低为|至少为|不得低于|不低于|可以定为`)
 
 var protectionFieldKeys = func() map[string]string {
 	fields := make(map[string]string)
@@ -66,7 +69,7 @@ func actualProtectionLines(lines []Line) []Line {
 				sentences = append(sentences, sentence)
 			}
 		}
-		actual[i] = Line{Location: line.Location, Text: strings.Join(sentences, "；")}
+		actual[i] = Line{Location: line.Location, Text: strings.Join(sentences, "；"), Structure: line.Structure}
 	}
 	return actual
 }
@@ -82,14 +85,23 @@ func readProtectionFields(doc Document, lines []Line) []protectionField {
 		})
 		for _, clause := range clauses {
 			key, text := protectionFieldValue(clause)
+			if doc.Kind == report && key == "" && !otherPeriodGrade.MatchString(clause) {
+				if match := narrativeGradeDeclaration.FindStringSubmatch(strings.Join(strings.Fields(clause), "")); match != nil {
+					key, text = protectionFieldKeys[match[1]], match[2]
+				}
+			}
 			quote := strings.TrimSpace(clause)
-			if key != "" && text == "" && len(clauses) == 1 && index+1 < len(lines) {
+			if key != "" && text == "" && len(clauses) == 1 && index+1 < len(lines) &&
+				protectionFieldValueFollows(line.Structure, lines[index+1].Structure) {
 				next := strings.TrimSpace(lines[index+1].Text)
 				if strings.IndexAny(next, ":：；;，,|｜") < 0 && protectionFieldKeys[next] == "" {
 					text, quote = next, quote+" "+next
 				}
 			}
 			if key == "level" || key == "business_level" || key == "system_level" {
+				if doc.Kind == report && otherPeriodGrade.MatchString(clause) {
+					continue
+				}
 				text = levelValue(text)
 			}
 			if key != "" && filled(text) {
@@ -100,6 +112,17 @@ func readProtectionFields(doc Document, lines []Line) []protectionField {
 		}
 	}
 	return fields
+}
+
+// protectionFieldValueFollows 用途 确认标签之后的原文可以是同一栏的值。
+// 参数 label、next 为标签和下一段的物理位置。
+// 返回值 在同一表格行内或没有表格定位时为真，跨表或跨行时为假。
+func protectionFieldValueFollows(label, next *wordLocation) bool {
+	if label == nil || label.Table == 0 {
+		return next == nil || next.Table == 0
+	}
+	return next != nil && next.Table == label.Table && next.Row == label.Row &&
+		(next.Column == label.Column || next.Column == label.Column+max(label.ColumnSpan, 1))
 }
 
 // protectionFieldValue 用途 从实际填写的独立字段取出名称及原始值。
@@ -125,6 +148,20 @@ func reportedLevelFields(doc Document) map[string][]value {
 	fields := make(map[string][]value)
 	for _, item := range readProtectionFields(doc, actualProtectionLines(doc.Lines)) {
 		fields[item.key] = append(fields[item.key], item.value)
+	}
+	if doc.Kind == form {
+		structured := filingObjectFields(doc)
+		if numbers, known := structured["object"]; known {
+			fields["object"] = nil
+			for _, number := range numbers {
+				if normalized := objectNumberValue(number.text); normalized != "" {
+					fields["object"] = append(fields["object"], value{normalized, number.source})
+				}
+			}
+		}
+		if counts, known := structured[filingCurrentCount]; known {
+			fields[filingCurrentCount] = counts
+		}
 	}
 	return fields
 }
@@ -200,9 +237,10 @@ type protectionNarrative struct {
 }
 
 type reportProtection struct {
-	parts  [2]protectionNarrative
-	final  []levelCriterion
-	grades map[string][]value
+	parts           [2]protectionNarrative
+	final           []levelCriterion
+	grades          map[string][]value
+	multipleObjects bool
 }
 
 // readReportProtection 用途 从定级报告的正文小节和独立等级声明提取可交叉核对的证据。
@@ -211,7 +249,9 @@ type reportProtection struct {
 func readReportProtection(doc Document) (facts reportProtection) {
 	lines := actualProtectionLines(doc.Lines)
 	facts.grades = make(map[string][]value)
-	for _, item := range readProtectionFields(doc, lines) {
+	objects := make(map[string]string)
+	fields := append(readProtectionFields(doc, lines), reportConclusionGrades(doc, lines)...)
+	for _, item := range fields {
 		grade, _ := strconv.Atoi(item.text)
 		criterion := levelCriterion{grade, item.line}
 		switch item.key {
@@ -221,6 +261,11 @@ func readReportProtection(doc Document) (facts reportProtection) {
 			facts.parts[1].grade = append(facts.parts[1].grade, criterion)
 		case "level":
 			facts.final = append(facts.final, criterion)
+		case "object", "system":
+			key := comparable(item.text)
+			facts.multipleObjects = facts.multipleObjects || objects[item.key] != "" && objects[item.key] != key
+			objects[item.key] = key
+			continue
 		default:
 			continue
 		}
@@ -238,6 +283,47 @@ func readReportProtection(doc Document) (facts reportProtection) {
 		facts.parts[part].readCriterion(text, section, index)
 	}
 	return facts
+}
+
+// reportConclusionGrades 用途 将横排的报告结论表等级列对应到下一行实际值。
+// 参数 doc、lines 为报告原件和保留物理列位置的实际内容。
+// 返回值 能定位到唯一结论行的等级和原文。
+func reportConclusionGrades(doc Document, lines []Line) []protectionField {
+	type row struct{ table, number int }
+	headers := make(map[row]map[int]string)
+	lastRows := make(map[int]int)
+	for _, line := range lines {
+		cell := line.Structure
+		if cell != nil && cell.Table != 0 {
+			lastRows[cell.Table] = max(lastRows[cell.Table], cell.Row)
+		}
+		key := protectionFieldKeys[strings.Join(strings.Fields(line.Text), "")]
+		if cell == nil || cell.Table == 0 || cell.Row == 0 ||
+			(key != "level" && key != "business_level" && key != "system_level") {
+			continue
+		}
+		position := row{cell.Table, cell.Row}
+		if headers[position] == nil {
+			headers[position] = make(map[int]string)
+		}
+		headers[position][cell.Column] = key
+	}
+	var fields []protectionField
+	for index, line := range lines {
+		cell := line.Structure
+		if cell == nil || cell.Row < 2 || cell.Row != lastRows[cell.Table] {
+			continue
+		}
+		head := headers[row{cell.Table, cell.Row - 1}]
+		if len(head) < 2 || head[cell.Column] == "" {
+			continue
+		}
+		if grade := levelValue(line.Text); grade != "" {
+			fields = append(fields, protectionField{head[cell.Column], index, value{grade,
+				filingLineEvidence(doc, line, line.Text)}})
+		}
+	}
+	return fields
 }
 
 // protectionSection 用途 识别报告中两类定级分析的客体、程度及小节切换。
@@ -346,12 +432,19 @@ func reportLevelLines(doc Document) map[int]bool {
 func checkReportProtection(out *evaluation, doc Document) map[string][]value {
 	facts := readReportProtection(doc)
 	names := [2]string{"业务信息", "系统服务"}
-	for index, part := range facts.parts {
-		checkProtectionPart(out, doc, part, index+1, names[index])
+	var tallies [3]gradeFrequency
+	for i := range tallies {
+		tallies[i] = reportGradeFrequency(doc, facts, i)
 	}
-	business, businessRef := uniqueProtectionGrade(facts.grades["business_level"])
-	system, systemRef := uniqueProtectionGrade(facts.grades["system_level"])
-	final, finalRef := uniqueProtectionGrade(facts.grades["level"])
+	for index, part := range facts.parts {
+		begin := len(out.Failed)
+		checkProtectionPart(out, doc, part, index+1, names[index])
+		recordGradeFrequency(out, doc, tallies[index], reportGradeFields[index].name, begin)
+	}
+	recordGradeFrequency(out, doc, tallies[2], reportGradeFields[2].name, len(out.Failed))
+	business, businessRef := primaryReportGrade(doc, facts.grades["business_level"], tallies[0])
+	system, systemRef := primaryReportGrade(doc, facts.grades["system_level"], tallies[1])
+	final, finalRef := primaryReportGrade(doc, facts.grades["level"], tallies[2])
 	if len(facts.grades["business_level"]) != 0 && business == "" || len(facts.grades["system_level"]) != 0 && system == "" {
 		return facts.grades
 	}
@@ -361,6 +454,12 @@ func checkReportProtection(out *evaluation, doc Document) map[string][]value {
 			if ref.Quote != "" {
 				out.addEvidence(ref)
 			}
+		}
+	}
+	for i, grade := range []string{business, system, final} {
+		if grade != "" && tallies[i].conflict {
+			key := reportGradeFields[i].key
+			facts.grades[key] = []value{{grade, []Evidence{businessRef, systemRef, finalRef}[i]}}
 		}
 	}
 	return facts.grades
@@ -412,22 +511,8 @@ func checkProtectionPart(out *evaluation, doc Document, part protectionNarrative
 // 返回值 无。
 func checkMatrixSelection(out *evaluation, doc Document, table, subject, degree int, basis string) {
 	label := []string{"表一", "表二"}[table-1]
-	var rows, columns, grades []int
-	for index, line := range doc.Lines {
-		cell := line.Matrix
-		if cell == nil || cell.Table != table || cell.Y < 0 || cell.DirectFill == "" ||
-			strings.EqualFold(cell.DirectFill, "FFFFFF") {
-			continue
-		}
-		switch {
-		case cell.X == 0 && cell.Y > 0:
-			rows = append(rows, index)
-		case cell.Y == 0 && cell.X > 0:
-			columns = append(columns, index)
-		case cell.X > 0 && cell.Y > 0:
-			grades = append(grades, index)
-		}
-	}
+	selection := readMatrixSelection(doc, table)
+	rows, columns, grades := selection.rows, selection.columns, selection.grades
 	for _, index := range slices.Concat(rows, columns, grades) {
 		out.addEvidence(reportGradeValue(doc, levelCriterion{line: index}).source)
 	}
@@ -460,6 +545,32 @@ func checkMatrixSelection(out *evaluation, doc Document, table, subject, degree 
 	if levelValue(selected.ActualText) != strconv.Itoa(level) {
 		out.Failed = append(out.Failed, fmt.Sprintf("%s固定等级文字与模板不一致（X=%d，Y=%d，应为%s）", label, x, y, levelLabel(level)))
 	}
+}
+
+type matrixSelection struct {
+	rows, columns, grades []int
+}
+
+// readMatrixSelection 用途 查找同一报告矩阵中实际着色的行、列及交叉格。
+// 参数 doc 为原始定级报告，table 为 1 或 2 所指的分项矩阵。
+// 返回值 各已着色单元格的段落位置。
+func readMatrixSelection(doc Document, table int) (selection matrixSelection) {
+	for index, line := range doc.Lines {
+		cell := line.Matrix
+		if cell == nil || cell.Table != table || cell.Y < 0 || cell.DirectFill == "" ||
+			strings.EqualFold(cell.DirectFill, "FFFFFF") {
+			continue
+		}
+		switch {
+		case cell.X == 0 && cell.Y > 0:
+			selection.rows = append(selection.rows, index)
+		case cell.Y == 0 && cell.X > 0:
+			selection.columns = append(selection.columns, index)
+		case cell.X > 0 && cell.Y > 0:
+			selection.grades = append(selection.grades, index)
+		}
+	}
+	return selection
 }
 
 // reportGradeValue 用途 将报告内部数字值和实际原文位置转换为审核证据。

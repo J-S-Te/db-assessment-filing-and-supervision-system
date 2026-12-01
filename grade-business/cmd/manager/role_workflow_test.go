@@ -28,7 +28,7 @@ type workflowVersion struct {
 	Version int64
 }
 
-// TestFourRoleWorkflowOnIsolatedDB 通过完整应用路由跑通同一备案的跨角色办理链。
+// TestFourRoleWorkflowOnIsolatedDB 用途 通过完整应用路由跑通同一备案的跨角色办理链。
 // 参数 t 管理隔离数据库、合成账号和临时附件。
 // 返回值 无。
 func TestFourRoleWorkflowOnIsolatedDB(t *testing.T) {
@@ -50,11 +50,7 @@ func TestFourRoleWorkflowOnIsolatedDB(t *testing.T) {
 	if err := db.QueryRow(t.Context(), `SELECT ((now() AT TIME ZONE 'Asia/Shanghai')::date + 8)::text`).Scan(&w.due); err != nil {
 		t.Fatal(err)
 	}
-	assertOperatorFilingWorkflow(t, handler, w.admin, w.regulator, w.institution, w.operator)
-	var filing string
-	if err := db.QueryRow(t.Context(), "SELECT id::text FROM business_cases WHERE number='BA-ACCESS-001'").Scan(&filing); err != nil {
-		t.Fatal(err)
-	}
+	filing := assertOperatorFilingWorkflow(t, handler, w.admin, w.regulator, w.institution, w.operator)
 	w.implementation(t, filing, reporter)
 	report := w.assessment(t, filing, reporter)
 	plan := w.remediation(t, report)

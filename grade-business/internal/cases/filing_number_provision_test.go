@@ -65,9 +65,7 @@ func TestInstitutionFilingOptionalNumber(t *testing.T) {
 	copied := readResponse[mutation](t, requestJSON(handler, "POST", path+"/copy"+scope, map[string]any{
 		"requestId": "e81aba51-61ce-4b39-aa2e-30bb66f42a6c", "expectedVersion": item.Version,
 	}), 201)
-	pending := preparePrefilledFiling(t, handler, bulkInstitution, "")
-	assertError(t, reviewRequest(handler, filingsURL+"/"+pending.ID, approve, "", pending.Version),
-		400, "filing_number_required")
+	pending := preparePrefilledFiling(t, handler, bulkInstitution, "BA-UNRESERVED")
 	duplicate := reviewInput{versionInput: versionInput{pending.Version}, Decision: approve,
 		FilingNumber: "BA-ALREADY-FORMAL"}
 	assertError(t, requestJSON(handler, "POST", filingsURL+"/"+pending.ID+"/review-actions", duplicate),

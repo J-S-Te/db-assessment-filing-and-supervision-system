@@ -46,11 +46,11 @@ func TestOperatorFilingUploadReplacesSameCategory(t *testing.T) {
 	assertActiveFilingMaterials(t, handler, filingsURL+"/"+item.ID+"/attachments", current)
 }
 
-// TestOperatorFilingGetsNumberAtFinalApproval 验证首报编号由管理端终审分配。
+// TestOperatorFilingGetsNumberAtFinalApproval 用途 验证首报编号由管理端终审自动分配。
 // 参数 t 为隔离 PostgreSQL 和真实 HTTP 路由的测试上下文。
 // 返回值 无。
 func TestOperatorFilingGetsNumberAtFinalApproval(t *testing.T) {
-	_, handler := operatorFilingFixture(t)
+	service, handler := operatorFilingFixture(t)
 	owner := operatorFilingQuery("本地备案单位")
 	form := map[string]string{
 		"systemName": "无编号首报", "assessmentOrg": "隔离测评机构", "level": "2",
@@ -70,19 +70,20 @@ func TestOperatorFilingGetsNumberAtFinalApproval(t *testing.T) {
 	partner := institutionBase + "/filings/" + item.ID
 	initial := readResponse[mutation](t, scopedReview(handler, partner, firstSubmissionScope("隔离测评机构"),
 		approve, sent.Version), 200)
-	assertError(t, reviewRequest(handler, admin, approve, "", initial.Version), 400, "filing_number_required")
-	createFiling(t, handler, "BA-ASSIGNED-001")
+	assertError(t, reviewRequest(handler, admin, approve, "", initial.Version), 400, "filing_industry_unverified")
 	decision := map[string]any{"decision": approve, "expectedVersion": initial.Version, "filingNumber": "ba-assigned-001"}
-	assertError(t, requestJSON(handler, "POST", admin+"/review-actions", decision), 409, "duplicate_number")
-	decision["filingNumber"] = "BA-ASSIGNED-002"
+	assertError(t, requestJSON(handler, "POST", admin+"/review-actions", decision), 400, "filing_number_automatic")
+	setFilingNumberIndustry(t, service.db, item.ID, "银行")
+	delete(decision, "filingNumber")
 	readResponse[mutation](t, requestJSON(handler, "POST", admin+"/review-actions", decision), 200)
 	final := readResponse[recordDetail](t, requestJSON(handler, "GET", local+owner, nil), 200)
-	if final.Number != "BA-ASSIGNED-002" || final.Status != approved {
+	expected := "33080022001-" + filingNumberFixtureYear(t, service.db) + "001"
+	if final.Number != expected || final.Status != approved {
 		t.Fatalf("管理端分配的编号未与终审状态同步: %+v", final)
 	}
 }
 
-// TestOperatorFilingTracksSharedReview 核对自主备案在三端共享提交、退回及通过进度。
+// TestOperatorFilingTracksSharedReview 用途 核对自主备案的三端状态及正式编号回执。
 // 参数 t 为隔离测试库与临时材料目录的测试上下文。
 // 返回值 无。
 func TestOperatorFilingTracksSharedReview(t *testing.T) {
@@ -119,12 +120,14 @@ func TestOperatorFilingTracksSharedReview(t *testing.T) {
 	assertAssignedNotice(t, s, "filings", item.ID, sent.Version, pendingInitial, "institution", "隔离测评机构")
 	initial := readResponse[mutation](t, scopedReview(handler, partner, partnerScope, approve, sent.Version), 200)
 	assertOperatorFilingScopeStatus(t, handler, item.ID, own, pendingFinal)
+	setFilingNumberIndustry(t, s.db, item.ID, "其他")
 	readResponse[mutation](t, requestJSON(handler, "POST", admin+"/review-actions", reviewInput{
-		versionInput: versionInput{initial.Version}, Decision: approve, FilingNumber: "BA-SELF",
+		versionInput: versionInput{initial.Version}, Decision: approve,
 	}), 200)
 	assertOperatorReviewNotice(t, s, item.ID, approved)
 	assertOperatorFilingScopeStatus(t, handler, item.ID, own, approved)
-	assertOperatorFilingReceipt(t, handler, receipt, "审核通过回执", "BA-SELF")
+	number := "33080099001-" + filingNumberFixtureYear(t, s.db) + "001"
+	assertOperatorFilingReceipt(t, handler, receipt, "审核通过回执", number)
 	events := readResponse[itemResponse[reviewEvent]](
 		t, requestJSON(handler, "GET", local+"/review-history"+own, nil), 200).Items
 	if len(events) != 5 || events[3].Comment != "请复核单位材料" ||

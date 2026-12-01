@@ -39,6 +39,7 @@ type Line struct {
 	Structure             *wordLocation `json:",omitempty"`
 	CertificateTechnology string        `json:",omitempty"`
 	CertificateSlot       string        `json:",omitempty"`
+	CertificateImages     []string      `json:",omitempty"`
 }
 
 // Unit 是业务名录中的在册责任单位。
@@ -70,41 +71,43 @@ type Result struct {
 var headingPrefix = regexp.MustCompile(`^(?:[（(][一二三四五六七八九十0-9]+[）)]|[0-9一二三四五六七八九十]+[、.)．]|[0-9]{2}[\t 　]+)\s*`)
 
 var labels = map[string][]string{
-	"object":              {"定级对象编号", "对象编号"},
-	"current_count":       {"本次备案的定级对象数量", "本次备案定级对象数量", "本次定级对象数量"},
-	"total_count":         {"定级对象总数", "定级对象总数（含本次备案）", "定级对象总数(含本次备案)"},
-	"unit":                {"单位名称", "定级单位名称", "运营使用单位名称", "备案单位名称"},
-	"system":              {"系统名称", "定级对象名称", "网络名称"},
-	"district_code":       {"行政区划代码", "行政区划码"},
-	"relation":            {"隶属关系", "单位隶属关系"},
-	"credit":              {"统一社会信用代码", "单位统一社会信用代码", "社会信用代码"},
-	"classification_date": {"定级时间", "定级日期"},
-	"commission_date":     {"投入运行时间", "投入运行日期", "上线时间"},
-	"form_filled_date":    {"填表日期", "填表时间"},
-	"seal":                {"用章状态", "盖章状态", "盖章核验结果", "用章核验结果"},
-	"person":              {"主管人员", "直接负责的主管人员", "负责人姓名"},
-	"level":               {"安全保护等级", "定级对象安全保护等级", "网络安全保护等级", "系统定级级别", "保护等级"},
-	"business_level":      {"业务保护等级", "业务信息安全保护等级", "业务信息保护等级"},
-	"system_level":        {"系统保护等级", "系统服务安全保护等级", "系统服务保护等级"},
-	"object_business":     {"业务信息侵害客体论证", "业务信息受到破坏时所侵害客体的确定"},
-	"object_system":       {"系统服务侵害客体论证", "系统服务受到破坏时所侵害客体的确定"},
-	"assets":              {"资产清单", "资产列表", "平台构成"},
-	"topology":            {"拓扑节点", "拓扑资产", "网络拓扑资产", "网络结构拓扑图", "网络拓扑图"},
-	"network":             {"网络性质"},
-	"boundary":            {"网络边界", "网络边界描述"},
-	"business":            {"承载业务", "业务描述", "定级对象描述", "定级对象情况"},
-	"new_tech":            {"新技术新应用", "新技术新应用场景"},
-	"data":                {"承载数据", "数据类别", "数据类型"},
-	"sharing":             {"是否单位间数据流转", "是否存在单位间数据流转", "单位间数据流转"},
-	"recipient":           {"数据流转对象", "对外提供对象", "单位间数据流转对象"},
-	"responsible":         {"责任主体", "网络安全保护责任主体"},
-	"maintenance":         {"运维主体", "运行维护主体"},
-	"cloud":               {"云计算场景", "是否采用云计算", "采用云计算", "是否采用云计算技术", "是否采用云计算场景"},
-	"bigdata":             {"大数据场景", "是否采用大数据", "采用大数据", "是否采用大数据技术", "是否采用大数据场景"},
-	"cloud_name":          {"云平台名称", "云服务平台名称"},
-	"cloud_proof":         {"云平台的备案证明", "云平台备案证明"},
-	"bigdata_proof":       {"大数据平台的备案证明", "大数据平台备案证明"},
-	"bigdata_name":        {"大数据平台名称", "大数据系统名称"},
+	"object":                       {"定级对象编号", "对象编号"},
+	"current_count":                {"本次备案的定级对象数量", "本次备案定级对象数量", "本次定级对象数量"},
+	"total_count":                  {"定级对象总数", "定级对象总数（含本次备案）", "定级对象总数(含本次备案)"},
+	"unit":                         {"单位名称", "定级单位名称", "运营使用单位名称", "备案单位名称"},
+	"system":                       {"系统名称", "定级对象名称", "网络名称"},
+	"district_code":                {"行政区划代码", "行政区划码"},
+	"relation":                     {"隶属关系", "单位隶属关系"},
+	"credit":                       {"统一社会信用代码", "单位统一社会信用代码", "社会信用代码"},
+	"classification_date":          {"定级时间", "定级日期"},
+	"commission_date":              {"投入运行时间", "投入运行日期", "上线时间"},
+	"form_filled_date":             {"填表日期", "填表时间"},
+	"seal":                         {"用章状态", "盖章状态", "盖章核验结果", "用章核验结果"},
+	"person":                       {"主管人员", "直接负责的主管人员", "负责人姓名"},
+	"level":                        {"安全保护等级", "定级对象安全保护等级", "网络安全保护等级", "系统定级级别", "保护等级"},
+	"business_level":               {"业务保护等级", "业务信息安全保护等级", "业务信息保护等级"},
+	"system_level":                 {"系统保护等级", "系统服务安全保护等级", "系统服务保护等级"},
+	"object_business":              {"业务信息侵害客体论证", "业务信息受到破坏时所侵害客体的确定"},
+	"object_system":                {"系统服务侵害客体论证", "系统服务受到破坏时所侵害客体的确定"},
+	"assets":                       {"资产清单", "资产列表", "平台构成"},
+	"topology":                     {"拓扑节点", "拓扑资产", "网络拓扑资产", "网络结构拓扑图", "网络拓扑图"},
+	"network":                      {"网络性质"},
+	"boundary":                     {"网络边界", "网络边界描述"},
+	"business":                     {"承载业务", "业务描述", "定级对象描述", "定级对象情况"},
+	"new_tech":                     {"新技术新应用", "新技术新应用场景"},
+	"data":                         {"承载数据", "数据类别", "数据类型"},
+	"sharing":                      {"是否单位间数据流转", "是否存在单位间数据流转", "单位间数据流转"},
+	"recipient":                    {"数据流转对象", "单位间数据流转对象"},
+	filingInternalFlowField:        {"本单位内部数据流转", "是否存在本单位内部数据流转", "单位内部数据流转"},
+	filingExternalInteractionField: {"与其他数据处理者的交互情况", "与外部数据处理者交互", "是否与外部数据处理者交互"},
+	"responsible":                  {"责任主体", "网络安全保护责任主体"},
+	"maintenance":                  {"运维主体", "运行维护主体"},
+	"cloud":                        {"云计算场景", "是否采用云计算", "采用云计算", "是否采用云计算技术", "是否采用云计算场景"},
+	"bigdata":                      {"大数据场景", "是否采用大数据", "采用大数据", "是否采用大数据技术", "是否采用大数据场景"},
+	"cloud_name":                   {"云平台名称", "云服务平台名称"},
+	"cloud_proof":                  {"云平台的备案证明", "云平台备案证明"},
+	"bigdata_proof":                {"大数据平台的备案证明", "大数据平台备案证明"},
+	"bigdata_name":                 {"大数据平台名称", "大数据系统名称"},
 }
 
 type value struct {
@@ -128,9 +131,17 @@ func collect(docs []Document) entries {
 			group = make(map[string][]value)
 			result[doc.Kind] = group
 		}
+		var structured map[string][]value
+		if doc.Kind == form {
+			structured = filingObjectFields(doc)
+			for field, values := range structured {
+				group[field] = append(group[field], values...)
+			}
+		}
 		for i, line := range doc.Lines {
 			key, text, quote := fieldAt(doc.Lines, i, auditFieldLabels)
-			if key == "" || strings.TrimSpace(text) == "" || (key != "relation" && !filled(text)) {
+			if _, found := structured[key]; found || key == "" || strings.TrimSpace(text) == "" ||
+				(key != "relation" && !filled(text)) {
 				continue
 			}
 			e := Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,

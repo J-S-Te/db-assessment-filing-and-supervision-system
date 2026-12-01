@@ -1,5 +1,6 @@
 """在明确隔离的本机预览中验收运营者自主备案和换机构复测。"""
 
+import re
 from urllib.parse import urlencode
 
 from acceptance import (
@@ -16,7 +17,6 @@ OPER = "?" + urlencode({"organization": OWNER})
 OUTSIDE = "?" + urlencode({"organization": OTHER})
 OLD_SCOPE = "?" + urlencode({"institution": OLD})
 TARGET_SCOPE = "?" + urlencode({"institution": TARGET})
-FIRST_NUMBER = "OP-F-" + RUN
 
 
 def scoped_path(admin, audience):
@@ -74,11 +74,11 @@ def check_receipt(path, expected_text):
 
 def verify_first_filing():
     """运营者首报和补正后取得审批回执。
-    参数 无，测试资料使用本批独立编号。
+    参数 无，测试资料使用本批独立单位。
     返回值 通过审核的监管备案路径。
     """
     collection = API + "/operator/filings"
-    form = {"number": FIRST_NUMBER, "systemName": "自主备案首报测试系统", "assessmentOrg": OLD, "level": "3"}
+    form = {"systemName": "自主备案首报测试系统", "assessmentOrg": OLD, "level": "3"}
     request("POST", collection + OPER, {**form, "organizationName": OTHER}, status=400)
     draft = request("POST", collection + OPER, form, 201)
     path = collection + "/" + draft["id"]
@@ -92,7 +92,7 @@ def verify_first_filing():
     upload(path, "classification_report", "operator-classification.pdf", scope=OPER)
     assert scoped_action(path, "submit")["status"] == "pending_initial"
     check_states(admin, "pending_initial")
-    check_receipt(path, FIRST_NUMBER)
+    check_receipt(path, "待分配")
     institution_transition(admin, "return_for_correction", "returned", comment="补充备案说明")
     check_states(admin, "returned")
     check_business_delivery(admin, "operator", OWNER, "returned")
@@ -100,10 +100,11 @@ def verify_first_filing():
     assert scoped_action(path, "submit")["status"] == "pending_initial"
     institution_transition(admin, "approve", "pending_final")
     check_states(admin, "pending_final")
-    transition(admin, "approve", "approved")
+    transition(admin, "approve", "approved", filing_industry="其他")
     result = check_states(admin, "approved")
     assert result["receiptAvailable"]
-    check_receipt(path, FIRST_NUMBER)
+    assert re.fullmatch(r"33080099[0-9]{3}-[0-9]{5}", result["number"])
+    check_receipt(path, result["number"])
     expected = request("GET", admin + "/review-history")["items"]
     assert len(expected) == 5 and request("GET", path + "/review-history" + OPER)["items"] == expected
     check_business_delivery(admin, "operator", OWNER, "approved")
@@ -144,8 +145,9 @@ def verify_change(filing):
     institution_transition(admin, "approve", "pending_final")
     transition(admin, "approve", "approved")
     check_states(admin, "approved")
-    check_receipt(path, FIRST_NUMBER)
-    assert check_states(filing, "approved")["systemName"] == "普通变更后的业务系统"
+    detail = check_states(filing, "approved")
+    check_receipt(path, detail["number"])
+    assert detail["systemName"] == "普通变更后的业务系统"
     print("PASS: 自主变更、监管材料下载、同一备案在审互斥及变更回执")
 
 
@@ -249,8 +251,9 @@ def verify_cancellation(filing):
     check_states(admin, "pending_initial", TARGET_SCOPE)
     institution_transition(admin, "approve", "pending_final", TARGET_SCOPE)
     transition(admin, "approve", "approved")
-    assert check_states(filing, "approved", TARGET_SCOPE)["cancelledAt"]
-    check_receipt(path, FIRST_NUMBER)
+    detail = check_states(filing, "approved", TARGET_SCOPE)
+    assert detail["cancelledAt"]
+    check_receipt(path, detail["number"])
     check_business_delivery(admin, "operator", OWNER, "approved")
     check_business_delivery(filing, "operator", OWNER, "approved", current_status="cancelled")
     print("PASS: 自主注销、数据处置说明、注销结果同步及回执")

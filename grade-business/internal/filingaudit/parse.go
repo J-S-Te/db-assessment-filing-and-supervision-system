@@ -14,7 +14,7 @@ import (
 // PDFText 从有界的本地 PDF 输入中读取文字层并保留物理分页。
 type PDFText func(context.Context, io.ReadSeeker) ([]string, error)
 
-// Parse 根据保存附件的格式读取可用于规则比对的原文。
+// Parse 用途 根据保存附件的格式读取可用于规则比对的原文。
 // 参数 ctx、name、source、size 和 pdf 分别为执行上下文、文件名、内容、大小和文字层解析器。
 // 返回值 带实际位置的文档文字，或类型、边界及解析错误。
 func Parse(ctx context.Context, name string, source io.ReaderAt, size int64, pdf PDFText) ([]Line, error) {
@@ -42,6 +42,13 @@ func Parse(ctx context.Context, name string, source io.ReaderAt, size int64, pdf
 			}
 		}
 		attachCertificatePictures(lines, locations, true)
+		for _, picture := range pictures {
+			if picture.VerifiedImage && picture.Paragraph >= 0 && picture.Paragraph < len(lines) &&
+				lines[picture.Paragraph].CertificateTechnology != "" {
+				line := &lines[picture.Paragraph]
+				line.CertificateImages = append(line.CertificateImages, picture.Name)
+			}
+		}
 		return lines, err
 	case ".pdf":
 		if pdf == nil || size < 1 || size > 20<<20 {

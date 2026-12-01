@@ -1,13 +1,18 @@
 package filingaudit
 
-import "regexp"
+import (
+	"regexp"
+	"slices"
+)
 
 const filingCheckboxRule = "核对备案表的实际选中标记。☑、☒、✓、✔、√表示对应选项被选中，□、☐表示空框。" +
 	"按所在栏位和符号后紧邻的选项判断，保留原始引文。普通括号、仅有选项文字或图像不可辨时写明选中状态待核实。"
 
 const filingCertificateRule = "表四相应的备案证明栏内嵌图片、或可对应的独立文件，都可作为已提供证明的依据。" +
 	"原件结构已定位到内嵌图片时按已附图处理，附件名称留空无需补填。" +
-	"图像内容、清晰度及与所用平台的归属单独核对。摘录未显示图片时按原件结构和可用图像核验，文字占位本身不足以判缺件。"
+	"核对可读图像的备案编号、平台名称和等级。已附图但图中关键信息模糊、无法读取或没有可用图像观察时，写明已附图并提示人工复核图中内容。"
+
+const filingUnusedBigDataRule = "表四「是否采用大数据技术」明确勾选否时，跳过大数据专属的系统组成、出境、平台信息和证明审核。跳过项无须输出为问题或待核项，云计算及实际承载数据另按适用规则审核。"
 
 const certificateImageKind = "embedded_certificate_image_"
 
@@ -50,7 +55,52 @@ func certificateImageEvidence(doc Document, technology string) []Evidence {
 		refs = append(refs, Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
 			Location: line.Location, Quote: label + "栏已附内嵌图片。", Kind: certificateImageKind + tech})
 	}
+	if slices.ContainsFunc(refs, func(ref Evidence) bool {
+		return ref.Kind == certificateImageKind+"bigdata"
+	}) && hasFilingTechnologyChoice(doc, "bigdata", "no") {
+		refs = slices.DeleteFunc(refs, func(ref Evidence) bool { return ref.Kind == certificateImageKind+"bigdata" })
+	}
 	return refs
+}
+
+// hasFilingTechnologyChoice 用途 按实际采用栏确认同份备案表是否选择给定选项。
+// 参数 doc、technology、choice 为备案表、技术类别及 yes 或 no。
+// 返回值 实际选项唯一且一致时为真。
+func hasFilingTechnologyChoice(doc Document, technology, choice string) bool {
+	if doc.Kind != form {
+		return false
+	}
+	options, _ := valuesFor(collect([]Document{doc})[form][technology], technologyChoice)
+	return slices.Equal(options, []string{choice})
+}
+
+// FilingCertificateImageLocation 用途 关联已批准媒体名和表四实际包含该图的备案证明栏。
+// 参数 lines、name 为同一原件的解析段落及已批准的媒体文件名。
+// 返回值 技术类别和原文段落。无法唯一对应时为空。
+func FilingCertificateImageLocation(lines []Line, name string) (string, string) {
+	var technology, location string
+	for _, line := range lines {
+		if !slices.Contains(line.CertificateImages, name) {
+			continue
+		}
+		if location != "" {
+			return "", ""
+		}
+		technology, location = line.CertificateTechnology, line.Location
+	}
+	return technology, location
+}
+
+// certificateImageTechnology 用途 从批准证明栏区域的图像定位恢复观察所属技术。
+// 参数 doc、location 为当前原件及图像裁切坐标。
+// 返回值 对应的技术标识，无匹配时为空。
+func certificateImageTechnology(doc Document, location string) string {
+	for _, image := range doc.Images {
+		if image.Approved && image.Location == location {
+			return image.CertificateTechnology
+		}
+	}
+	return ""
 }
 
 // certificateSlotLocation 用途 查找图片所在证明栏的原件标题位置。

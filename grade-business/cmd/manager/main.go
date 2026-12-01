@@ -419,6 +419,11 @@ func materialContent(records *cases.Service, model *filingaudit.DeepSeek) preche
 				if location := filingaudit.FilingTopologyImageLocation(lines, region.WordImage); ok && location != "" {
 					image.Topology, image.Location = true, location+" · "+image.Location
 				}
+				if doc.Kind == "filing_form" && region.RuleID == "filing_certificate" && ok {
+					if technology, location := filingaudit.FilingCertificateImageLocation(lines, region.WordImage); technology != "" {
+						image.CertificateTechnology, image.Location = technology, location+" · "+image.Location
+					}
+				}
 				return image, ok
 			})
 			if len(images) > 0 {
