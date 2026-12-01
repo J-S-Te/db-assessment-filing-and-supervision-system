@@ -17,17 +17,17 @@ func TestWordPiecesReadsMixedText(t *testing.T) {
 	binary.LittleEndian.PutUint32(pieces[8:], 6)
 	binary.LittleEndian.PutUint32(pieces[14:], 0x40000000)
 	binary.LittleEndian.PutUint32(pieces[22:], 3)
-	result, err := decodePieces(source, pieces, 6)
+	result, err := decodePieces(source, pieces, 6, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := wordParagraphs(append(result, []rune("\x13FORMTEXT\x14选中值\x15")...))
+	got, _, err := wordParagraphs(append(result, []rune("\x13FORMTEXT\x14选中值\x15")...), nil)
 	want := []string{"A€", "表格", "选中值"}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("decoded %q, want %q, err=%v", got, want, err)
 	}
 	binary.LittleEndian.PutUint32(pieces[22:], 100)
-	if _, err := decodePieces(source, pieces, 6); !errors.Is(err, ErrInvalid) {
+	if _, err := decodePieces(source, pieces, 6, nil, nil); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("越界片段应拒绝，err=%v", err)
 	}
 }

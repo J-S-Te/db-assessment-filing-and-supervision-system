@@ -74,6 +74,10 @@ func evaluateBusiness(out *evaluation, in auditInput) {
 	counts := make(map[string]int)
 	for _, doc := range in.docs {
 		counts[doc.Kind]++
+		if audience := serviceAudienceEvidence(doc); len(audience) != 0 {
+			out.addEvidence(audience[:min(2, len(audience))]...)
+			out.Notes = append(out.Notes, bothServiceAudiences)
+		}
 		for _, passage := range businessPassages(doc) {
 			groups[passage.section] = append(groups[passage.section], passage.value.text)
 			out.addEvidence(passage.value.source)
@@ -204,4 +208,72 @@ func explicitlyExcludesBusiness(text, claim string) bool {
 		}
 	}
 	return false
+}
+
+// verifyServiceAudienceFact 用途 按实际勾选及整套系统的明示服务限制复核模型意见。
+// 参数 finding 为当前本轮发现，index 为已发送的原件引文及结构。
+// 返回值 按服务对象规则校正的发现以及是否适用本项核对。
+func verifyServiceAudienceFact(finding reviewFinding, index map[string]preparedSource) (reviewFinding, bool) {
+	if finding.Field != filingServiceAudienceField && finding.Field != serviceAudienceComparisonField {
+		return finding, false
+	}
+	docs := citedFilingDocuments(index, finding.Evidence)
+	var refs, reportRefs []Evidence
+	for _, doc := range docs {
+		refs = append(refs, serviceAudienceEvidence(doc)...)
+		if doc.Kind == report {
+			for _, ref := range finding.Evidence {
+				if sameFilingEvidenceDocument(ref, Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName}) {
+					reportRefs = append(reportRefs, ref)
+				}
+			}
+		}
+	}
+	if !supportsFilingFact(finding.Field, refs, finding.Evidence) || len(refs) != 1 {
+		return pendingServiceAudience(finding), true
+	}
+	if finding.Field == serviceAudienceComparisonField {
+		if len(docs) != 2 || len(reportRefs) == 0 || !comparableServiceAudienceDocuments(docs) {
+			return pendingServiceAudience(finding), true
+		}
+		if restricted := slices.IndexFunc(reportRefs, excludesServiceAudience); restricted >= 0 {
+			finding.Kind, finding.Source = "cross_defect", "local_rules"
+			finding.Text = "备案表服务对象包括内部人员和社会公众，定级报告对同一系统明确排除其中一类。"
+			finding.Evidence = append(refs, reportRefs[restricted])
+			return finding, true
+		}
+		if !slices.ContainsFunc(reportRefs, func(ref Evidence) bool {
+			return internalAudience.MatchString(ref.Quote) || publicAudience.MatchString(ref.Quote)
+		}) {
+			return pendingServiceAudience(finding), true
+		}
+	}
+	finding.Kind, finding.Source = "checked", "local_rules"
+	finding.Text, finding.Evidence = bothServiceAudiences, append(refs, reportRefs...)
+	return finding, true
+}
+
+// comparableServiceAudienceDocuments 用途 核验服务对象比对的两个材料是否有对象冲突。
+// 参数 docs 为实际引用的一份备案表和一份定级报告。
+// 返回值 可在同一审核对象下比对时为真。
+func comparableServiceAudienceDocuments(docs []Document) bool {
+	fields := collect(docs)
+	for _, key := range []string{"system", "object"} {
+		formValues, _ := valuesFor(fields[form][key], comparable)
+		reportValues, _ := valuesFor(fields[report][key], comparable)
+		if len(formValues) > 1 || len(reportValues) > 1 ||
+			len(formValues) == 1 && len(reportValues) == 1 && formValues[0] != reportValues[0] {
+			return false
+		}
+	}
+	return true
+}
+
+// pendingServiceAudience 用途 在没有同口径原件时保留服务对象核对事项。
+// 参数 finding 为模型提出的单条服务对象结论。
+// 返回值 保留出处的待核实意见。
+func pendingServiceAudience(finding reviewFinding) reviewFinding {
+	finding.Kind, finding.Source = "pending", "local_rules"
+	finding.Text = "请依据同一定级对象的实际勾选和服务范围核对服务对象。"
+	return finding
 }

@@ -31,12 +31,14 @@ type TopologyText struct {
 
 // Line 指向原件的物理页、文档段落或表格行。
 type Line struct {
-	Location       string
-	Text           string
-	Matrix         *matrixCell
-	FormRow        *filingFormRow
-	TopologyImages []string      `json:",omitempty"`
-	Structure      *wordLocation `json:",omitempty"`
+	Location              string
+	Text                  string
+	Matrix                *matrixCell
+	FormRow               *filingFormRow
+	TopologyImages        []string      `json:",omitempty"`
+	Structure             *wordLocation `json:",omitempty"`
+	CertificateTechnology string        `json:",omitempty"`
+	CertificateSlot       string        `json:",omitempty"`
 }
 
 // Unit 是业务名录中的在册责任单位。
@@ -72,7 +74,7 @@ var labels = map[string][]string{
 	"total_count":         {"定级对象总数", "定级对象总数（含本次备案）", "定级对象总数(含本次备案)"},
 	"unit":                {"单位名称", "定级单位名称", "运营使用单位名称", "备案单位名称"},
 	"system":              {"系统名称", "定级对象名称", "网络名称"},
-	"district_code":       {"行政区划代码", "行政区划"},
+	"district_code":       {"行政区划代码", "行政区划码"},
 	"relation":            {"隶属关系", "单位隶属关系"},
 	"credit":              {"统一社会信用代码", "单位统一社会信用代码", "社会信用代码"},
 	"classification_date": {"定级时间", "定级日期"},
@@ -96,8 +98,8 @@ var labels = map[string][]string{
 	"recipient":           {"数据流转对象", "对外提供对象", "单位间数据流转对象"},
 	"responsible":         {"责任主体", "网络安全保护责任主体"},
 	"maintenance":         {"运维主体", "运行维护主体"},
-	"cloud":               {"云计算场景", "是否采用云计算", "采用云计算"},
-	"bigdata":             {"大数据场景", "是否采用大数据", "采用大数据"},
+	"cloud":               {"云计算场景", "是否采用云计算", "采用云计算", "是否采用云计算技术", "是否采用云计算场景"},
+	"bigdata":             {"大数据场景", "是否采用大数据", "采用大数据", "是否采用大数据技术", "是否采用大数据场景"},
 	"cloud_name":          {"云平台名称", "云服务平台名称"},
 	"cloud_proof":         {"云平台的备案证明", "云平台备案证明"},
 	"bigdata_proof":       {"大数据平台的备案证明", "大数据平台备案证明"},
@@ -115,12 +117,6 @@ type entries map[string]map[string][]value
 // 参数 docs 为按附件和原件位置排序的材料正文。
 // 返回值 按材料类别及字段分组的原文值。
 func collect(docs []Document) entries {
-	fields := make(map[string]string)
-	for key, names := range labels {
-		for _, name := range names {
-			fields[name] = key
-		}
-	}
 	result := make(entries)
 	for _, doc := range docs {
 		if doc.Kind != form && doc.Kind != report {
@@ -132,8 +128,8 @@ func collect(docs []Document) entries {
 			result[doc.Kind] = group
 		}
 		for i, line := range doc.Lines {
-			key, text, quote := fieldAt(doc.Lines, i, fields)
-			if key == "" || !filled(text) {
+			key, text, quote := fieldAt(doc.Lines, i, auditFieldLabels)
+			if key == "" || strings.TrimSpace(text) == "" || (key != "relation" && !filled(text)) {
 				continue
 			}
 			e := Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
@@ -144,14 +140,34 @@ func collect(docs []Document) entries {
 	return result
 }
 
-// fieldAt 识别带分隔符的字段及 Word 表格中分开的标签和值。
+var auditFieldLabels = func() map[string]string {
+	fields := make(map[string]string)
+	for key, names := range labels {
+		for _, name := range names {
+			fields[name] = key
+		}
+	}
+	return fields
+}()
+
+// fieldAt 用途 识别带分隔符的字段和表格内分开的标签和值。
 // 参数 lines、i 为原文和行位置，fields 为支持的标签。
 // 返回值 字段标识、值和带上下文的原文引证。
 func fieldAt(lines []Line, i int, fields map[string]string) (string, string, string) {
-	text := strings.TrimSpace(lines[i].Text)
+	text := fieldText(lines[i].Text)
 	field := headingPrefix.ReplaceAllString(text, "")
+	if label := filingAffiliationLabel.FindString(field); label != "" && fields["隶属关系"] == "relation" {
+		value, quote := filingAffiliationAt(lines, i, text, field[len(label):])
+		return "relation", value, quote
+	}
 	if !filled(field) {
 		return "", "", ""
+	}
+	for _, label := range []*regexp.Regexp{filingFormFieldLabel, filingTechnologyLabel} {
+		if match := label.FindStringSubmatch(field); match != nil && fields[match[1]] != "" {
+			field = match[1] + "：" + field[len(match[0]):]
+			break
+		}
 	}
 	separator := strings.IndexAny(field, "：:\t")
 	if separator < 0 {
@@ -173,13 +189,27 @@ func fieldAt(lines []Line, i int, fields map[string]string) (string, string, str
 	if key == "" || i+1 >= len(lines) {
 		return "", "", ""
 	}
-	next := strings.TrimSpace(lines[i+1].Text)
+	next := fieldText(lines[i+1].Text)
 	nextLabel, _, _ := strings.Cut(headingPrefix.ReplaceAllString(next, ""), "：")
 	if fields[nextLabel] != "" || fields[strings.SplitN(next, ":", 2)[0]] != "" ||
+		filingFormFieldLabel.MatchString(next) || filingAffiliationLabel.MatchString(next) ||
+		filingTechnologyLabel.MatchString(next) || (key == "district_code" && filingCodeNextHeading.MatchString(next)) ||
 		!filled(next) || strings.HasPrefix(next, "表") {
 		return "", "", ""
 	}
 	return key, next, text + " " + next
+}
+
+// fieldText 用途 从原件文字剥离可选的格式证据后缀。
+// 参数 text 为材料原文。
+// 返回值 不带版式说明的实填文字。
+func fieldText(text string) string {
+	for _, marker := range []string{"〔Word 符号 ", "〔合并单元格 ", "〔单元格底纹 "} {
+		if before, _, ok := strings.Cut(text, marker); ok {
+			text = before
+		}
+	}
+	return strings.TrimSpace(text)
 }
 
 // filled 过滤空白、模板占位和说明段落。

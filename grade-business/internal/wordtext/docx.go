@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 )
 
@@ -98,6 +99,7 @@ type paragraphReader struct {
 	buffer     strings.Builder
 	paragraphs []string
 	gotBody    bool
+	checkboxes docxCheckboxReader
 }
 
 type paragraphObserver func(xml.Token, *paragraphReader, int, int)
@@ -119,14 +121,15 @@ func readParagraphs(source []byte, tables *tableReader, observe paragraphObserve
 		}
 		switch node := token.(type) {
 		case xml.StartElement:
-			if !state.start(node.Name) {
+			if !state.start(node) {
 				return nil, ErrInvalid
 			}
 			if observe != nil {
 				observe(node, &state, before, int(decoder.InputOffset()))
 			}
-			if state.paragraph > 0 && isWordName(node.Name) && node.Name.Local == "sym" {
-				state.buffer.WriteString(wordCheckboxSymbol(node.Attr))
+			if state.paragraph > 0 && isWordName(node.Name) && node.Name.Local == "sym" &&
+				!state.checkboxes.hidesSavedValue() && !insideRemovedDOCXRun(state.stack) {
+				state.buffer.WriteString(wordCheckboxSymbol(node))
 			}
 			if tables != nil {
 				tables.start(node, &state)
@@ -145,53 +148,52 @@ func readParagraphs(source []byte, tables *tableReader, observe paragraphObserve
 			if state.text > 0 {
 				state.buffer.Write(node)
 			}
+			state.checkboxes.readInstruction(node)
 		case xml.Directive:
 			return nil, ErrInvalid
 		}
 	}
 }
 
-// wordCheckboxSymbol 用途 将明确的 Wingdings 2 勾选框按原件状态转为 Unicode。
-// 参数 attrs 为 Word 字形的字体与字符编码。
+// wordCheckboxSymbol 用途 将明确的 Word 字形按原件勾选状态转为 Unicode。
+// 参数 node 为带符号字体及字符编码的 Word 元素。
 // 返回值 已知的空框或勾选框，其他字形返回空。
-func wordCheckboxSymbol(attrs []xml.Attr) string {
-	var font, code string
-	for _, attr := range attrs {
-		switch attr.Name.Local {
-		case "font":
-			font = attr.Value
-		case "char":
-			code = strings.ToUpper(attr.Value)
+func wordCheckboxSymbol(node xml.StartElement) string {
+	code, err := strconv.ParseUint(wordAttribute(node, "char"), 16, 16)
+	if err == nil {
+		if mark := checkboxGlyph(wordAttribute(node, "font"), uint16(code)); mark != 0 {
+			return string(mark)
 		}
 	}
-	if !strings.EqualFold(font, "Wingdings 2") {
-		return ""
-	}
-	return wingdingsCheckbox(code)
+	return ""
 }
 
 // wingdingsCheckbox 用途 识别 Wingdings 2 中与备案审核相关的勾选字形。
 // 参数 code 为大写十六进制字符码。
 // 返回值 对应的空框、勾选框或空值。
 func wingdingsCheckbox(code string) string {
-	switch code {
-	case "0052", "F052":
-		return "☑"
-	case "0030", "F030", "00A3", "F0A3":
-		return "□"
+	value, err := strconv.ParseUint(code, 16, 16)
+	if err == nil {
+		if mark := checkboxGlyph("Wingdings 2", uint16(value)); mark != 0 {
+			return string(mark)
+		}
 	}
 	return ""
 }
 
-// start 跟踪正文内的段落与文本元素并限制 XML 嵌套。
-// 参数 name 为开始读取的元素名称。
+// start 用途 跟踪正文段落、文本及复选框元素并限制 XML 嵌套。
+// 参数 node 为开始读取的正文元素及属性。
 // 返回值 元素结构可接受时为真。
-func (p *paragraphReader) start(name xml.Name) bool {
+func (p *paragraphReader) start(node xml.StartElement) bool {
+	name := node.Name
 	depth := len(p.stack) + 1
 	if depth > 128 || depth == 1 && (p.gotBody || !isWordName(name) || name.Local != "document") {
 		return false
 	}
 	p.stack = append(p.stack, name)
+	if p.paragraph != 0 && p.captureCheckbox(node) {
+		return true
+	}
 	if !isWordName(name) {
 		return true
 	}
@@ -216,12 +218,13 @@ func (p *paragraphReader) start(name xml.Name) bool {
 	return true
 }
 
-// end 结束元素读取并保留已读取的段落及位置。
+// end 用途 结束元素读取并保留段落、复选框状态及既有段号。
 // 参数 无。
 // 返回值 段落数仍在限制内时为真。
 func (p *paragraphReader) end() bool {
 	depth := len(p.stack)
 	p.stack = p.stack[:depth-1]
+	p.checkboxes.end(depth)
 	switch depth {
 	case p.text:
 		p.text = 0

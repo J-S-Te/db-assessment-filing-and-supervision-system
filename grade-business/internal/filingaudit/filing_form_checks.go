@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"grade-business/internal/wordtext"
 )
@@ -56,51 +55,22 @@ func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
 	}
 }
 
-// filingFormFindings 用途 从可定位的原文核实区划代码位数、数量合计和表六要求。
-// 参数 doc 为单份实际备案表。
-// 返回值 按正式审核项归并的可确定问题。
+// filingFormFindings 用途 复算备案表的单位信息、日期、数量和表六检查。
+// 参数 doc 为单份备案表原件。
+// 返回值 按正式审核项分组的本地核对事实。
 func filingFormFindings(doc Document) map[string]evaluation {
 	if doc.Kind != form {
 		return nil
 	}
-	var counts, data, unit evaluation
+	var counts, data, unit, dates evaluation
+	fields := collect([]Document{doc})[form]
 	inspectFilingCounts(doc, &counts)
 	inspectFilingDataTables(doc, &data)
-	inspectDistrictCode(collect([]Document{doc})[form]["district_code"], &unit)
-	return map[string]evaluation{"object_number": counts, "carried_data": data, "system_and_unit": unit}
-}
-
-const districtCodeLength = 6
-
-// inspectDistrictCode 用途 核对表一 05 填报值是否为六位数字。
-// 参数 values 为已提取的填报值，out 用于记录位数异常和原文位置。
-// 返回值 无。
-func inspectDistrictCode(values []value, out *evaluation) {
-	requirement := fmt.Sprintf("表一 05 行政区划代码应填写 %d 位数字", districtCodeLength)
-	for _, item := range values {
-		digits := strings.Map(func(ch rune) rune {
-			switch {
-			case unicode.IsSpace(ch):
-				return -1
-			case ch >= '０' && ch <= '９':
-				return ch - '０' + '0'
-			default:
-				return ch
-			}
-		}, item.text)
-		var message string
-		switch {
-		case strings.IndexFunc(digits, func(ch rune) bool { return ch < '0' || ch > '9' }) >= 0:
-			message = requirement + "，填报值含非数字字符"
-		case len(digits) != districtCodeLength:
-			message = fmt.Sprintf("%s，实际填写了 %d 位", requirement, len(digits))
-		default:
-			continue
-		}
-		if !slices.Contains(out.Failed, message) {
-			out.Failed = append(out.Failed, message)
-		}
-		out.addEvidence(item.source)
+	districtCodeCheck(&unit, fields["district_code"])
+	affiliationCheck(&unit, fields["relation"])
+	evaluateFilingFormDates(&dates, []Document{doc})
+	return map[string]evaluation{
+		"object_number": counts, "carried_data": data, "system_and_unit": unit, "classification_date": dates,
 	}
 }
 

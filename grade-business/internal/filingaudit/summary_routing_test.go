@@ -104,7 +104,7 @@ func TestSummaryDatesReuseRequiresBothDocuments(t *testing.T) {
 		Line{Text: "定级时间：2026年10月22日", Location: "报告定级时间"},
 		Line{Text: "投入运行日期：2024年4月2日", Location: "报告投入运行日期"})
 	item, ok := resolvedSummaryDates(files)
-	if !ok || item.Status != "fail" || len(item.Evidence) < 4 || !strings.Contains(item.Message, "早于") {
+	if !ok || item.Status != "fail" || len(item.Evidence) < 4 || !strings.Contains(item.Message, "不一致") {
 		t.Fatalf("日期应复用已证实的倒序结论：%+v", item)
 	}
 }

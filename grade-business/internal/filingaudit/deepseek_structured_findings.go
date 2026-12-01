@@ -9,11 +9,14 @@ import (
 )
 
 const structuredFindingsPrompt = `
-逐条输出发现时，在所属审核项内附加 findings。每条包含 kind（defect、cross_defect、pending 或 compare）、
+逐条输出发现时，在所属审核项内附加 findings。每条包含 kind（defect、cross_defect、pending、compare 或 checked）、
 field（稳定英文标识）、code（适用的 R01 到 R14）、subject（实际定级对象）、place（原件位置）、text（具体问题）和
 本条自己的 evidence。关联同一问题时沿用原 field 和出处，多个对象或位置分开记录。明确缺陷需有本条引文，
 跨材料结论引用同对象和同口径的双方原文。最终安全保护等级比对使用 form_report_final_level，与分项和专家意见分列。
 引用跨材料差异时保留实际字段和值，表格中有空白间隔时引用原有间隔，不添加原件里没有的冒号。
+表一 05 行政区划代码使用 district_code，表一 11 隶属关系使用 filing_affiliation，两项归 system_and_unit。表三两个日期是否同日使用 filing_form_dates，归 classification_date。
+表一 08 与 R05 直接负责主管人员姓名使用 responsibility_contact_name，归 responsible_person。备案表服务对象勾选使用 filing_service_audience，跨材料服务对象比对使用 service_audience_consistency，两项归 business_description。
+云计算和大数据的勾选分别使用 cloud_adoption、bigdata_adoption；证明已提供用 cloud_certificate_presence 或 bigdata_certificate_presence；内容与平台核验用 cloud_certificate_content 或 bigdata_certificate_content。附图位置只支持已提供。
 R09 引用报告实填数据分类及业务等级。R13 引用表二实际选择，表题只用于定位。R14 引用明确填写的最终等级及分项。
 `
 
@@ -51,7 +54,7 @@ var reportFindingRules = map[string]string{
 // 参数 rule、raw、index 为正式规则、模型发现和本轮可用来源。
 // 返回值 脱敏且经现有证据门禁校验的发现，以及是否应保留。
 func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource) (reviewFinding, bool) {
-	if !slices.Contains([]string{"defect", "cross_defect", "pending", "compare"}, raw.Kind) {
+	if !slices.Contains([]string{"defect", "cross_defect", "pending", "compare", "checked"}, raw.Kind) {
 		return reviewFinding{}, false
 	}
 	finding := reviewFinding{Kind: raw.Kind, Field: strings.ToLower(strings.TrimSpace(raw.Field)),
@@ -80,6 +83,9 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 	}
 	proof := verifyBaseAIItem(aiItem{RuleID: rule, Status: status, Message: message, Evidence: raw.Evidence}, index)
 	finding.Evidence = proof.Evidence
+	if verified, ok := scopedFilingFinding(rule, finding, index); ok {
+		return verified, true
+	}
 	if status == "fail" && finding.Code == "R13" && finding.Field == "service_matrix_visibility" &&
 		!hasServiceMatrixSelection(citedProtectionSources(proof.Evidence, raw.Evidence, index)) {
 		proof.Status = "manual"
