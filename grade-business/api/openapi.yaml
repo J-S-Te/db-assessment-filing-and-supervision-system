@@ -6655,6 +6655,72 @@ paths:
           application/json:
             schema:
               "$ref": "#/components/schemas/InstitutionFilingInput"
+  "/institution/filings/submissions":
+    parameters:
+    - "$ref": "#/components/parameters/FeedbackInstitution"
+    post:
+      operationId: institutionSubmitFilingDocuments
+      summary: 机构上传两份备案原件并提交初审
+      description: |
+        机构使用当前会话及所选机构范围办理，`organizationName` 填写被测网络运营单位。
+        `filingForm` 登记为 `filing_form`，`classificationReport` 登记为 `classification_report`。
+        两份原件均通过文件校验后，在同一事务内创建备案、登记原件并按现有材料规则送审。
+        同一 `requestId` 下以相同机构、表单及原件重试时返回原办理回执，内容或归属变化时返回 409。
+        每个部件只能出现一次，缺项、额外字段或不合规文件返回 400，文件或请求体超限返回 413。
+      requestBody:
+        required: true
+        description: 双件 multipart 请求体最大 40 MiB + 64 KiB。
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [requestId, systemName, organizationName, level, filingForm, classificationReport]
+              properties:
+                requestId:
+                  type: string
+                  format: uuid
+                  description: 同一表单和同一组原件重试时沿用此标识
+                systemName:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                organizationName:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  description: 被测网络运营单位全称
+                level:
+                  type: string
+                  description: 拟定级
+                  enum: ["1", "2", "3", "4", "5"]
+                filingForm:
+                  type: string
+                  format: binary
+                  description: 一份备案表原件，支持 PDF、DOC 或 DOCX，最大 20 MiB
+                classificationReport:
+                  type: string
+                  format: binary
+                  description: 一份定级报告原件，支持 PDF、DOC 或 DOCX，最大 20 MiB
+      responses:
+        '201':
+          description: 首次送审为待初审，幂等重试返回既有办理回执
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Mutation"
+        '400':
+          "$ref": "#/components/responses/Error"
+        '401':
+          "$ref": "#/components/responses/Error"
+        '403':
+          "$ref": "#/components/responses/Error"
+        '409':
+          "$ref": "#/components/responses/Error"
+        '413':
+          "$ref": "#/components/responses/Error"
+        default:
+          "$ref": "#/components/responses/Error"
   "/institution/reports":
     parameters:
     - "$ref": "#/components/parameters/FeedbackInstitution"
@@ -7666,15 +7732,33 @@ paths:
     - "$ref": "#/components/parameters/ReviewOrganization"
     post:
       operationId: operatorSubmitFilingDocument
-      summary: 上传单份备案文档并提交初审
+      summary: 运营者上传备案原件并提交初审
+      description: |
+        运营者使用当前会话及所选运营单位范围办理。现有 `file` 提交合订原件的方式继续有效，
+        分件提交需要同时提供 `filingForm`（`filing_form`）和
+        `classificationReport`（`classification_report`）。分件均通过文件校验后，
+        在同一事务内创建备案、登记原件并按现有材料规则送审。
+        同一 `requestId` 下以相同运营单位、表单及原件重试时返回原办理回执，内容或归属变化时返回 409。
+        每个部件只能出现一次，缺项、额外字段、混用两种文件字段或不合规文件返回 400，
+        文件或请求体超限返回 413。
       requestBody:
         required: true
+        description: 双件 multipart 请求体最大 40 MiB + 64 KiB。
         content:
           multipart/form-data:
             schema:
               type: object
               additionalProperties: false
-              required: [requestId, systemName, level, file]
+              required: [requestId, systemName, level]
+              oneOf:
+              - required: [file]
+                not:
+                  anyOf:
+                  - required: [filingForm]
+                  - required: [classificationReport]
+              - required: [filingForm, classificationReport]
+                not:
+                  required: [file]
               properties:
                 requestId:
                   type: string
@@ -7691,14 +7775,32 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: 一份 PDF、DOC 或 DOCX，最大 20 MiB
+                  description: 兼容的单份合订备案原件，支持 PDF、DOC 或 DOCX，最大 20 MiB
+                filingForm:
+                  type: string
+                  format: binary
+                  description: 一份备案表原件，支持 PDF、DOC 或 DOCX，最大 20 MiB
+                classificationReport:
+                  type: string
+                  format: binary
+                  description: 一份定级报告原件，支持 PDF、DOC 或 DOCX，最大 20 MiB
       responses:
         '201':
-          description: 送审回执，首次办理时状态为待初审
+          description: 首次送审为待初审，幂等重试返回既有办理回执
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/Mutation"
+        '400':
+          "$ref": "#/components/responses/Error"
+        '401':
+          "$ref": "#/components/responses/Error"
+        '403':
+          "$ref": "#/components/responses/Error"
+        '409':
+          "$ref": "#/components/responses/Error"
+        '413':
+          "$ref": "#/components/responses/Error"
         default:
           "$ref": "#/components/responses/Error"
   "/operator/filing-applications":

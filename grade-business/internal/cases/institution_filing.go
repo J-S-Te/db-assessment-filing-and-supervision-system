@@ -16,6 +16,7 @@ func (s *Service) registerInstitutionFilings(mux *http.ServeMux) {
 	const filingPath = "/api/v1/institution/filings/{id}"
 	const applicationPath = "/api/v1/institution/filing-applications/{id}"
 	h := endpoint{service: s, kind: filing}
+	mux.HandleFunc("POST /api/v1/institution/filings/submissions", withInstitution(h.submitFilingMaterialsHTTP))
 	mux.HandleFunc("GET "+filingPath, withInstitution(h.institutionFilingDetail))
 	mux.HandleFunc("PATCH "+filingPath, withInstitution(h.institutionFilingUpdate))
 	mux.HandleFunc("POST "+filingPath+"/submit", withInstitution(h.institutionFilingSubmit))

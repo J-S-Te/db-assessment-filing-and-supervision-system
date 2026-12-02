@@ -32,6 +32,7 @@ const businessDirectory = () => import('./views/BusinessDirectory.vue')
 const systemArchive = () => import('./views/ArchiveSystems.vue')
 const implementationForm = () => import('./views/ImplementationForm.vue')
 const filingApplicationForm = () => import('./views/FilingApplicationForm.vue')
+const filingSubmission = () => import('./views/FilingSubmission.vue')
 const remediationForm = () => import('./views/RemediationForm.vue')
 const institutionMeta = { section: 'institution', title: '机构报送' }
 const operatorFilingMeta = { section: 'operator', title: '我的备案办理' }
@@ -134,7 +135,9 @@ export const router = createRouter({
       props: { resource: 'filing-applications' }, meta: institutionMeta },
     { path: '/institution/implementations', component: institutionList,
       props: { resource: 'implementations' }, meta: institutionMeta },
-    { path: '/institution/filings/new', component: institutionCaseForm,
+    { path: '/institution/filings/new', component: filingSubmission,
+      props: { audience: 'institution' }, meta: institutionMeta },
+    { path: '/institution/filings/new/draft', component: institutionCaseForm,
       props: { kind: 'filings', institutional: true }, meta: institutionMeta },
     { path: '/institution/reports/new', component: () => import('./views/InstitutionReportCreate.vue'),
       meta: institutionMeta },
@@ -164,8 +167,8 @@ export const router = createRouter({
       props: { resource: 'filings', audience: 'operator' }, meta: operatorFilingMeta },
     { path: '/operator/filing-applications', component: institutionList,
       props: { resource: 'filing-applications', audience: 'operator' }, meta: operatorFilingMeta },
-    { path: '/operator/filings/new', component: () => import('./views/OperatorFilingSubmission.vue'),
-      meta: operatorFilingMeta },
+    { path: '/operator/filings/new', component: filingSubmission,
+      props: { audience: 'operator' }, meta: operatorFilingMeta },
     { path: '/operator/filing-applications/new', component: filingApplicationForm,
       props: { operator: true }, meta: operatorFilingMeta },
     { path: '/operator/feedback', component: () => import('./views/BusinessFeedback.vue'),
