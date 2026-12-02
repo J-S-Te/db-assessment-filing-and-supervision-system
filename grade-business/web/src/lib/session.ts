@@ -35,6 +35,10 @@ export function reviewLoginDestination(
   destination: unknown, inheritedHash = '',
 ): string | undefined {
   if (typeof destination !== 'string') return
+  if (destination === '/reports/review-upload' ||
+      /^\/reports\/(?:review-upload\/)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/ai-review$/i.test(destination)) {
+    return destination
+  }
   const match = /^\/review\/?(?:\?[^#\r\n]*)?(#[^\r\n]*)?$/.exec(destination)
   if (!match) return
   const fallbackHash = /^#[^\r\n]*$/.test(inheritedHash) ? inheritedHash : ''

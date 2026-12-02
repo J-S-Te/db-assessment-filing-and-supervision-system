@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -77,6 +80,27 @@ func TestAIReviewOnIsolatedDB(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(attachments, draftKey), []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	pdf, err := os.ReadFile("../../internal/reportextract/testdata/text.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addPDF := func(reportID, key string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(attachments, key), pdf, 0600); err != nil {
+			t.Fatal(err)
+		}
+		var id string
+		err := db.QueryRow(t.Context(), `INSERT INTO case_attachments
+		  (case_id,kind,file_name,file_key,size_bytes)
+		  VALUES ($1,'report_file','report.pdf',$2,$3) RETURNING id::text`,
+			reportID, key, len(pdf)).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	ownPDF := addPDF(own, strings.Repeat("b", 48))
+	otherPDF := addPDF(other, strings.Repeat("c", 48))
 	records, err := cases.New(db, attachments, "M8测试")
 	if err != nil {
 		t.Fatal(err)
@@ -150,6 +174,24 @@ func TestAIReviewOnIsolatedDB(t *testing.T) {
 				t.Fatalf("%s读取了范围外的报告", scenario.name)
 			}
 		}
+	}
+	stream := "/api/v1/reports/" + own + "/attachments/" + ownPDF + "/pdf-stream"
+	hit(nil, "GET", stream, nil, 401)
+	hit(institution, "GET", stream, nil, 403)
+	hit(area, "GET", "/api/v1/reports/"+other+"/attachments/"+otherPDF+"/pdf-stream", nil, 404)
+	ranged := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18549"+stream, nil)
+	ranged.AddCookie(area)
+	ranged.Header.Set("Range", "bytes=0-31")
+	result := httptest.NewRecorder()
+	h.ServeHTTP(result, ranged)
+	if result.Code != http.StatusPartialContent || !bytes.Equal(result.Body.Bytes(), pdf[:32]) ||
+		result.Header().Get("Content-Type") != "application/pdf" ||
+		result.Header().Get("Content-Disposition") != "inline" {
+		t.Fatalf("原件分片响应不符：状态 %d，长度 %d", result.Code, result.Body.Len())
+	}
+	head := hit(area, "HEAD", stream, nil, 200)
+	if head.Header().Get("X-Report-SHA256") != fmt.Sprintf("%x", sha256.Sum256(pdf)) || head.Body.Len() != 0 {
+		t.Fatal("HEAD 未返回实际附件摘要或意外返回了正文")
 	}
 	hit(area, "GET", "/api/v1/reports/"+own, nil, 200)
 	hit(area, "GET", "/api/v1/reports/"+own+"/review-history", nil, 200)

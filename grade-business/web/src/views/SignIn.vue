@@ -146,7 +146,7 @@ async function enterAfterLogin(actor: Session, signInRoute: RouteLocationNormali
     await router.replace({ path: '/account/password', query: { redirect: review } })
     return
   }
-  // 审核入口由同源 Go 路由提供，不能交给 SPA 的兜底页面处理。
+  // 审阅入口统一重新导航，兼容旧 M8 的页面片段和新的 Vue 深链接。
   if (review) {
     window.location.assign(review)
     return

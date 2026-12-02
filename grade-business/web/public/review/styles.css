@@ -2555,21 +2555,6 @@ dialog::backdrop { background:#020916ba; backdrop-filter:blur(6px); }
 .m8-attachment-title small { display:block; margin-top:3px; color:var(--muted); }
 .m8-attachment-rows .m8-file-actions { flex:none; gap:8px; }
 .m8-file-actions .text-button { font-size:13px; }
-.m8-report-service {
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:9px;
-  margin:8px 14px 12px;
-  padding:9px 12px;
-  color:var(--text);
-  background:#eef5fb;
-  border:1px solid #d7e6f2;
-  border-radius:8px;
-  font-size:13px;
-}
-.m8-report-service p { color:var(--muted); font-size:12px; }
-.m8-report-service a { flex:none; font-size:13px; }
 @media(max-width:1050px) {
   .m8-report-grid { grid-template-columns:minmax(0,1fr); }
   .m8-report-grid .m8-detail-placeholder,.m8-report-grid.has-selection #report-list { display:none; }
@@ -2620,19 +2605,6 @@ dialog::backdrop { background:#020916ba; backdrop-filter:blur(6px); }
 .m8-workflow-facts>div { padding:9px 11px; background:var(--panel2); overflow-wrap:anywhere; }
 .m8-workflow-facts dt { margin-bottom:4px; color:var(--m8-muted); font-size:12px; }
 .m8-workflow-facts dd { margin:0; color:var(--text); font-size:14px; font-weight:600; }
-.m8-workflow-notice {
-  display:flex;
-  align-items:center;
-  gap:9px;
-  margin-bottom:12px;
-  padding:9px 11px;
-  border:1px solid #cadaea;
-  border-radius:7px;
-  background:var(--accent-bg);
-  color:var(--accent);
-  font-size:13px;
-}
-.m8-workflow-notice .icon { flex:none; width:17px; height:17px; }
 .m8-workflow .m8-empty {
   gap:7px;
   min-height:138px;
