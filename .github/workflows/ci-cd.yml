@@ -35,6 +35,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - name: Test release gates with isolated fixtures
+        run: bash grade-business/deploy/github-test_test.sh
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: grade-business/go.mod
@@ -158,6 +160,12 @@ jobs:
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
           IMAGE_REF: ${{ needs.image.outputs.image_ref }}
+          GRADE_SMOKE_BASE_URL: ${{ vars.GRADE_SMOKE_BASE_URL }}
+          GRADE_SMOKE_USERNAME: ${{ secrets.GRADE_SMOKE_USERNAME }}
+          GRADE_SMOKE_PASSWORD: ${{ secrets.GRADE_SMOKE_PASSWORD }}
+          GRADE_SMOKE_AREA_CODE: ${{ vars.GRADE_SMOKE_AREA_CODE }}
+          GRADE_SMOKE_REPORT_ID: ${{ vars.GRADE_SMOKE_REPORT_ID }}
+          GRADE_SMOKE_ATTACHMENT_ID: ${{ vars.GRADE_SMOKE_ATTACHMENT_ID }}
         run: |
           set -euo pipefail
           : "${DEPLOY_HOST:?missing DEPLOY_HOST}"
@@ -169,6 +177,11 @@ jobs:
           : "${DEPLOY_KNOWN_HOSTS:?missing DEPLOY_KNOWN_HOSTS}"
           : "${DEPLOY_PATH:?missing DEPLOY_PATH}"
           : "${IMAGE_REF:?missing image digest reference}"
+          : "${GRADE_SMOKE_BASE_URL:?missing GRADE_SMOKE_BASE_URL}"
+          : "${GRADE_SMOKE_USERNAME:?missing GRADE_SMOKE_USERNAME}"
+          : "${GRADE_SMOKE_PASSWORD:?missing GRADE_SMOKE_PASSWORD}"
+          : "${GRADE_SMOKE_REPORT_ID:?missing GRADE_SMOKE_REPORT_ID}"
+          : "${GRADE_SMOKE_ATTACHMENT_ID:?missing GRADE_SMOKE_ATTACHMENT_ID}"
           umask 077
           ssh_dir=$(mktemp -d)
           trap 'rm -f -- "$ssh_dir/key" "$ssh_dir/known_hosts"; rmdir -- "$ssh_dir"' EXIT
@@ -206,6 +219,10 @@ jobs:
             "$DEPLOY_PATH" "$IMAGE_REF" "$compose_payload" "$GITHUB_SHA" "$previous_revision"
           # 密钥只经受信 SSH 标准输入进入部署进程，避免进入命令参数或配置文件。
           {
-            printf 'export DEEPSEEK_API_KEY=%q\n' "$DEEPSEEK_API_KEY"
+            for name in DEEPSEEK_API_KEY GRADE_SMOKE_BASE_URL GRADE_SMOKE_USERNAME \
+              GRADE_SMOKE_PASSWORD GRADE_SMOKE_AREA_CODE GRADE_SMOKE_REPORT_ID \
+              GRADE_SMOKE_ATTACHMENT_ID; do
+              printf 'export %s=%q\n' "$name" "${!name}"
+            done
             cat grade-business/deploy/github-test.sh
           } | ssh "${ssh_options[@]}" -- "$target" "$remote_command"

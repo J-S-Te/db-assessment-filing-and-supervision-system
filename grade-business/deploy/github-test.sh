@@ -18,6 +18,37 @@ compose_release() {
     -f "$release/compose.yaml" "$@"
 }
 
+# 用途 核对引用来自部署专用镜像库且固定到摘要。
+# 参数 image 为候选或已发布镜像的完整引用。
+# 返回值 镜像库及 SHA-256 摘要均有效时成功。
+valid_image_reference() {
+  local image=$1 digest=${1#"$image_repository@sha256:"}
+  [[ "$image" == "$image_repository@sha256:$digest" && "$digest" =~ ^[0-9a-f]{64}$ ]]
+}
+
+# 用途 运行完成后自动删除的受限候选工具容器。
+# 参数 原样传递容器网络、环境、镜像及子命令。
+# 返回值 Docker 或候选工具的退出状态。
+run_release_tool() {
+  docker run --rm --pull never --cap-drop ALL --security-opt no-new-privileges:true "$@"
+}
+
+# 用途 校验或执行使用专用账号的认证冒烟。
+# 参数 依次为镜像、Docker 网络、是否仅检查附件元数据、子命令和可选 URL。
+# 返回值 配置有效或认证业务检查通过时成功。
+run_release_smoke() (
+  local image=$1 network=$2 metadata_only=$3 command=$4 review=true
+  export GRADE_SMOKE_BASE_URL=${5:-${GRADE_SMOKE_BASE_URL:-}}
+  if [[ "$metadata_only" == true ]]; then
+    review=false
+  fi
+  run_release_tool --network "$network" \
+    -e GRADE_SMOKE_BASE_URL -e GRADE_SMOKE_USERNAME -e GRADE_SMOKE_PASSWORD \
+    -e GRADE_SMOKE_AREA_CODE -e GRADE_SMOKE_REPORT_ID -e GRADE_SMOKE_ATTACHMENT_ID \
+    -e GRADE_SMOKE_METADATA_ONLY="$metadata_only" -e GRADE_SMOKE_CHECK_REVIEW="$review" \
+    "$image" "$command"
+)
+
 # 用途 首次发布生成数据库口令，已有数据库时要求沿用原配置。
 # 参数 无。
 # 返回值 配置存在且有效时成功，无法安全生成时失败。
@@ -42,35 +73,80 @@ prepare_database_config() {
   mv -T -- "$temporary" "$config"
 }
 
-# 用途 在断网的临时 PostgreSQL 恢复数据库归档。
-# 参数 image 为当前数据库镜像 ID，backup 为受限备份目录。
-# 返回值 实际恢复且迁移表可读时成功。
+# 用途 在断网的临时 PostgreSQL 完成恢复、候选迁移和回滚兼容演练。
+# 参数 依次为数据库镜像 ID、备份目录、候选镜像和可选的上一版镜像 ID。
+# 返回值 归档恢复、候选迁移和适用的上一版业务检查均通过时成功。
 verify_database_backup() (
-  local image=$1 backup=$2 name deadline=$((SECONDS + 60))
+  local image=$1 backup=$2 candidate=$3 previous_image=$4 name database old_app=''
+  local deadline=$((SECONDS + 60))
   name="grade-business-test-restore-$(basename -- "$backup")"
-  docker create --name "$name" --network none --pull never \
+  database=$(docker create --name "$name" --network none --pull never \
     --tmpfs /var/lib/postgresql/data:rw -e POSTGRES_HOST_AUTH_METHOD=trust \
-    -e POSTGRES_USER=grade_business -e POSTGRES_DB=grade_business "$image" > /dev/null || return 1
-  trap 'docker rm --force "$name" >/dev/null' EXIT
-  docker start "$name" > /dev/null || return 1
-  until docker exec "$name" pg_isready -q -h 127.0.0.1 -U grade_business -d grade_business; do
+    -e POSTGRES_USER=grade_business -e POSTGRES_DB=grade_business "$image") || return 1
+  trap 'status=$?
+    if [[ -n "$old_app" ]]; then docker rm --force --volumes "$old_app" >/dev/null || status=1; fi
+    docker rm --force --volumes "$database" >/dev/null || status=1
+    exit "$status"' EXIT
+  restore_database_archive "$database" "$backup" "$deadline" "$previous_image" || return 1
+
+  local GRADE_BUSINESS_DSN=postgres://grade_business@127.0.0.1:5432/grade_business?sslmode=disable
+  export GRADE_BUSINESS_DSN
+  run_release_tool --network "container:$database" -e GRADE_BUSINESS_DSN "$candidate" migrate ||
+    return 1
+  if [[ -z "$previous_image" ]]; then
+    echo '首次发布已演练备份恢复和迁移，当前没有可演练的上一版应用。'
+    return 0
+  fi
+
+  old_app=$(docker run --detach --name "$name-app" --pull never --network "container:$database" \
+    --cap-drop ALL --security-opt no-new-privileges:true --log-driver none \
+    -e GRADE_BUSINESS_DSN -e GRADE_BUSINESS_RUN_MIGRATIONS=false \
+    -e GRADE_BUSINESS_ADDR=127.0.0.1:18444 -e GRADE_BUSINESS_COOKIE_SECURE=false \
+    "$previous_image") || return 1
+  wait_for_isolated_application "$database" "$old_app" || return 1
+  run_release_smoke "$candidate" "container:$database" true smoke http://127.0.0.1:18444
+)
+
+# 用途 在临时数据库恢复归档并确认已有环境的迁移历史也已恢复。
+# 参数 依次为数据库容器、备份目录、就绪期限和可选的上一版镜像 ID。
+# 返回值 PostgreSQL 启动、归档恢复和适用的迁移历史校验通过时成功。
+restore_database_archive() {
+  local database=$1 backup=$2 deadline=$3 previous_image=$4
+  docker start "$database" > /dev/null || return 1
+  until docker exec "$database" pg_isready -q -h 127.0.0.1 -U grade_business -d grade_business; do
     ((SECONDS < deadline)) || return 1
     sleep 1
   done
-  {
-    docker exec -i "$name" pg_restore --username=grade_business --dbname=grade_business \
-      --no-owner --exit-on-error < "$backup/database.dump" &&
-    docker exec "$name" psql -XAtw -v ON_ERROR_STOP=1 -U grade_business -d grade_business \
-      -c 'SELECT 1 FROM schema_migrations LIMIT 1'
-  } > "$backup/restore.log" 2>&1 || return 1
-  grep -qx '1' "$backup/restore.log"
-)
+  docker exec -i "$database" pg_restore --username=grade_business --dbname=grade_business \
+    --no-owner --exit-on-error < "$backup/database.dump" > "$backup/restore.log" 2>&1 || return 1
+  if [[ -n "$previous_image" ]]; then
+    docker exec "$database" psql -XAtw -v ON_ERROR_STOP=1 -U grade_business -d grade_business \
+      -c 'SELECT 1 FROM schema_migrations LIMIT 1' >> "$backup/restore.log" 2>&1 || return 1
+    grep -qx '1' "$backup/restore.log" || return 1
+  fi
+}
 
-# 用途 保存 PostgreSQL 备份并验证归档能在隔离数据库恢复。
-# 参数 release 为当前发布目录。
-# 返回值 校验和、隔离恢复均通过时成功。
+# 用途 在上一版应用的隔离网络内等待数据库就绪探针。
+# 参数 database 为共享网络的数据库容器，application 为上一版应用容器。
+# 返回值 上一版仍在运行且回环就绪探针成功时返回零。
+wait_for_isolated_application() {
+  local database=$1 application=$2 state deadline=$((SECONDS + 60))
+  until ((SECONDS >= deadline)); do
+    state=$(docker inspect --format '{{.State.Running}}' "$application") || return 1
+    [[ "$state" == true ]] || return 1
+    if docker exec "$database" wget -q -T 3 -O /dev/null http://127.0.0.1:18444/readyz 2>/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# 用途 保存 PostgreSQL 备份并在隔离数据库演练升级和应用回滚。
+# 参数 release 为提供当前数据库的发布目录，candidate 和 previous_image 为应用镜像。
+# 返回值 校验和、隔离恢复、候选迁移及适用的回滚兼容检查通过时成功。
 backup_database() {
-  local release=$1 backup database image
+  local release=$1 candidate=$2 previous_image=$3 backup database image
   backup=$(mktemp -d "$deploy_dir/backups/$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX") || return 1
   database=$(compose_release "$release" ps -q postgres) || return 1
   image=$(docker inspect --format '{{.Image}}' "$database") || return 1
@@ -81,12 +157,39 @@ backup_database() {
   mv -- "$backup/database.dump.partial" "$backup/database.dump" || return 1
   (cd "$backup" && sha256sum database.dump > SHA256SUMS && sha256sum -c --status SHA256SUMS) ||
     return 1
-  if ! verify_database_backup "$image" "$backup"; then
-    printf '数据库备份恢复演练失败：%s\n' "$backup" >&2
+  if ! verify_database_backup "$image" "$backup" "$candidate" "$previous_image"; then
+    printf '隔离数据库恢复、候选迁移或上一版兼容验证失败：%s\n' "$backup" >&2
     return 1
   fi
-  printf '数据库备份已校验并完成隔离恢复：%s\n' "$backup/database.dump"
+  printf '数据库备份和适用的隔离演练已通过：%s\n' "$backup/database.dump"
 }
+
+# 用途 确认记录中的上一版与当前实际在运行的不可变应用镜像一致。
+# 参数 release 为已发布目录。
+# 返回值 输出实际运行的镜像 ID，记录与运行容器不符时失败。
+running_release_image() {
+  local release=$1 expected container state image
+  expected=$(sed -n 's/^GRADE_TEST_APP_IMAGE=//p' "$release/image.env") || return 1
+  valid_image_reference "$expected" || return 1
+  container=$(compose_release "$release" ps -q app) || return 1
+  [[ -n "$container" ]] || return 1
+  state=$(docker inspect --format '{{.State.Running}} {{.Config.Image}} {{.Image}}' "$container") ||
+    return 1
+  image=${state#"true $expected "}
+  [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+  printf '%s\n' "$image"
+}
+
+# 用途 独立应用已通过隔离演练的候选数据库迁移。
+# 参数 image 为候选镜像摘要引用。
+# 返回值 业务数据库迁移命令的退出状态。
+apply_live_migration() (
+  local image=$1 password
+  password=$(sed -n 's/^GRADE_TEST_DB_PASSWORD=//p' "$deploy_dir/.env") || return 1
+  [[ "$password" =~ ^[a-f0-9]{64}$ ]] || return 1
+  export GRADE_BUSINESS_DSN="postgres://grade_business:$password@127.0.0.1:15446/grade_business?sslmode=disable"
+  run_release_tool --network host -e GRADE_BUSINESS_DSN "$image" migrate
+)
 
 # 用途 核对预期镜像的容器和应用本地健康响应。
 # 参数 release 为发布目录，image 为应运行的镜像摘要引用。
@@ -133,7 +236,7 @@ restore_application() {
     wait_for_application "$previous" "$previous_image"
 }
 
-# 用途 安全拉取候选镜像、备份现有数据库并切换测试环境应用。
+# 用途 备份并演练升级后迁移数据库，通过内外探针后切换当前发布记录。
 # 参数 依次为部署目录、ACR 摘要引用、Compose 配置、候选提交和已核对的线上提交。
 # 返回值 发布实际健康时成功，失败时返回非零。
 deploy_test() {
@@ -144,12 +247,12 @@ deploy_test() {
     return 1
   fi
 
-  local image=$2 payload=$3 revision=$4 expected_previous=$5 candidate previous=''
-  local previous_revision=none current_app review_enabled=false
+  local image=$2 payload=$3 revision=$4 expected_previous=$5
+  local candidate previous='' previous_image='' previous_revision=none database_release
+  local current_app review_enabled
   local digest=${image#"$image_repository@sha256:"}
-  [[ "$image" == "$image_repository@sha256:$digest" &&
-    "$digest" =~ ^[0-9a-f]{64}$ && ${#payload} -le 16384 &&
-    "$revision" =~ ^[0-9a-f]{40}$ ]] || return 1
+  valid_image_reference "$image" &&
+    [[ ${#payload} -le 16384 && "$revision" =~ ^[0-9a-f]{40}$ ]] || return 1
   unset GRADE_TEST_APP_IMAGE GRADE_TEST_DB_PASSWORD
   [[ ! -L "$deploy_dir/.deploy.lock" ]] || return 1
   exec 9>>"$deploy_dir/.deploy.lock"
@@ -168,15 +271,13 @@ deploy_test() {
     return 1
   fi
 
-  if [[ -n "$previous" ]]; then
-    current_app=$(compose_release "$previous" ps --all -q app) || return 1
-    if [[ -n "$current_app" ]]; then
-      review_enabled=$(docker inspect --format '{{range .Config.Env}}{{if and (eq (index (split . "=") 0) "GRADE_BUSINESS_AI_REVIEW_CONFIG") (ne . "GRADE_BUSINESS_AI_REVIEW_CONFIG=")}}true{{end}}{{end}}' "$current_app") || return 1
-    fi
-  fi
   docker pull "$image"
   if [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" != "$revision" ]]; then
     echo '候选镜像的来源提交与流水线提交不一致。' >&2
+    return 1
+  fi
+  if ! run_release_smoke "$image" none false smoke-config; then
+    echo '公网认证冒烟配置无效，发布已中止。' >&2
     return 1
   fi
   prepare_database_config
@@ -185,25 +286,41 @@ deploy_test() {
   printf 'GRADE_TEST_APP_IMAGE=%s\n' "$image" > "$candidate/image.env"
   printf '%s\n' "$revision" > "$candidate/platform.revision"
   compose_release "$candidate" config --quiet
-  if [[ "$review_enabled" == true ]] &&
-    ! compose_release "$candidate" run --rm -T --no-deps --pull never app report-review-config </dev/null; then
-    echo '候选镜像或 Compose 缺少可用的报告审核运行配置，已保留线上版本。' >&2
+  database_release=$candidate
+  if [[ -n "$previous" ]]; then
+    previous_image=$(running_release_image "$previous") || {
+      echo '无法确认实际运行的上一版应用镜像，发布已中止。' >&2
+      return 1
+    }
+    current_app=$(compose_release "$previous" ps -q app) || return 1
+    review_enabled=$(docker inspect --format '{{range .Config.Env}}{{if and (eq (index (split . "=") 0) "GRADE_BUSINESS_AI_REVIEW_CONFIG") (ne . "GRADE_BUSINESS_AI_REVIEW_CONFIG=")}}true{{end}}{{end}}' "$current_app") || return 1
+    if [[ "$review_enabled" == true ]] &&
+      ! compose_release "$candidate" run --rm -T --no-deps --pull never app report-review-config </dev/null; then
+      echo '候选镜像或 Compose 缺少可用的报告审核运行配置，已保留线上版本。' >&2
+      return 1
+    fi
+    database_release=$previous
+  else
+    compose_release "$candidate" up --detach --wait --wait-timeout 90 postgres
+  fi
+  backup_database "$database_release" "$image" "$previous_image"
+  if ! apply_live_migration "$image"; then
+    echo '测试环境数据库迁移失败，应用切换已中止。' >&2
     return 1
   fi
-  if [[ -n "$previous" ]]; then
-    backup_database "$previous"
-  fi
-  compose_release "$candidate" up --detach --wait --wait-timeout 90 postgres
+
   if compose_release "$candidate" up --detach --no-deps --pull never app &&
     verify_deepseek_key "$candidate" &&
     wait_for_application "$candidate" "$image" &&
+    run_release_smoke "$image" host false smoke &&
     ln -s -- "$candidate" "$candidate/.current" &&
     mv -Tf -- "$candidate/.current" "$deploy_dir/current"; then
+    echo '公网认证冒烟已通过。'
     printf '测试环境发布成功：%s\n' "$image"
     return 0
   fi
 
-  echo '候选应用切换失败，尝试恢复上一版应用，保留数据库与备份。' >&2
+  echo '候选应用启动、健康检查或公网认证冒烟失败，尝试恢复应用，保留数据库与备份。' >&2
   if ! restore_application "$candidate" "$previous"; then
     echo '应用恢复失败，需人工核查应用和数据库状态。' >&2
   fi
