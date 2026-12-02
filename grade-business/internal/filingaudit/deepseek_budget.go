@@ -6,6 +6,7 @@ import (
 )
 
 const legacyReportOutputTokens = 24 << 10
+const wideWindowOutputTokens = 20 << 10
 
 const conciseOutputPrompt = "保留要求的完整 JSON 和规则项，理由只写结论、关键依据与待复核事项。证据只引用必要短句，省略重复说明。"
 
@@ -73,10 +74,17 @@ func (d *DeepSeek) increaseOutputBudget(wire []byte) ([]byte, error) {
 // 参数 wire 为已构建的旧版定级报告请求。
 // 返回值 保留显式专用额度及推理档位的请求，或请求序列化错误。
 func (d *DeepSeek) expandLegacyReportOutputBudget(wire []byte) ([]byte, error) {
-	base := d.outputBudget(report)
-	limit := min(legacyReportOutputTokens, d.retryOutputBudget())
-	if d.config.ReportMaxTokens != 0 ||
-		base != defaultDeepSeekConfig().MaxTokens || limit <= base {
+	return d.expandDefaultDocumentOutputBudget(wire, report, legacyReportOutputTokens)
+}
+
+// expandDefaultDocumentOutputBudget 用途 为易截断的文档请求增加仍在配置约束内的首发余量。
+// 参数 wire、kind、target 为已构建请求、材料类别和建议的首发额度。
+// 返回值 保留原证据、推理档位和显式额度的请求，或请求序列化错误。
+func (d *DeepSeek) expandDefaultDocumentOutputBudget(wire []byte, kind string, target int) ([]byte, error) {
+	base := d.outputBudget(kind)
+	limit := min(target, d.retryOutputBudget())
+	reportOverride := kind == report && d.config.ReportMaxTokens != 0
+	if reportOverride || base != defaultDeepSeekConfig().MaxTokens || limit <= base {
 		return wire, nil
 	}
 	return setReviewOutputBudget(wire, limit, "输出要求")

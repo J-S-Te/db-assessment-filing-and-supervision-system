@@ -15,6 +15,17 @@ const ComparingMaterials = "deepseek_compare"
 
 var errComparisonIncomplete = errors.New("跨材料续审仍有未完成的规则")
 
+type comparisonRuleGap struct {
+	titles []string
+}
+
+// Error 用途 返回当前原件尚缺跨材料比对的规则标题。
+// 参数 无。
+// 返回值 可发布的具体缺项说明。
+func (gap *comparisonRuleGap) Error() string {
+	return "以下规则的跨材料比对未完成：" + strings.Join(gap.titles, "、")
+}
+
 const followupPrompt = `
 继续同一材料的审核会话。上一轮 assistant 是服务端核验并整理过的本材料结论。
 第二轮 sources 只含本材料依据、已批准的视觉观察和备案表已核验的依据。图像观察只说明可见状态，真实性须人工确认。
@@ -37,10 +48,10 @@ comparisons 的 status 只能是 match、conflict 或 unresolved。match 和 con
 const followupResultPrompt = `
 只输出一个 JSON 对象，顶层必须同时包含 items 和 comparisons 两个数组。items 按本轮 rules 中的规则标识各返回一次，不得使用标题代替标识，也不得输出组外或重复规则。
 items 只描述当前材料，evidence 只引用当前材料的原文或可用视觉观察；F 开头的来源只用于 comparisons。
-comparisons 对同一规则最多返回一项。match 和 conflict 引用本轮 sources 中双方的实际标识及连续原文；双方证据不足时用 unresolved 并注明具体缺项。已有材料内容无法确认时，items 用 manual 并说明需核实的字段。不要找不到依据就省略该规则。`
+跨材料阶段的 comparisons 对本轮 rules 中每条规则恰好返回一项，纯视觉续审返回空数组。match 和 conflict 引用双方实际标识及必要的连续短原文。证据不足或没有同口径字段时用 unresolved，一句说明具体原因。items 用 manual 说明单件需核实的字段。两类条目均不得省略，避免在两处重复同一结论。`
 
 const correctiveFollowupPrompt = `
-重新核对本轮响应。只输出包含 items 和 comparisons 两个数组的 JSON。逐一检查 rules 所列标识，避免漏项、重复和组外规则；条目状态用 pass、fail、manual 或适用的 not_applicable，比较状态用 match、conflict 或 unresolved。
+重新核对本轮响应。只输出包含 items 和 comparisons 两个数组的 JSON。rules 所列每个标识在两个数组中各出现一次，避免漏项、重复和组外规则。条目状态用 pass、fail、manual 或适用的 not_applicable，比较状态用 match、conflict 或 unresolved。
 逐条对照 sources 校正引用：原样使用 sourceId，quote 照录同一来源的连续原文；items 不引用 F 开头的备案表来源，match 或 conflict 同时引用当前材料与备案表文字。无法引用足够证据时，明确具体字段并使用 manual 或 unresolved。`
 
 const correctiveAuditPrompt = `
@@ -48,6 +59,8 @@ const correctiveAuditPrompt = `
 
 const correctiveVisualFollowupPrompt = correctiveAuditPrompt + `
 本轮只关联当前材料及批准的视觉观察，顶层还须返回空数组 comparisons，不生成跨材料结论。`
+
+const comparisonCheckpointVersion = "cross-material-comparisons-v3"
 
 type reviewedFact struct {
 	Field    string `json:"field"`
@@ -89,6 +102,13 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 				guardReportedLevelComparison(checks, append(forms, file))
 			}
 			if err != nil {
+				var gap *comparisonRuleGap
+				if errors.As(err, &gap) {
+					if batch.Coverage == nil {
+						batch.Coverage = &Coverage{}
+					}
+					batch.Coverage.Add(file.doc, "跨材料比对", gap.Error())
+				}
 				if len(checks) != 0 {
 					files[index].checks = checks
 				}
@@ -178,8 +198,15 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 		formInputs = append(formInputs, upstream.doc)
 	}
 	formReviews, formSources := summarySources(forms)
-	key, err := fingerprint(checkpointProtocol, "followup", d.Profile(), followupPrompt, file.doc, file.checks,
-		formInputs, formReviews, formSources, unit)
+	parts := []any{checkpointProtocol, "followup", d.Profile(), followupPrompt, file.doc, file.checks,
+		formInputs, formReviews, formSources, unit}
+	if len(forms) > 0 {
+		parts = append(parts, comparisonCheckpointVersion)
+	}
+	if slices.ContainsFunc(images, func(image Image) bool { return isReportTopology(file.doc, image) }) {
+		parts = append(parts, topologyRefocusPrompt)
+	}
+	key, err := fingerprint(parts...)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +272,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 			formDocs = append(formDocs, upstream.doc)
 		}
 		_, formSources := summarySources(forms)
-		scope, err = fingerprint(checkpointProtocol, "cross-material", d.Profile(), followupPrompt,
+		scope, err = fingerprint(checkpointProtocol, comparisonCheckpointVersion, d.Profile(), followupPrompt,
 			Rules(), file.doc, formDocs, observations, formSources, unit)
 	}
 	if err != nil {
@@ -257,12 +284,6 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		partial, resumed, err = store.Load(ctx, scope)
 		if err != nil {
 			return nil, err
-		}
-		if !resumed {
-			partial, resumed, err = restoreLegacyComparison(ctx, legacyScope, scope, store)
-			if err != nil {
-				return nil, err
-			}
 		}
 	}
 	legacyComparison := len(forms) > 0 && (strings.EqualFold(path.Ext(file.doc.FileName), ".doc") ||
@@ -277,7 +298,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, partial.Checks)
 	}
 	own, truncated := prepareAISources(file.doc)
-	inputs, sources := comparisonInput(own, observations, forms)
+	inputs, sources := comparisonInput(own, observations, forms, file.doc, catalog)
 	inputs.Rules = catalog
 	body, err := json.Marshal(inputs)
 	if err != nil {
@@ -315,44 +336,42 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	if len(forms) == 0 && ctx.Err() == nil && recoverableGroupError(err) {
 		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, nil)
 	}
+	if len(forms) != 0 {
+		err = withComparisonRuleGap(err, checks)
+	}
 	if err != nil {
 		return checks, err
 	}
 	return preserveInitialChecks(file.checks, checks), nil
 }
 
-// restoreLegacyComparison 用途 旧版按完整续审输入保存的规则组在同一证据范围下继续复用。
-// 参数 ctx 为任务上下文，legacyScope、scope 为新旧比对指纹，store 为当前备案批次的检查点。
-// 返回值 已核验的规则组结果、是否曾执行分组及读取或持久化错误。
-func restoreLegacyComparison(ctx context.Context, legacyScope, scope string,
-	store ReviewCheckpoints,
-) (BatchResult, bool, error) {
-	grouped, err := useGroupedReview(ctx, store, legacyScope, false)
-	if err != nil || !grouped {
-		return BatchResult{}, false, err
-	}
-	accepted := make(map[string]Result, len(catalog))
-	for _, group := range auditRuleGroups {
-		key, err := ruleGroupCheckpointKey(legacyScope, group)
-		if err != nil {
-			return BatchResult{}, false, err
-		}
-		cached, hit, err := store.Load(ctx, key)
-		if err != nil {
-			return BatchResult{}, false, err
-		}
-		if hit {
-			putRuleResults(accepted, cached.Checks)
+// withComparisonRuleGap 用途 在合并其他阶段结论前标记当前报告的跨材料漏项。
+// 参数 cause 为调用错误，checks 为实际同时通过单件与比较核验的规则结果。
+// 返回值 保留原始错误类型及可定位的漏项错误。
+func withComparisonRuleGap(cause error, checks []Result) error {
+	accepted := make(map[string]Result, len(checks))
+	putRuleResults(accepted, checks)
+	var titles []string
+	for _, rule := range catalog {
+		if accepted[rule.ID].RuleID == "" {
+			titles = append(titles, rule.Title)
 		}
 	}
-	partial := BatchResult{Checks: orderedRules(accepted, catalog)}
-	return partial, true, store.Save(ctx, scope, partial)
+	if len(titles) == 0 {
+		return cause
+	}
+	if cause == nil {
+		cause = modelIncomplete
+	}
+	return errors.Join(cause, &comparisonRuleGap{titles: titles})
 }
 
 // comparisonInput 用途为设定续审输入，并为备案表来源分配与报告互不冲突的编号。
-// 参数 own、observations、forms 分别为本件文字、视觉观察及已通过校验的备案表结果。
+// 参数 own、observations、forms、doc、rules 为本件文字、视觉观察、备案表结果、报告及待核规则。
 // 返回值 JSON 输入和服务端验证表。
-func comparisonInput(own, observations []preparedSource, forms []reviewedDocument) (reviewFollowup, []preparedSource) {
+func comparisonInput(own, observations []preparedSource, forms []reviewedDocument, doc Document,
+	rules []Rule,
+) (reviewFollowup, []preparedSource) {
 	formReviews, upstream := summarySources(forms)
 	for index := range upstream {
 		upstream[index].Prompt.ID = "F" + upstream[index].Prompt.ID
@@ -365,15 +384,19 @@ func comparisonInput(own, observations []preparedSource, forms []reviewedDocumen
 			}
 		}
 	}
-	sources := slices.Concat(own, observations, upstream)
 	input := reviewFollowup{Stage: "visual_followup", FormReviews: formReviews}
 	if len(forms) > 0 {
 		input.Stage = "cross_check"
+		formDocs := make([]Document, 0, len(forms))
+		for _, file := range forms {
+			formDocs = append(formDocs, file.doc)
+		}
+		own = prioritizeComparisonEvidence(own, []Document{doc}, rules, "C")
+		upstream = prioritizeComparisonEvidence(upstream, formDocs, rules, "FC")
 		input.FormFacts = verifiedFormFacts(forms, upstream)
 	}
-	for _, source := range sources {
-		input.Sources = append(input.Sources, source.Prompt)
-	}
+	sources := slices.Concat(own, observations, upstream)
+	input.Sources = sourcePrompts(sources)
 	return input, sources
 }
 
@@ -438,66 +461,124 @@ func validateFollowupRules(ctx context.Context, raw []byte, sources []preparedSo
 	rules []Rule,
 ) ([]Result, error) {
 	var response struct{ Comparisons *[]aiItem }
-	if json.Unmarshal(raw, &response) != nil || response.Comparisons == nil || (!cross && len(*response.Comparisons) > 0) {
+	if json.Unmarshal(raw, &response) != nil || response.Comparisons == nil ||
+		len(*response.Comparisons) > 2*len(catalog) || !cross && len(*response.Comparisons) != 0 {
 		return nil, modelInvalid
 	}
 	own := slices.DeleteFunc(slices.Clone(sources), func(item preparedSource) bool { return strings.HasPrefix(item.Prompt.ID, "F") })
-	var checks []Result
-	var err error
+	if !cross && rules == nil {
+		return validateAIItems(raw, own, false)
+	}
 	if rules == nil {
-		checks, err = validateAIItems(raw, own, cross)
-	} else {
-		checks, err = validateScopedItems(raw, own, rules)
+		rules = Rules()
 	}
-	if err != nil {
-		return nil, err
+	checks, checkErr := validateScopedItems(raw, own, rules)
+	if !cross {
+		return checks, checkErr
 	}
+	comparisons, comparisonErr := validateComparisons(*response.Comparisons, sources, rules)
+	paired := mergeFollowupComparisons(ctx, checks, comparisons)
+	if (checkErr != nil || comparisonErr != nil) && slices.ContainsFunc(paired, func(item Result) bool {
+		return item.Message != invalidEvidenceMessage
+	}) {
+		// 保留可独立核验的配对结果，交由分组只补剩余项。
+		return paired, modelIncomplete
+	}
+	return paired, errors.Join(checkErr, comparisonErr)
+}
+
+// validateComparisons 用途 核验本轮每条比较的范围、唯一性及实际引文。
+// 参数 items、sources、rules 为比较回包、已发送的原文出处及本轮目标规则。
+// 返回值 按规则索引的比较结论，以及可独立补审的格式错误。
+func validateComparisons(items []aiItem, sources []preparedSource, rules []Rule) (map[string]Result, error) {
 	index := make(map[string]preparedSource, len(sources))
-	seen := make(map[string]bool)
 	for _, source := range sources {
 		index[source.Prompt.ID] = source
 	}
-	for _, item := range *response.Comparisons {
-		allowed := HasRule(item.RuleID)
-		if rules != nil {
-			allowed = slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == item.RuleID })
+	seen := make(map[string]bool, len(rules))
+	comparisons := make(map[string]Result, len(rules))
+	var validationErr error
+	for _, item := range items {
+		allowed := slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == item.RuleID })
+		if !allowed {
+			validationErr = modelInvalid
+			continue
 		}
-		if !allowed || seen[item.RuleID] {
-			return nil, modelInvalid
+		if seen[item.RuleID] {
+			delete(comparisons, item.RuleID)
+			validationErr = modelInvalid
+			continue
 		}
 		seen[item.RuleID] = true
 		comparison, err := checkedComparison(item, index)
 		if err != nil {
-			return nil, err
-		}
-		column := slices.IndexFunc(checks, func(check Result) bool { return check.RuleID == item.RuleID })
-		if column < 0 {
+			validationErr = err
 			continue
 		}
-		if comparison.Message == invalidEvidenceMessage {
-			retainSingleMaterialFinding(ctx, checks[column])
-			checks[column] = comparison
-			continue
-		}
-		if comparison.Status == "fail" || (comparison.Status == "manual" && checks[column].Status != "fail") {
-			if checks[column].Status == "fail" {
-				comparison = mergeProvenIssues(comparison, checks[column])
-			}
-			checks[column] = comparison
-		}
+		comparisons[item.RuleID] = comparison
 	}
-	return checks, nil
+	return comparisons, validationErr
 }
 
-// retainSingleMaterialFinding 用途 单独保留证据有效、但同规则的跨材料比较未通过的单件缺陷。
-// 参数 ctx 关联当前报告的续审过程，finding 为已用该报告原文核验的单件结果。
+// mergeFollowupComparisons 用途 仅把单件和比较均有结论的规则计为已完成。
+// 参数 ctx 为保留已核验缺陷的续审上下文，checks 为单件结果，comparisons 为已核验比较。
+// 返回值 可保存的配对结果，以及可触发证据纠正的无效项。
+func mergeFollowupComparisons(ctx context.Context, checks []Result, comparisons map[string]Result) []Result {
+	paired := checks[:0]
+	for _, check := range checks {
+		comparison, found := comparisons[check.RuleID]
+		delete(comparisons, check.RuleID)
+		if !found || comparison.Message == invalidEvidenceMessage {
+			retainFollowupFinding(ctx, check)
+			if found {
+				paired = append(paired, comparison)
+			}
+			continue
+		}
+		if check.Message == invalidEvidenceMessage {
+			retainFollowupFinding(ctx, comparison)
+			paired = append(paired, check)
+			continue
+		}
+		paired = append(paired, mergeFollowupRule(check, comparison))
+	}
+	for _, comparison := range comparisons {
+		retainFollowupFinding(ctx, comparison)
+	}
+	return paired
+}
+
+// mergeFollowupRule 用途 合并配对结论的出处，并保留单件待核和缺陷。
+// 参数 check 为报告单件结果，comparison 为已经验证的跨材料结论。
+// 返回值 保留适用缺陷、待核事项和原文出处的规则结论。
+func mergeFollowupRule(check, comparison Result) Result {
+	if comparison.Status == "fail" {
+		if check.Status == "fail" {
+			return mergeProvenIssues(comparison, check)
+		}
+		return comparison
+	}
+	if comparison.Status == "manual" {
+		comparison.Message = "【待比对】" + comparison.Message
+		if check.Status == "fail" || check.Status == "manual" || check.Status == "not_applicable" {
+			return mergeProvenIssues(check, comparison)
+		}
+		return mergeProvenIssues(comparison, Result{Evidence: check.Evidence, findings: check.findings})
+	}
+	comparison.Message = "【已核对】" + comparison.Message
+	return mergeProvenIssues(check, comparison)
+}
+
+// retainFollowupFinding 用途 单独保留引文有效、但另一部分尚未核验的单件或跨材料缺陷。
+// 参数 ctx 关联当前报告的续审过程，finding 为已经通过对应原文核验的结果。
 // 返回值 无，缺陷保留到发布结果，但不填补跨材料检查点的缺项。
-func retainSingleMaterialFinding(ctx context.Context, finding Result) {
+func retainFollowupFinding(ctx context.Context, finding Result) {
 	retained, _ := ctx.Value(followupFindingsKey{}).(map[string]Result)
 	if retained == nil || finding.Status != "fail" || len(finding.Evidence) == 0 {
 		return
 	}
 	if previous, known := retained[finding.RuleID]; known {
+		previous.CrossMaterial = previous.CrossMaterial || finding.CrossMaterial
 		finding = mergeProvenIssues(previous, finding)
 	}
 	retained[finding.RuleID] = finding
@@ -507,9 +588,15 @@ func retainSingleMaterialFinding(ctx context.Context, finding Result) {
 // 参数 item、index 为模型比较及本轮可核验依据。
 // 返回值 已核验的比较结论或不支持的状态错误。
 func checkedComparison(item aiItem, index map[string]preparedSource) (Result, error) {
-	switch item.Status {
+	claim := item.Status
+	textualSealMatch := claim == "match" && item.RuleID == "seals"
+	switch claim {
 	case "match":
 		item.Status = "pass"
+		if textualSealMatch {
+			// 双方文字记载可以比较，不能据此判定原图签章通过。
+			item.Status = "manual"
+		}
 	case "conflict":
 		item.Status = "fail"
 	case "unresolved":
@@ -518,7 +605,11 @@ func checkedComparison(item aiItem, index map[string]preparedSource) (Result, er
 		return Result{}, modelInvalid
 	}
 	result := verifiedAIItem(item, index)
-	if result.Status == "manual" {
+	if claim == "unresolved" {
+		result.Status = "manual"
+		return result, nil
+	}
+	if result.Message == invalidEvidenceMessage {
 		return result, nil
 	}
 	var formRefs, reportRefs []Evidence
@@ -545,6 +636,8 @@ func checkedComparison(item aiItem, index map[string]preparedSource) (Result, er
 	}
 	if !hasSeparateMaterialSides(formRefs, reportRefs) {
 		result.Status, result.Message = "manual", invalidEvidenceMessage
+	} else if textualSealMatch {
+		result.Status = "pass"
 	}
 	result.CrossMaterial = result.Status == "fail"
 	return result, nil
@@ -579,8 +672,17 @@ func preserveInitialChecks(initial, updated []Result) []Result {
 			continue
 		}
 		if next.Status != "fail" {
+			check.findings = next.findings
+			var comparisonNotes []string
+			for _, line := range strings.Split(next.Message, "\n") {
+				if strings.HasPrefix(line, "【已核对】") || strings.HasPrefix(line, "【待比对】") {
+					comparisonNotes = append(comparisonNotes, line)
+				}
+			}
+			if len(comparisonNotes) != 0 {
+				check = mergeProvenIssues(check, Result{Message: strings.Join(comparisonNotes, "\n"), Evidence: next.Evidence})
+			}
 			updated[index] = check
-			updated[index].findings = next.findings
 		} else {
 			updated[index] = mergeProvenIssues(next, check)
 		}

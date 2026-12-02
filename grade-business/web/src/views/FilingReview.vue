@@ -68,7 +68,7 @@ onBeforeUnmount(() => request?.abort())
       class="hint-row" role="status">正在读取或等待预审结果…</p>
     <p v-else-if="!precheck.checks?.length" class="hint-row">暂无预审结果，可返回备案详情发起或重试预审。</p>
     <FilingMaterialReview :path="path" :revision="revision" :attachments="attachments"
-      :record="record" :checks="precheck.checks" :source="precheck.job?.checkSource" @refresh="precheck.refresh(); load()" />
+      :checks="precheck.checks" :source="precheck.job?.checkSource" @refresh="precheck.refresh(); load()" />
   </PrecheckPanel>
 </template>
 

@@ -16,12 +16,13 @@ field（稳定英文标识）、code（适用的 R01 到 R14）、subject（实�
 跨材料结论引用同对象和同口径的双方原文。最终安全保护等级比对使用 form_report_final_level，与分项和专家意见分列。
 引用跨材料差异时保留实际字段和值，表格中有空白间隔时引用原有间隔，不添加原件里没有的冒号。
 表一 05 行政区划代码使用 district_code，表一 11 隶属关系使用 filing_affiliation，两项归 system_and_unit。表三两个日期是否同日使用 filing_form_dates，归 classification_date。
-表二 02 编号使用 object_number，表一 14 本次备案数量使用 current_count，表一 15 累计数量使用 total_count，两栏合计关系使用 object_count_relation，均归 object_number。表六标题编号使用 filing_data_caption，归 carried_data。
+表二 02 四位顺序号使用 object_number，place 指向实际数字格。表一 14 本次备案数量使用 current_count，表一 15 累计数量使用 total_count，两栏合计关系使用 object_count_relation，均归 object_number。表六标题编号使用 filing_data_caption，归 carried_data。
 表一 08 与 R05 直接负责主管人员姓名使用 responsibility_contact_name，归 responsible_person。备案表服务对象勾选使用 filing_service_audience，跨材料服务对象比对使用 service_audience_consistency，两项归 business_description。
 表二服务范围和网络互联实填使用 filing_service_scope、filing_interconnection，归 business_description。
 表六 04、05 的实填分别使用 filing_data_department、filing_data_officer，第 10 项与第 11 项分别使用 filing_internal_data_flow、filing_external_data_interaction，归 carried_data。
 云计算和大数据的勾选分别使用 cloud_adoption、bigdata_adoption；证明已提供用 cloud_certificate_presence 或 bigdata_certificate_presence；内容与平台核验用 cloud_certificate_content 或 bigdata_certificate_content。附图位置只支持已提供。
 R09 引用报告实填数据分类及业务等级。R13 引用表二实际选择，表题只用于定位。R14 引用明确填写的最终等级及分项。
+R14 结论表对象名称使用 report_conclusion_object_name，归 system_and_unit，place 和引文定位到名称表头正下方的实填值。与表二 01 比对时引用双方的实填名称。
 `
 
 type aiFinding struct {
@@ -74,7 +75,9 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 		finding.Code = issueCode.FindString(finding.Text)
 	}
 	if finding.Code != "" && reportFindingRules[finding.Code] != rule &&
-		!(finding.Code == "R05" && rule == "responsible_person") {
+		!(finding.Code == "R05" && rule == "responsible_person") &&
+		!(finding.Code == "R14" && rule == "system_and_unit" &&
+			(finding.Field == reportConclusionNameField || claimsReportConclusionName(finding.Text))) {
 		finding.Kind, finding.Code = "pending", ""
 	}
 	status := "manual"

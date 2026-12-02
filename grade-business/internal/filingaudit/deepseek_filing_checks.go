@@ -29,6 +29,9 @@ func verifyFilingFact(rule string, finding reviewFinding, index map[string]prepa
 	if field == filingDataCaptionField {
 		finding.Field = field
 	}
+	if rule == "system_and_unit" && (field == reportConclusionNameField || finding.Field == reportConclusionNameField) {
+		return verifyReportConclusionName(finding, index)
+	}
 	spec := filingFactFields[finding.Field]
 	if spec.rule != rule {
 		return finding, false
@@ -151,6 +154,9 @@ func reviewFilingField(rule, line string) string {
 		}
 		if strings.Contains(line, "隶属关系") {
 			return "filing_affiliation"
+		}
+		if claimsReportConclusionName(line) {
+			return reportConclusionNameField
 		}
 	case "classification_date":
 		text := comparable(line)

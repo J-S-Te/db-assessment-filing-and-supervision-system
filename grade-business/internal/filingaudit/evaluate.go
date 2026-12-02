@@ -140,18 +140,23 @@ func (out *evaluation) require(label string, values []value) {
 	}
 }
 
-// evaluateObjectNumber 用途 分别核对五位编号、本次数量和含本次的累计数。
+// evaluateObjectNumber 用途 分别核对四位顺序号、本次数量和含本次的累计数。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateObjectNumber(out *evaluation, in auditInput) {
 	formFields := in.entries[form]
-	ids := out.read(formFields["object"], objectNumberValue)
+	for _, doc := range in.docs {
+		if doc.Kind == form {
+			evaluateFilingNumber(out, doc)
+		}
+	}
+	if formFields == nil {
+		out.Manual = append(out.Manual, filingObjectSerialPending)
+	}
+	ids, _ := valuesFor(formFields["object"], objectNumberValue)
 	reportIDs := out.read(in.entries[report]["object"], objectNumberValue)
 	current := out.read(formFields["current_count"], objectCountValue)
 	total := out.read(formFields["total_count"], objectCountValue)
-	if len(ids) == 0 {
-		out.Manual = append(out.Manual, "未提取到表二 02 可核对的五位定级对象编号")
-	}
 	switch {
 	case len(current) > 1:
 		out.Failed = append(out.Failed, "表一 14 出现多个不同的本次备案对象数量")
@@ -476,10 +481,24 @@ func levelValue(text string) string {
 // 返回值 忽略大小写和首尾空白后的值。
 func codeValue(text string) string { return strings.ToUpper(strings.TrimSpace(text)) }
 
-// objectNumberValue 用途 将同一字段中的分隔数字归一为五位定级对象编号。
+// objectNumberValue 用途 归一六位现行编号和历史五位编号，供对象关联和数量计算使用。
 // 参数 text 为定位到编号字段的实际原文。
 // 返回值 保留前导零的编号，格式不能确认时为空。
 func objectNumberValue(text string) string {
+	digits := objectNumberDigits(text)
+	if len(digits) != objectNumberLength && len(digits) != legacyObjectNumberLength {
+		return ""
+	}
+	if strings.Trim(digits[objectNumberYearDigits:], "0") == "" {
+		return ""
+	}
+	return digits
+}
+
+// objectNumberDigits 用途 将编号栏内的半角及全角数字归一为半角，忽略排版空白。
+// 参数 text 为编号或顺序号的实际文字。
+// 返回值 保留前导零的数字串，出现其他内容时为空。
+func objectNumberDigits(text string) string {
 	digits := strings.Join(strings.Fields(text), "")
 	digits = strings.Map(func(ch rune) rune {
 		if ch >= '０' && ch <= '９' {
@@ -487,7 +506,7 @@ func objectNumberValue(text string) string {
 		}
 		return ch
 	}, digits)
-	if len(digits) != 5 || digits[2:] == "000" || strings.IndexFunc(digits, func(ch rune) bool {
+	if strings.IndexFunc(digits, func(ch rune) bool {
 		return ch < '0' || ch > '9'
 	}) >= 0 {
 		return ""

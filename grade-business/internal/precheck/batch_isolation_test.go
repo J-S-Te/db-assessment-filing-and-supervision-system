@@ -3,6 +3,7 @@ package precheck
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -107,7 +108,7 @@ func TestIndependentPrecheckBatches(t *testing.T) {
 	waitBatchCheck(t, service, systemC, c.ID)
 }
 
-// waitBatchCheck 等待指定批次完成，并验证结果只属于该备案。
+// waitBatchCheck 用途 等待指定批次完成，并验证结果只属于该备案。
 // 参数 t、service、filing、job 分别为验证上下文、服务、备案和批次号。
 // 返回值 无。
 func waitBatchCheck(t *testing.T, service *Service, filing, job string) {
@@ -119,7 +120,9 @@ func waitBatchCheck(t *testing.T, service *Service, filing, job string) {
 			t.Fatal(err)
 		}
 		if result.Status == "succeeded" {
-			if len(result.Checks) != len(filingaudit.Rules()) || result.Checks[0].Message != filing {
+			if len(result.Checks) != len(filingaudit.Rules()) || !slices.ContainsFunc(result.Checks, func(check filingaudit.Result) bool {
+				return check.RuleID == "object_number" && check.Message == filing
+			}) {
 				t.Fatalf("批次结果与备案不符：%+v", result)
 			}
 			return

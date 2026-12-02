@@ -254,12 +254,16 @@ func writeCheckpointFixture(w http.ResponseWriter, r *http.Request, failSummary 
 		}
 		text = parts[0].Text
 	}
-	var payload struct{ Sources []promptSource }
+	var payload reviewFollowup
 	if err := json.Unmarshal([]byte(text), &payload); err != nil {
 		return err
 	}
-	items := make([]aiItem, 0, len(Rules()))
-	for _, rule := range Rules() {
+	rules := payload.Rules
+	if len(rules) == 0 {
+		rules = Rules()
+	}
+	items := make([]aiItem, 0, len(rules))
+	for _, rule := range rules {
 		item := aiItem{RuleID: rule.ID, Status: "manual", Message: "缺少可单独核对的证据"}
 		if rule.ID == "object_number" {
 			for _, source := range payload.Sources {
@@ -301,8 +305,13 @@ func writeCheckpointFixture(w http.ResponseWriter, r *http.Request, failSummary 
 				}
 			}
 		}
-		if len(item.Evidence) == 2 {
-			comparisons = append(comparisons, item)
+		if payload.Stage == "cross_check" {
+			comparisons = unresolvedComparisonFixtures(rules)
+			if len(item.Evidence) == 2 {
+				if i := slices.IndexFunc(comparisons, func(result aiItem) bool { return result.RuleID == item.RuleID }); i >= 0 {
+					comparisons[i] = item
+				}
+			}
 		}
 		output["comparisons"] = comparisons
 	}

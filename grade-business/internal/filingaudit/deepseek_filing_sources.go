@@ -10,7 +10,7 @@ type filingSourceReference struct {
 	ref  Evidence
 }
 
-// filingSourceReferences 用途 预留备案表实填字段、R05 姓名与证明栏结构证据的请求空间。
+// filingSourceReferences 用途 预留备案表、报告实填字段与证明栏结构证据的请求空间。
 // 参数 doc 为本次审核的实际原件及本地解析字段。
 // 返回值 各规则范围内有实际位置的证据，文件名及正文不额外扩展。
 func filingSourceReferences(doc Document) []filingSourceReference {
@@ -26,6 +26,14 @@ func filingSourceReferences(doc Document) []filingSourceReference {
 			_, evidence := valuesFor(fields[field.key], strings.TrimSpace)
 			refs = appendFilingReferences(refs, field.rule, evidence)
 		}
+		names, _ := filingTableTwoNames(doc)
+		_, evidence := valuesFor(names, strings.TrimSpace)
+		refs = appendFilingReferences(refs, "system_and_unit", evidence)
+		var serialRefs []Evidence
+		for _, row := range filingNumberRows(doc) {
+			serialRefs = append(serialRefs, filingNumberEvidence(doc, row[1:])...)
+		}
+		refs = appendFilingReferences(refs, filingObjectField, serialRefs)
 		refs = appendFilingReferences(refs, "business_description", serviceAudienceEvidence(doc))
 		details := filingDetailFacts(doc)
 		for _, spec := range filingDetailLabels {
@@ -37,6 +45,10 @@ func filingSourceReferences(doc Document) []filingSourceReference {
 			refs = appendFilingReferences(refs, rule, evidence)
 		}
 		refs = appendFilingReferences(refs, "filing_certificate", certificateImageEvidence(doc, ""))
+	}
+	if doc.Kind == report {
+		_, evidence := valuesFor(reportConclusionNames(doc), strings.TrimSpace)
+		refs = appendFilingReferences(refs, "system_and_unit", evidence)
 	}
 	if doc.Kind == form || doc.Kind == report {
 		refs = appendFilingReferences(refs, "responsible_person", responsibilityContactEvidence(doc))
@@ -64,6 +76,14 @@ func filingReferenceSource(doc Document, reference filingSourceReference) prepar
 	source := aiSource(0, doc, ref.Location)
 	source.Prompt.Text, source.Prompt.RuleID = maskPersonalData(ref.Quote), reference.rule
 	source.Ref = ref
+	if reference.rule == "system_and_unit" || reference.rule == filingObjectField {
+		for _, line := range doc.Lines {
+			if line.Location == ref.Location {
+				source.Prompt.Structure = line.Structure
+				break
+			}
+		}
+	}
 	if technology, found := strings.CutPrefix(ref.Kind, certificateImageKind); found {
 		source.Prompt.CertificateTechnology = technology
 		source.Prompt.Kind = ref.Kind

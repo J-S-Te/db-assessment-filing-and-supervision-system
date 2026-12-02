@@ -334,10 +334,17 @@ func (d *DeepSeek) assessDocumentWindow(ctx context.Context, file Document, line
 		groupWindow := meta
 		groupWindow.grouped = true
 		review, err = d.reviewWindowRuleGroups(ctx, scope, fullRules, rules, store,
-			func(callCtx context.Context, _ ruleGroup, pending []Rule) ([]Result, error) {
+			func(callCtx context.Context, pending []Rule, wideFirstRequest bool) ([]Result, error) {
 				request, err := d.requestBodyWithWindow(sources, unit, file.Kind, true, &groupWindow, pending)
 				if err != nil {
 					return nil, err
+				}
+				// 适度增加首发余量不改变原文窗以及分组检查点所用的请求指纹。
+				if wideFirstRequest {
+					request, err = d.expandDefaultDocumentOutputBudget(request, file.Kind, wideWindowOutputTokens)
+					if err != nil {
+						return nil, err
+					}
 				}
 				return d.completeScopedReview(callCtx, ReviewingMaterials, request, sources, pending, store)
 			})
@@ -401,10 +408,11 @@ func (d *DeepSeek) windowGroupRoute(ctx context.Context, file Document, unit Uni
 }
 
 // reviewWindowRuleGroups 用途 将待审规则分两组并行核验，同一组的完成条目单独保存。
-// 参数 ctx、scope、fullRules、rules、store、assess 为任务、窗口指纹、完整目录、待审规则、存储及审核器。
+// 参数 ctx、scope、fullRules、rules、store 为任务、窗口指纹、完整目录、待审规则及存储。
+// 参数 assess 接收任务、仍需核验的规则及当前请求是否为宽窗口整组首发。
 // 返回值 按目录顺序合并的窗口结论和行业，以及未完成的执行错误。
 func (d *DeepSeek) reviewWindowRuleGroups(ctx context.Context, scope string, fullRules, rules []Rule,
-	store ReviewCheckpoints, assess groupedAssessment,
+	store ReviewCheckpoints, assess func(context.Context, []Rule, bool) ([]Result, error),
 ) (BatchResult, error) {
 	if store != nil {
 		key, err := groupedRouteKey(scope)
@@ -425,6 +433,7 @@ func (d *DeepSeek) reviewWindowRuleGroups(ctx context.Context, scope string, ful
 	}
 	var results [2]outcome
 	var workers sync.WaitGroup
+	wide := len(rules) >= minRulesForParallelWindowReview
 	for index, half := range halves {
 		group := ruleGroup{id: "document-window"}
 		for _, rule := range half {
@@ -437,7 +446,10 @@ func (d *DeepSeek) reviewWindowRuleGroups(ctx context.Context, scope string, ful
 			continue
 		}
 		workers.Go(func() {
-			checks, err := assessRuleGroup(ctx, store, scope, group, pending, 0, nil, assess)
+			checks, err := assessRuleGroup(ctx, store, scope, group, pending, 0, nil,
+				func(callCtx context.Context, _ ruleGroup, missing []Rule) ([]Result, error) {
+					return assess(callCtx, missing, wide && len(missing) == len(pending))
+				})
 			results[index] = outcome{checks, err}
 			if err != nil && !recoverableGroupError(err) {
 				cancel(err)

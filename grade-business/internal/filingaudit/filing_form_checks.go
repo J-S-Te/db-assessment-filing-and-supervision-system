@@ -51,7 +51,7 @@ var selectedPersonalData = regexp.MustCompile(`[☑☒√✓]\s*[0-9]*\s*涉及(
 var personalCountBlank = regexp.MustCompile(`[_＿]{2,}\s*万条`)
 var personalCountValue = regexp.MustCompile(`[0-9０-９]+(?:[.．][0-9０-９]+)?\s*万条`)
 
-// attachFilingFormRows 用途 保留表一数量、表二编号及表六字段的行列和段落范围。
+// attachFilingFormRows 用途 保留表一数量、表二编号和表六字段的实际行列。
 // 参数 lines、tables 为从同一 Word 原件解析的段落及顶层表格。
 // 返回值 无，无法确认属于对应表时仍保留普通文字。
 func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
@@ -102,7 +102,7 @@ func filingFormFindings(doc Document) map[string]evaluation {
 		counts.addEvidence(relation.Evidence...)
 	}
 	var number evaluation
-	checkStructuredFilingNumbers(&number, doc)
+	evaluateFilingNumber(&number, doc)
 	if len(number.Failed) > 0 {
 		counts.Failed = append(counts.Failed, number.Failed...)
 		counts.addEvidence(number.Evidence...)

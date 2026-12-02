@@ -12,7 +12,7 @@ import (
 // 返回值 可用备案表实填字段复核的字段标识。
 func filingObjectReviewField(line string) string {
 	text := comparable(line)
-	number := containsOne(text, []string{"定级对象编号", "表二02", "顺序号", "后三位"})
+	number := containsOne(text, []string{"定级对象编号", "表二02", "顺序号", "末四位", "后三位"})
 	current := strings.Contains(text, "表一14") || containsOne(text, labels[filingCurrentCount])
 	total := containsOne(text, []string{"表一15", "累计总数", "定级对象总数"})
 	if !number && containsOne(text, []string{"报告", "r14"}) && strings.Contains(text, "等级") {
@@ -52,6 +52,8 @@ func verifyFilingObjectFact(finding reviewFinding, index map[string]preparedSour
 	var verified evaluation
 	if len(docs) == 1 {
 		evaluateFilingObjectFact(&verified, docs[0], finding.Field)
+	} else if finding.Field == filingObjectField {
+		verified.Manual = append(verified.Manual, filingObjectSerialPending)
 	}
 	finding.Source, finding.Evidence = "local_rules", verified.Evidence
 	switch {
@@ -72,17 +74,7 @@ func verifyFilingObjectFact(finding reviewFinding, index map[string]preparedSour
 // 返回值 无。
 func evaluateFilingObjectFact(out *evaluation, doc Document, field string) {
 	if field == filingObjectField {
-		checkStructuredFilingNumbers(out, doc)
-		fields := collect([]Document{doc})[form]
-		for _, item := range fields["object"] {
-			if number := objectNumberValue(item.text); number != "" {
-				out.Notes = append(out.Notes, fmt.Sprintf("表二 02 定级对象编号为 %s，备案年份后两位为 %s，本单位顺序号为 %s", number, number[:2], number[2:]))
-				out.addEvidence(item.source)
-			}
-		}
-		if len(out.Notes)+len(out.Failed) == 0 {
-			out.Manual = append(out.Manual, "请核对表二 02 同一行全部编号格及本次备案登记依据")
-		}
+		evaluateFilingNumber(out, doc)
 		return
 	}
 	if field == filingCountRelation {

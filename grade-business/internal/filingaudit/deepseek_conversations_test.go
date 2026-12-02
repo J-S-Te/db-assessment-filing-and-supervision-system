@@ -66,7 +66,7 @@ func assertReportFollowup(t *testing.T, w http.ResponseWriter, raw []byte) {
 	for _, rule := range Rules() {
 		items = append(items, aiItem{RuleID: rule.ID, Status: "manual", Message: "仍需核对"})
 	}
-	body, _ := json.Marshal(map[string]any{"items": items, "comparisons": []any{}})
+	body, _ := json.Marshal(map[string]any{"items": items, "comparisons": unresolvedComparisonFixtures(Rules())})
 	fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, body)
 }
 

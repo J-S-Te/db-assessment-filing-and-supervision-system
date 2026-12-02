@@ -229,11 +229,9 @@ func (s *Service) saveHistoryImportMaterial(ctx context.Context, tx pgx.Tx, id, 
 		return err
 	}
 	defer reader.Close()
-	validator := validatePublicationAttachment
-	if strings.EqualFold(path.Ext(file.Name), ".doc") {
-		validator = validateLegacyFilingWord
-	}
-	material, err := stageFileWithValidation(s.attachmentDir, path.Base(file.Name), reader, validator)
+	material, err := stageFileWithValidation(
+		s.attachmentDir, path.Base(file.Name), reader, validateHistoryImportAttachment,
+	)
 	if err != nil {
 		return err
 	}
@@ -241,6 +239,28 @@ func (s *Service) saveHistoryImportMaterial(ctx context.Context, tx pgx.Tx, id, 
 	_, err = tx.Exec(ctx, `INSERT INTO case_attachments(case_id,kind,file_name,file_key,size_bytes)
 		VALUES ($1,$2,$3,$4,$5)`, id, kind, material.FileName, material.fileKey, material.Size)
 	return err
+}
+
+// validateHistoryImportAttachment 使用与预检一致的原件格式校验。
+// 参数 file、extension、size 为暂存原件、扩展名和已经过单份上限校验的字节数。
+// 返回值 校验通过时为空，否则返回格式或读取错误。
+func validateHistoryImportAttachment(file *os.File, extension string, size int64) error {
+	switch extension {
+	case ".doc":
+		return validateLegacyFilingWord(file, extension, size)
+	case ".docx":
+		return validatePublicationAttachment(file, extension, size)
+	case ".pdf":
+		// 历史原件的结束标记后可能有较长的空白，按预检规则核对完整文件。
+		data := make([]byte, size)
+		if _, err := file.ReadAt(data, 0); err != nil {
+			return err
+		}
+		if validFilingPackagePDF(data) {
+			return nil
+		}
+	}
+	return ErrFileType
 }
 
 // cleanHistoryImportStaging 按实际数据库引用清理未提交文件，保护提交结果不明期间的材料。

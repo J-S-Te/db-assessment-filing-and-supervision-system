@@ -42,26 +42,31 @@ func TestWideDocumentWindowReviewsDisjointRulesWithExistingSlots(t *testing.T) {
 			return
 		}
 		payload := readWindowCoverageFixture(t, request.Messages[1].Content)
-		if request.Budget != 16384 || request.Effort != "high" {
-			t.Errorf("补审应沿用预算和档位：额度 %d，档位 %q", request.Budget, request.Effort)
+		if request.Budget != 20480 || request.Effort != "high" {
+			t.Errorf("宽窗口首发应使用适度额度和原档位：额度 %d，档位 %q", request.Budget, request.Effort)
 		}
 		if !reflect.DeepEqual(payload.Window, &window) ||
 			!reflect.DeepEqual(payload.Sources, sourcePrompts(sources)) {
 			t.Error("子请求改变了原窗口首尾、表头语境或可引用原文")
 		}
+		containsProtection := false
 		for _, rule := range payload.Rules {
 			if rule != catalog[rule.ID] {
 				t.Errorf("规则目录内容发生变化：%s", rule.ID)
 			}
+			containsProtection = containsProtection || rule.ID == "protection_level"
 		}
 		record.start(payload.Rules)
 		defer record.end()
-		if len(payload.Rules) >= 8 {
+		if len(payload.Rules) >= 8 || containsProtection && request.Budget < 18000 {
 			_, _ = fmt.Fprint(w, `{"choices":[{"finish_reason":"length","message":{"content":""}}]}`)
 			return
 		}
 		if strings.Contains(string(request.Messages[0].Content), "沿用现有 11 项 JSON") {
 			t.Error("子请求不应要求返回 11 项 JSON")
+		}
+		if strings.Count(string(request.Messages[0].Content), conciseOutputPrompt) != 1 {
+			t.Error("提额的首发子请求应携带一份已有的精简输出要求")
 		}
 		select {
 		case <-record.ready:

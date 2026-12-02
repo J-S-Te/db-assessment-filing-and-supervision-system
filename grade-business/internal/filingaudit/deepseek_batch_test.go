@@ -163,7 +163,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				"模板依据定位", "填写框架，需确认后使用", "条件不成立的证据", "建议完善不计入缺陷",
 				"完整读取相关范围", "尚未提供待审核的备案表",
 				"表六由第二级及以上网络运营使用单位填写", "区分封面备案表编号与表二定级对象编号",
-				"前两位是备案年份的后两位", "26001", "二至五级分项之和是否等于 14 的总数",
+				"前两位是备案年份的后两位", "260001", "四位顺序号是 0001", "二至五级分项之和是否等于 14 的总数",
 				"同一单位已备案通过的历史定级对象加本次对象去重计数", "15 的总数不得小于 14",
 				"表二 03 的对象类型可多选", "国家安全或地区安全、国计民生（四、五、五）",
 				"未采用的技术分支不判缺项", "内部有流转与外部无交互可以同时成立",
@@ -202,7 +202,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				"R01", "R14", "明确要求、条件要求、模板一致性、参考示例和模板建议",
 				"身份证号码缺失不得扣分", "不把建议作为强制要求",
 				"条件是否成立不明", "不擅定多客体汇总算法", "模板依据定位",
-				"填写框架，需确认后使用", "涂黑情况无法核验",
+				"填写框架，需确认后使用", "涂黑情况无法核验", "同列表头正下方的实填单元格",
 			} {
 				if !strings.Contains(instructions, requirement) {
 					t.Errorf("定级报告系统消息缺少审核要求 %q", requirement)
@@ -250,7 +250,8 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				"附件同名不能证明是同一个对象", "两份材料的原文依据",
 				"同一规则存在已证实缺陷时使用 fail", "单件通过不能代替跨材料核对",
 				"正文等级与结论表分项", "本次对象数、历史累计数和数据表张数",
-				"不可根据编号后三位推算数量", "表一 15 统计同一单位已备案通过的历史对象及本次对象",
+				"不可根据顺序号推算数量", "同列表头正下方的实填单元格",
+				"表一 15 统计同一单位已备案通过的历史对象及本次对象",
 				"表六（10）单位间数据流转", "每项 message 最多 800 字",
 			} {
 				if !strings.Contains(instructions, requirement) {
@@ -396,7 +397,7 @@ func writeBatchCompletion(w http.ResponseWriter, source, quote string) {
 	fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, body)
 }
 
-// writeCheckpointCompletion 用途为返回续审阶段的单件结果与空对照数组。
+// writeCheckpointCompletion 用途为返回续审阶段的单件结果与完整待核对照。
 // 参数 w 为响应，id 和 quote 为一条经过验证的来源和摘录。
 // 返回值 无。
 func writeCheckpointCompletion(w http.ResponseWriter, id, quote string) {
@@ -404,6 +405,6 @@ func writeCheckpointCompletion(w http.ResponseWriter, id, quote string) {
 	for _, rule := range Rules() {
 		items = append(items, aiItem{RuleID: rule.ID, Status: "manual", Message: "待核实", Evidence: []aiCitation{{id, quote}}})
 	}
-	raw, _ := json.Marshal(map[string]any{"items": items, "comparisons": []aiItem{}})
+	raw, _ := json.Marshal(map[string]any{"items": items, "comparisons": unresolvedComparisonFixtures(Rules())})
 	fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, raw)
 }

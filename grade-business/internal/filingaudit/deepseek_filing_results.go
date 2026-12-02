@@ -19,6 +19,7 @@ func reconcileFilingResult(result Result, adjustments []filingAdjustment) Result
 	}
 	lines := protectionMessageLines(result.Message)
 	var corrected, remaining []string
+	var verifiedEvidence, fieldEvidence evaluation
 	remainingFailure := slices.ContainsFunc(result.findings, func(finding reviewFinding) bool {
 		return finding.Kind == "defect" || finding.Kind == "cross_defect"
 	})
@@ -44,7 +45,23 @@ func reconcileFilingResult(result Result, adjustments []filingAdjustment) Result
 			label = "【待核实】"
 		}
 		corrected = append(corrected, label+finding.Text)
-		result.Evidence = mergeProvenIssues(result, Result{Evidence: finding.Evidence}).Evidence
+		if finding.Field == filingObjectField || finding.Field == reportConclusionNameField {
+			fieldEvidence.addEvidence(finding.Evidence...)
+		} else {
+			verifiedEvidence.addEvidence(finding.Evidence...)
+		}
+	}
+	if len(fieldEvidence.Evidence) != 0 {
+		for _, finding := range result.findings {
+			fieldEvidence.addEvidence(finding.Evidence...)
+		}
+		fieldEvidence.addEvidence(verifiedEvidence.Evidence...)
+		if len(remaining) != 0 {
+			fieldEvidence.addEvidence(result.Evidence...)
+		}
+		result.Evidence = fieldEvidence.Evidence
+	} else {
+		result.Evidence = mergeProvenIssues(result, Result{Evidence: verifiedEvidence.Evidence}).Evidence
 	}
 	switch {
 	case correctedFailure:
@@ -126,6 +143,7 @@ func unstructuredFilingAdjustments(result Result, index map[string]preparedSourc
 		field := reviewFilingField(result.RuleID, line)
 		alwaysVerify := field == filingCoverDatesField || field == "district_code" ||
 			field == filingDataCaptionField || field == "cloud_certificate_content" || result.RuleID == filingObjectField ||
+			field == reportConclusionNameField ||
 			len(filingDetailReviewFields(result.RuleID, line)) > 0
 		if field == "" || structured && !alwaysVerify {
 			continue

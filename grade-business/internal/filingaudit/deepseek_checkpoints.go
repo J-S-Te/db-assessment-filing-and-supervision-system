@@ -36,7 +36,8 @@ func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string,
 			return "", nil, err
 		}
 	}
-	batch, err := fingerprint("batch", common, d.config.ReasoningEffort, summaryReviewPrompt, keys)
+	batch, err := fingerprint("batch", common, d.config.ReasoningEffort, summaryReviewPrompt,
+		comparisonCheckpointVersion, keys)
 	return batch, keys, err
 }
 

@@ -290,13 +290,15 @@ onBeforeUnmount(() => {
                 <input v-model="fields.systemName" required maxlength="200" placeholder="请输入系统名称">
               </label>
               <div class="field directory-field">
-                <DirectoryPicker v-if="unitPicker" v-model="fields.organizationName" kind="unit"
+                <DirectoryPicker v-if="!institutional && unitPicker" v-model="fields.organizationName" kind="unit"
                   label="所属单位" :institution="institution" :initial-label="fields.organizationName" required :disabled="saving" />
                 <label v-else class="field">
                   <span>所属单位</span>
-                  <input v-model="fields.organizationName" required maxlength="200" placeholder="请输入所属单位">
+                  <input v-model="fields.organizationName" required maxlength="200"
+                    :placeholder="institutional ? '请输入备案单位全称' : '请输入所属单位'">
                 </label>
-                <button class="text-action directory-mode" type="button" @click="unitPicker = !unitPicker">
+                <button v-if="!institutional" class="text-action directory-mode" type="button"
+                  @click="unitPicker = !unitPicker">
                   {{ unitPicker ? '手工录入办理名称' : '从单位名录选择' }}
                 </button>
               </div>

@@ -2,6 +2,7 @@ package cases
 
 import (
 	"crypto/sha256"
+	"encoding/csv"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -26,7 +27,7 @@ func (s *Service) registerFilingHistoryImport(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+historyImportBase+"/batches/{id}", s.historyImportBatchHTTP)
 }
 
-// historyImportTemplateHTTP 提供历史备案 ZIP 中所需的 CSV 清单表头。
+// historyImportTemplateHTTP 用途 下载历史备案 ZIP 的中文 CSV 清单和填写示例。
 // 参数 w、r 为附件响应和监管模板请求。
 // 返回值 无。
 func historyImportTemplateHTTP(w http.ResponseWriter, r *http.Request) {
@@ -39,7 +40,12 @@ func historyImportTemplateHTTP(w http.ResponseWriter, r *http.Request) {
 		mime.FormatMediaType("attachment", map[string]string{"filename": "manifest.csv"}))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = io.WriteString(w, "\ufeff"+strings.Join(historyImportColumns, ",")+"\r\n")
+	if _, err := io.WriteString(w, "\ufeff"); err != nil {
+		return
+	}
+	writer := csv.NewWriter(w)
+	writer.UseCRLF = true
+	_ = writer.WriteAll([][]string{historyImportColumns, historyImportExample})
 }
 
 // historyImportHTTP 创建经过同样上传校验的预检或确认导入处理器。

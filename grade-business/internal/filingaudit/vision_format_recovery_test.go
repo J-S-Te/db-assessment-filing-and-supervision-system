@@ -47,7 +47,7 @@ func TestVisualFormatCorrectionKeepsImageAndEffort(t *testing.T) {
 	model.endpoint = server.URL
 	image := Image{Approved: true, RuleID: "assets", MIME: "image/png",
 		Question: "按原图核对资产数量和分区", Data: []byte("synthetic-topology")}
-	observation, err := model.readVisualValue(t.Context(), image, nil)
+	observation, err := model.readVisualValue(t.Context(), image, nil, visualPrompt)
 	if err != nil || observation.Status != topologyObserved || observation.Value != "业务区标注两台防火墙" {
 		t.Fatalf("图像格式纠正未返回合法观察: %+v, %v", observation, err)
 	}
@@ -62,7 +62,7 @@ func TestVisualFormatCorrectionKeepsImageAndEffort(t *testing.T) {
 	}
 }
 
-// TestInvalidTopologyResponseFallsBackToApprovedOCR 验证两次图像格式失败时只补读同一批准区域的文字。
+// TestInvalidTopologyResponseFallsBackToApprovedOCR 验证 OCR 有线索而定焦仍失败时只保留人工线索。
 // 参数 t 提供回环模型、图像观察和 OCR 合成响应。
 // 返回值 无。
 func TestInvalidTopologyResponseFallsBackToApprovedOCR(t *testing.T) {
@@ -100,16 +100,19 @@ func TestInvalidTopologyResponseFallsBackToApprovedOCR(t *testing.T) {
 			image := Image{Approved: true, RuleID: "assets", Topology: true, Location: "第 11 段 · 批准区域",
 				MIME: "image/png", Data: []byte(crop)}
 			store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
-			observations, state, err := model.observeImages(t.Context(), doc, []Image{image}, store, func(string) error { return nil })
-			if err != nil || attempts.Load() != 2 || ocrCalls.Load() != 1 || len(store.results) != 0 {
-				t.Fatalf("格式失败后应补读一次，不缓存失败的图像响应：视觉 %d，OCR %d，缓存 %d，错误 %v",
-					attempts.Load(), ocrCalls.Load(), len(store.results), err)
+			progress := func(string) error { return nil }
+			observations, state, err := model.observeImages(t.Context(), doc, []Image{image}, store, progress)
+			if err != nil || ocrCalls.Load() != 1 {
+				t.Fatalf("两次图像格式错误后应补读原图一次，OCR %d，错误 %v", ocrCalls.Load(), err)
 			}
 			if scenario.labels == "" {
-				if state != topologyFailed || len(observations) != 0 {
-					t.Fatalf("补读无文字时应保留图像失败状态：%s，%+v", state, observations)
+				if state != topologyFailed || len(observations) != 0 || attempts.Load() != 2 || len(store.results) != 0 {
+					t.Fatalf("补读无文字时应保留失败，不发起定焦或保存图像结论：%s，%+v", state, observations)
 				}
 				return
+			}
+			if attempts.Load() != 3 || len(store.results) != 1 {
+				t.Fatalf("有 OCR 线索后只补一次视觉并保存人工线索：视觉 %d，缓存 %d", attempts.Load(), len(store.results))
 			}
 			if state != topologyPartial || len(observations) != 1 || observations[0].Ref.Kind != "image_location" ||
 				observations[0].Ref.Location != image.Location || !strings.Contains(observations[0].Ref.Quote, scenario.labels) {
@@ -119,6 +122,11 @@ func TestInvalidTopologyResponseFallsBackToApprovedOCR(t *testing.T) {
 				RuleID: "assets", TopologyStatus: state, Evidence: []Evidence{observations[0].Ref},
 			}}) {
 				t.Fatal("OCR 文字不得单独证明已完成拓扑核验")
+			}
+			resumed, resumeState, err := model.observeImages(t.Context(), doc, []Image{image}, store, progress)
+			if err != nil || resumeState != topologyPartial || !reflect.DeepEqual(resumed, observations) ||
+				attempts.Load() != 3 || ocrCalls.Load() != 1 {
+				t.Fatalf("再次领取应复用待核线索，保持人工，且不重发模型：%s，%+v，%v", resumeState, resumed, err)
 			}
 		})
 	}
