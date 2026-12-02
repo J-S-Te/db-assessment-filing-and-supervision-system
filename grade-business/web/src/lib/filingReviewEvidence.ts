@@ -76,7 +76,10 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const image = evidence.kind === 'image' || evidence.kind === 'image_location'
   const embeddedProof = evidence.kind === 'embedded_certificate_image_cloud' ||
     evidence.kind === 'embedded_certificate_image_bigdata'
-  const found = (image ? /^第\s*([1-9]\d*)\s*段 · 内嵌图像 / : /^第\s*([1-9]\d*)\s*段$/).exec(evidence.location)
+  const position = image
+    ? /^第\s*([1-9]\d*)\s*段 · (?:内嵌图像 |旧版内嵌图像(?:$| · ))/
+    : /^第\s*([1-9]\d*)\s*段$/
+  const found = position.exec(evidence.location)
   const paragraph = found && (!evidence.kind || image || embeddedProof) && (attachment.kind !== 'filing_package' || member) &&
     canPreviewWord(attachment, member) ? Number(found[1]) : undefined
   return { attachment, member, paragraph, quote: paragraph && !image && !embeddedProof ? evidence.quote : undefined }

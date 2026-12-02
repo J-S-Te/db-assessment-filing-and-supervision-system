@@ -22,6 +22,18 @@ type boundedSummaryGroup struct {
 	store     ReviewCheckpoints
 }
 
+type summaryOutputResumeJobKey struct{}
+
+// WithSummaryOutputResumeJob 用途 让扩额记录只在同一持久化审核批次内续用。
+// 参数 ctx、jobID 为当前领取的上下文及其跨领取保持一致的审核批次标识。
+// 返回值 带审核批次标识的上下文，缺少标识时保持原调用语义。
+func WithSummaryOutputResumeJob(ctx context.Context, jobID string) context.Context {
+	if jobID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, summaryOutputResumeJobKey{}, jobID)
+}
+
 // marshalSummaryInput 用途为序列化终审输入，超限时精简模型可见的单件意见。
 // 参数 input 为原始模型输入，全文结论及真实出处留在审核批次。
 // 返回值 常规或精简的 JSON 输入，调用方判断是否仍超出请求限额。
@@ -102,7 +114,7 @@ func (d *DeepSeek) summarizeBoundedGroup(ctx context.Context, review boundedSumm
 	}
 	var checks []Result
 	if len(input) <= summaryInputLimit {
-		checks, err = d.requestBoundedSummaryGroup(ctx, input, sources, rules, review.store)
+		checks, err = d.requestBoundedSummaryGroup(ctx, input, sources, rules, review.scope, review.store)
 		if len(rules) == 1 || ctx.Err() != nil ||
 			err != nil && !recoverableGroupError(err) ||
 			err == nil && reusableRuleChecks(checks, rules) {
@@ -219,15 +231,15 @@ func (d *DeepSeek) summarizeMaterialPart(ctx context.Context, part boundedSummar
 	}
 	return assessOneGroup(ctx, part.store, key, part.group, 0, nil,
 		func(callCtx context.Context, _ ruleGroup, missing []Rule) ([]Result, error) {
-			return d.requestBoundedSummaryGroup(callCtx, input, sources, missing, part.store)
+			return d.requestBoundedSummaryGroup(callCtx, input, sources, missing, key, part.store)
 		})
 }
 
 // requestBoundedSummaryGroup 用途为执行组内终审并核验结果，单项截断时允许扩大输出后重试一次。
-// 参数 ctx、input、sources、rules、store 为任务、已限长输入、真实原文、规则及租约存储。
+// 参数 ctx、input、sources、rules、scope、store 为任务、限长输入、真实原文、规则、来源范围及租约存储。
 // 返回值 通过本轮校验的检查项或请求错误，截断前全组已核验时可完成本组。
 func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
-	sources []preparedSource, rules []Rule, store ReviewCheckpoints,
+	sources []preparedSource, rules []Rule, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
 	instructions := groupedSystemPrompt(auditSystemPrompt + summaryPromptForRules(rules))
 	wire, err := json.Marshal(completionInput{d.config.Model, d.reasoningForRules(SummarizingReview, rules),
@@ -236,24 +248,59 @@ func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
 	if err != nil {
 		return nil, err
 	}
-	checks, err := d.completeScopedReview(ctx, SummarizingReview, wire, sources, rules, store)
+	complete := func(body []byte) ([]Result, error) {
+		checks, err := d.completeScopedReview(ctx, SummarizingReview, body, sources, rules, store)
+		if errors.Is(err, modelOutputLimit) && ctx.Err() == nil && reusableRuleChecks(checks, rules) {
+			return checks, nil
+		}
+		return checks, err
+	}
+	if len(rules) != 1 {
+		return complete(wire)
+	}
+	return d.resumeSingleSummaryOutput(ctx, scope, wire, store, complete)
+}
+
+// resumeSingleSummaryOutput 用途 单项响应确实截断之后保存扩额路径，使续领跳过原输出额度。
+// 参数 ctx、scope、wire、store、complete 为任务、规则来源范围、原始请求、检查点与证据校验回调。
+// 返回值 已核验的单项结论或模型、取消与存储错误。
+func (d *DeepSeek) resumeSingleSummaryOutput(ctx context.Context, scope string, wire []byte,
+	store ReviewCheckpoints, complete func([]byte) ([]Result, error),
+) ([]Result, error) {
+	var expanded []byte
+	var key string
+	if jobID, _ := ctx.Value(summaryOutputResumeJobKey{}).(string); jobID != "" && store != nil {
+		var err error
+		expanded, err = d.increaseOutputBudget(wire)
+		if err != nil {
+			return nil, err
+		}
+		key, err = fingerprint(checkpointProtocol, "summary-output-expanded", jobID, scope, wire, expanded)
+		if err != nil {
+			return nil, err
+		}
+		if _, hit, err := store.Load(ctx, key); err != nil {
+			return nil, err
+		} else if hit {
+			return complete(expanded)
+		}
+	}
+	checks, err := complete(wire)
 	if !errors.Is(err, modelOutputLimit) || ctx.Err() != nil {
 		return checks, err
 	}
-	if reusableRuleChecks(checks, rules) {
-		return checks, nil
-	}
-	if len(rules) == 1 {
-		retryWire, retryErr := d.increaseOutputBudget(wire)
-		if retryErr != nil {
-			return checks, retryErr
-		}
-		checks, err = d.completeScopedReview(ctx, SummarizingReview, retryWire, sources, rules, store)
-		if errors.Is(err, modelOutputLimit) && reusableRuleChecks(checks, rules) {
-			return checks, nil
+	if expanded == nil {
+		expanded, err = d.increaseOutputBudget(wire)
+		if err != nil {
+			return checks, err
 		}
 	}
-	return checks, err
+	if key != "" {
+		if err := store.Save(ctx, key, BatchResult{}); err != nil {
+			return checks, err
+		}
+	}
+	return complete(expanded)
 }
 
 // summaryMaterialSources 用途为保留属于材料子批的原文和已核验的跨材料引用。

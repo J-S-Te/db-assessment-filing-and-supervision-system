@@ -13,6 +13,8 @@ import (
 
 const ComparingMaterials = "deepseek_compare"
 
+var errComparisonIncomplete = errors.New("跨材料续审仍有未完成的规则")
+
 const followupPrompt = `
 继续同一材料的审核会话。上一轮 assistant 是服务端核验并整理过的本材料结论。
 第二轮 sources 只含本材料依据、已批准的视觉观察和备案表已核验的依据。图像观察只说明可见状态，真实性须人工确认。
@@ -32,6 +34,21 @@ comparisons 的 status 只能是 match、conflict 或 unresolved。match 和 con
 备案表表一 08 联系人和报告 R05 直接负责的主管人员仅比对实际姓名，姓名相同时不因职务、部门称谓或证件号差异认定冲突。已定位到相应的表四证明栏附图时认定已附，另外核对内容。
 保留单件已确认的缺陷。需要修正上一轮时，说明新依据。只在有可定位观察且无需真实性确认的情况下使用视觉证据。`
 
+const followupResultPrompt = `
+只输出一个 JSON 对象，顶层必须同时包含 items 和 comparisons 两个数组。items 按本轮 rules 中的规则标识各返回一次，不得使用标题代替标识，也不得输出组外或重复规则。
+items 只描述当前材料，evidence 只引用当前材料的原文或可用视觉观察；F 开头的来源只用于 comparisons。
+comparisons 对同一规则最多返回一项。match 和 conflict 引用本轮 sources 中双方的实际标识及连续原文；双方证据不足时用 unresolved 并注明具体缺项。已有材料内容无法确认时，items 用 manual 并说明需核实的字段。不要找不到依据就省略该规则。`
+
+const correctiveFollowupPrompt = `
+重新核对本轮响应。只输出包含 items 和 comparisons 两个数组的 JSON。逐一检查 rules 所列标识，避免漏项、重复和组外规则；条目状态用 pass、fail、manual 或适用的 not_applicable，比较状态用 match、conflict 或 unresolved。
+逐条对照 sources 校正引用：原样使用 sourceId，quote 照录同一来源的连续原文；items 不引用 F 开头的备案表来源，match 或 conflict 同时引用当前材料与备案表文字。无法引用足够证据时，明确具体字段并使用 manual 或 unresolved。`
+
+const correctiveAuditPrompt = `
+重新按本轮数据输出结构化 JSON。只返回一个含 items 数组的对象，每个 rules 标识恰好一项，不重复、不添加范围外规则。每项包含 ruleId、status、message 和 evidence，原样引用 sources 中的标识及原文。证据不足时按原规则用 manual 说明待核字段。`
+
+const correctiveVisualFollowupPrompt = correctiveAuditPrompt + `
+本轮只关联当前材料及批准的视觉观察，顶层还须返回空数组 comparisons，不生成跨材料结论。`
+
 type reviewedFact struct {
 	Field    string `json:"field"`
 	Value    string `json:"value"`
@@ -47,12 +64,15 @@ type reviewFollowup struct {
 	Sources     []promptSource `json:"sources"`
 }
 
+type followupFindingsKey struct{}
+
 // followupDocuments 用途为在备案表结果发布后进行报告续审，并回填可获取的图像证据。
 // 参数 ctx、files、unit 为批次与已核验单件，progress 和 batch 用于显示续审，store 为检查点存储。
-// 返回值 模型、取消或进度存储错误。
+// 返回值 可交终审补核的跨材料缺项，或阻断本轮的模型、取消及存储错误。
 func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocument, unit Unit,
 	progress BatchProgress, batch *BatchResult, store ReviewCheckpoints,
 ) error {
+	var incomplete error
 	for _, kind := range []string{form, report} {
 		for index, file := range files {
 			if file.doc.Kind != kind {
@@ -69,7 +89,21 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 				guardReportedLevelComparison(checks, append(forms, file))
 			}
 			if err != nil {
-				files[index].checks = retainFollowupChecks(file, checks)
+				if len(checks) != 0 {
+					files[index].checks = checks
+				}
+				if ctx.Err() == nil && !IsReviewTimeout(err) &&
+					!errors.Is(err, ErrReviewCheckpoint) && recoverableGroupError(err) {
+					if len(forms) != 0 {
+						incomplete = errors.Join(incomplete, err)
+					} else {
+						if batch.Coverage == nil {
+							batch.Coverage = &Coverage{Status: "complete"}
+						}
+						batch.Coverage.Add(file.doc, "图像关联续审", "已保留视觉观察，相关规则仍需核验")
+					}
+					continue
+				}
 				return err
 			}
 			files[index].checks = checks
@@ -79,7 +113,13 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 			batch.Materials[index] = outcome
 		}
 	}
-	return d.observeSupplementalMaterials(ctx, files, progress, batch, store)
+	if err := d.observeSupplementalMaterials(ctx, files, progress, batch, store); err != nil {
+		return err
+	}
+	if incomplete != nil {
+		return errors.Join(errComparisonIncomplete, incomplete)
+	}
+	return nil
 }
 
 // retainFollowupChecks 用途 补跑中断时保留已核验结果和未参与续审的单件结论。
@@ -125,7 +165,7 @@ func (d *DeepSeek) observeSupplementalMaterials(ctx context.Context, files []rev
 
 // followupDocument 用途为从已保存的单件结论继续定级报告或视觉核验会话。
 // 参数 ctx、file、forms、unit 为上下文、当前材料、备案表证据和名录，store 和 progress 为运行状态。
-// 返回值 已验证的续审结果，或模型及任务错误。
+// 返回值 已验证的续审结果，中断时保留通过核验的部分并返回模型或任务错误。
 func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, forms []reviewedDocument, unit Unit,
 	store ReviewCheckpoints, progress func(string) error,
 ) ([]Result, error) {
@@ -160,8 +200,13 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 		return attachTopologyReview(file.doc, file.checks, nil, topology), nil
 	}
 	checks, err := d.continueDocument(ctx, file, forms, unit, observations, store, key, progress)
+	if err != nil {
+		checks = retainFollowupChecks(file, checks)
+	}
 	checks = attachTopologyReview(file.doc, checks, observations, topology)
-	if err == nil && store != nil && len(observations) == len(images) && reusableChecks(checks) {
+	reusableVisualObservations := len(observations) == len(images) &&
+		!slices.ContainsFunc(observations, func(source preparedSource) bool { return source.ocrFallback })
+	if err == nil && store != nil && reusableVisualObservations && reusableChecks(checks) {
 		err = store.Save(ctx, key, BatchResult{Checks: checks})
 	}
 	return checks, err
@@ -169,13 +214,21 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 
 // continueDocument 用途为构造可重放的 DeepSeek 多轮请求并校验跨材料结论。
 // 参数 ctx、file、forms、unit、observations 为本轮依据，store、key 和 progress 用于续租、区分本轮及进度。
-// 返回值 保留已证实单件问题的最终单件结论或执行错误。
+// 返回值 保留各次核验确认的单件问题，以及跨材料审核结论或执行错误。
 func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, forms []reviewedDocument,
 	unit Unit, observations []preparedSource, store ReviewCheckpoints, key string, progress func(string) error,
-) ([]Result, error) {
+) (checks []Result, resultErr error) {
 	stage := ObservingImages
 	if len(forms) > 0 {
 		stage = ComparingMaterials
+		retained := make(map[string]Result)
+		ctx = context.WithValue(ctx, followupFindingsKey{}, retained)
+		defer func() {
+			if len(retained) != 0 {
+				putRuleResults(retained, preserveInitialChecks(orderedRules(retained, catalog), checks))
+				checks = orderedRules(retained, catalog)
+			}
+		}()
 	}
 	if err := progress(stage); err != nil {
 		return nil, err
@@ -237,12 +290,11 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	if err != nil {
 		return nil, err
 	}
-	var checks []Result
-	err = d.runConversationRequest(ctx, stage, wire, store, func(raw []byte) (bool, error) {
+	err = d.runConversationRequestWithCorrection(ctx, stage, wire, store, func(raw []byte) (bool, error) {
 		var validationErr error
-		checks, validationErr = validateFollowup(raw, sources, len(forms) > 0)
+		checks, validationErr = validateFollowupRules(ctx, raw, sources, len(forms) > 0, nil)
 		return hasInvalidReviewEvidence(checks), validationErr
-	})
+	}, correctiveVisualFollowupPrompt)
 	if len(forms) > 0 && (err == nil || recoverableGroupError(err) || IsReviewTimeout(err)) {
 		accepted := make(map[string]Result, len(checks))
 		putRuleResults(accepted, checks)
@@ -260,7 +312,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 			return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, partial.Checks)
 		}
 	}
-	if len(forms) == 0 && ctx.Err() == nil && (errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout)) {
+	if len(forms) == 0 && ctx.Err() == nil && recoverableGroupError(err) {
 		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, nil)
 	}
 	if err != nil {
@@ -379,17 +431,12 @@ func historyItems(checks []Result, sources []preparedSource) []aiItem {
 	return items
 }
 
-// validateFollowup 用途为核验续审 JSON，只有双方原文都可验证时才采纳跨材料结论。
-// 参数 raw、sources 为模型 JSON 和实际原文，cross 标识是否包含备案表对照。
-// 返回值 已核对的结果或响应结构错误。
-func validateFollowup(raw []byte, sources []preparedSource, cross bool) ([]Result, error) {
-	return validateFollowupRules(raw, sources, cross, nil)
-}
-
 // validateFollowupRules 用途为在原有续审格式下校验完整批次或分组规则。
-// 参数 raw、sources、cross、rules 为回包、证据、跨材料标记和可选规则子集。
+// 参数 ctx 关联当前文档的独立缺陷，raw、sources、cross、rules 为回包、证据、跨材料标记和可选规则子集。
 // 返回值 已核验规则结论或结构错误。
-func validateFollowupRules(raw []byte, sources []preparedSource, cross bool, rules []Rule) ([]Result, error) {
+func validateFollowupRules(ctx context.Context, raw []byte, sources []preparedSource, cross bool,
+	rules []Rule,
+) ([]Result, error) {
 	var response struct{ Comparisons *[]aiItem }
 	if json.Unmarshal(raw, &response) != nil || response.Comparisons == nil || (!cross && len(*response.Comparisons) > 0) {
 		return nil, modelInvalid
@@ -427,6 +474,11 @@ func validateFollowupRules(raw []byte, sources []preparedSource, cross bool, rul
 		if column < 0 {
 			continue
 		}
+		if comparison.Message == invalidEvidenceMessage {
+			retainSingleMaterialFinding(ctx, checks[column])
+			checks[column] = comparison
+			continue
+		}
 		if comparison.Status == "fail" || (comparison.Status == "manual" && checks[column].Status != "fail") {
 			if checks[column].Status == "fail" {
 				comparison = mergeProvenIssues(comparison, checks[column])
@@ -435,6 +487,20 @@ func validateFollowupRules(raw []byte, sources []preparedSource, cross bool, rul
 		}
 	}
 	return checks, nil
+}
+
+// retainSingleMaterialFinding 用途 单独保留证据有效、但同规则的跨材料比较未通过的单件缺陷。
+// 参数 ctx 关联当前报告的续审过程，finding 为已用该报告原文核验的单件结果。
+// 返回值 无，缺陷保留到发布结果，但不填补跨材料检查点的缺项。
+func retainSingleMaterialFinding(ctx context.Context, finding Result) {
+	retained, _ := ctx.Value(followupFindingsKey{}).(map[string]Result)
+	if retained == nil || finding.Status != "fail" || len(finding.Evidence) == 0 {
+		return
+	}
+	if previous, known := retained[finding.RuleID]; known {
+		finding = mergeProvenIssues(previous, finding)
+	}
+	retained[finding.RuleID] = finding
 }
 
 // checkedComparison 用途为验证配对依据来自报告与备案表两侧，禁止凭单边证据认定矛盾。
@@ -602,6 +668,19 @@ func hasInvalidReviewEvidence(checks []Result) bool {
 func (d *DeepSeek) runConversationRequest(ctx context.Context, stage string, wire []byte,
 	store ReviewCheckpoints, validate func([]byte) (bool, error),
 ) error {
+	var correction string
+	if stage == ReviewingMaterials || stage == SummarizingReview {
+		correction = correctiveAuditPrompt
+	}
+	return d.runConversationRequestWithCorrection(ctx, stage, wire, store, validate, correction)
+}
+
+// runConversationRequestWithCorrection 用途 在有限重试和并发上限内，按当前结果协议纠正格式错误。
+// 参数 ctx、stage、wire、store、validate 为任务、请求阶段、原请求、检查点和结果校验，correction 为阶段的纠正指令。
+// 返回值 最终模型、租约或校验结果。
+func (d *DeepSeek) runConversationRequestWithCorrection(ctx context.Context, stage string, wire []byte,
+	store ReviewCheckpoints, validate func([]byte) (bool, error), correction string,
+) error {
 	callCtx := ctx
 	if deadline, ok := ctx.Value(summaryRequestDeadlineKey).(time.Time); ok && stage == SummarizingReview {
 		var cancel context.CancelFunc
@@ -630,7 +709,12 @@ func (d *DeepSeek) runConversationRequest(ctx context.Context, stage string, wir
 				return err
 			}
 		}
-		_, err = d.complete(withUsageStage(callCtx, stage), wire, validate)
+		var needsEvidence bool
+		_, err = d.complete(withUsageStage(callCtx, stage), wire, func(raw []byte) (bool, error) {
+			var validationErr error
+			needsEvidence, validationErr = validate(raw)
+			return needsEvidence, validationErr
+		})
 		if callCtx.Err() != nil || attempt == 1 ||
 			stage == SummarizingReview && errors.Is(err, modelOutputLimit) {
 			return err
@@ -642,11 +726,62 @@ func (d *DeepSeek) runConversationRequest(ctx context.Context, stage string, wir
 			if marshalErr != nil {
 				return marshalErr
 			}
+		case stage == ComparingMaterials && (errors.Is(err, modelInvalid) || err == nil && needsEvidence):
+			corrected, correctionErr := correctiveFollowupWire(wire, errors.Is(err, modelInvalid))
+			if correctionErr != nil {
+				return correctionErr
+			}
+			if corrected == nil {
+				return err
+			}
+			wire = corrected
 		case errors.Is(err, modelInvalid):
-			continue
+			if correction != "" {
+				var marshalErr error
+				wire, marshalErr = correctConversationWire(wire, correction)
+				if marshalErr != nil {
+					return marshalErr
+				}
+			}
 		default:
 			return err
 		}
 	}
 	return err
+}
+
+// correctConversationWire 用途 保持原件和推理设置不变，只补充结果协议的纠正要求。
+// 参数 wire 为首次模型请求，correction 为当前阶段的纠正说明。
+// 返回值 带纠正要求的请求，或请求结构无效的错误。
+func correctConversationWire(wire []byte, correction string) ([]byte, error) {
+	var request completionInput
+	if err := json.Unmarshal(wire, &request); err != nil || len(request.Messages) == 0 {
+		return nil, modelInvalid
+	}
+	instructions, _ := request.Messages[0].Content.(string)
+	request.Messages[0].Content = instructions + correction
+	return json.Marshal(request)
+}
+
+// correctiveFollowupWire 用途 为格式错误或单项引文错误提供一次具体的纠正要求。
+// 参数 wire 为当前续审请求，formatError 表示返回格式是否不合法。
+// 返回值 纠正请求、跳过重试时的空值或无法解析请求的错误。
+func correctiveFollowupWire(wire []byte, formatError bool) ([]byte, error) {
+	var request completionInput
+	if err := json.Unmarshal(wire, &request); err != nil || len(request.Messages) != 4 {
+		return nil, modelInvalid
+	}
+	if !formatError {
+		var scope reviewFollowup
+		body, _ := request.Messages[3].Content.(string)
+		if err := json.Unmarshal([]byte(body), &scope); err != nil {
+			return nil, err
+		}
+		if len(scope.Rules) != 1 {
+			return nil, nil
+		}
+	}
+	instructions, _ := request.Messages[0].Content.(string)
+	request.Messages[0].Content = instructions + correctiveFollowupPrompt
+	return json.Marshal(request)
 }

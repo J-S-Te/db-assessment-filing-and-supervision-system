@@ -34,9 +34,14 @@ func TestDeepSeekAssessment(t *testing.T) {
 		request, grouped := readGroupFixture(t, wire)
 		expectedEffort := "low"
 		payload := string(input.Messages[1].Content)
-		if strings.Contains(payload, "fileReviews") &&
-			(len(request.Rules) != 1 || request.Rules[0].ID != "object_number") {
+		summary := strings.Contains(payload, "fileReviews")
+		if summary && (len(request.Rules) != 1 || request.Rules[0].ID != "object_number") {
 			expectedEffort = "high"
+		} else if !summary && grouped && len(request.Rules) == 1 {
+			switch request.Rules[0].ID {
+			case "object_number", "classification_date", "responsible_person":
+				expectedEffort = "none"
+			}
 		}
 		if input.ReasoningEffort != expectedEffort {
 			t.Errorf("推理档位为 %q，预期为 %q", input.ReasoningEffort, expectedEffort)
