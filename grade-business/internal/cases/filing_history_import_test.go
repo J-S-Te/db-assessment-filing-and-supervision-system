@@ -180,6 +180,42 @@ func assertHistoryImportMaterials(t *testing.T, router http.Handler, filingPath 
 	}
 }
 
+// TestFilingHistoryImportPDFTrailingWhitespace 验证预检可用的 PDF 可完整落盘并原样下载。
+// 参数 t 为使用隔离 PostgreSQL 和材料目录的测试上下文。
+// 返回值 无。
+func TestFilingHistoryImportPDFTrailingWhitespace(t *testing.T) {
+	_, router := fixtureService(t)
+	padded := filingPackagePDF + strings.Repeat(" \t\r\n", 512)
+	payload := historyImportTestZip(t, map[string]string{
+		"manifest.csv": historyTestChineseHeader + "\n" +
+			"BA-TAIL-001,普通系统,演练单位,演练机构,2,a.pdf,b.pdf\n" +
+			"BA-TAIL-002,尾部空白系统,演练单位,演练机构,2,a.pdf,padded.pdf\n" +
+			"BA-TAIL-003,尾部乱码系统,演练单位,演练机构,2,a.pdf,invalid.pdf\n",
+		"a.pdf": filingPackagePDF, "b.pdf": filingPackagePDF,
+		"padded.pdf": padded, "invalid.pdf": padded + "not whitespace",
+	})
+	preview := readResponse[historyImportTestResponse](t, historyImportUpload(t, router, "/preview", payload), 200)
+	if preview.Counts["ready"] != 2 || preview.Counts["invalid"] != 1 {
+		t.Fatalf("预检应允许尾部空白并拒绝非空白内容: %+v", preview)
+	}
+	result := readResponse[historyImportTestResponse](t, historyImportUpload(t, router, "/commit", payload), 200)
+	if result.Counts["imported"] != 2 || result.Counts["invalid"] != 1 || result.Rows[1].FilingID == "" {
+		t.Fatalf("确认导入应保存两条有效备案: %+v", result)
+	}
+	path := "/api/v1/filings/" + result.Rows[1].FilingID + "/attachments"
+	files := readResponse[itemResponse[Attachment]](t, requestJSON(router, "GET", path, nil), 200).Items
+	for _, file := range files {
+		if file.Kind == "classification_report" {
+			download := requestJSON(router, "GET", path+"/"+file.ID, nil)
+			if download.Code != 200 || download.Body.String() != padded {
+				t.Fatal("尾部空白必须随 PDF 原件完整保留")
+			}
+			return
+		}
+	}
+	t.Fatal("未找到带尾部空白的定级报告")
+}
+
 // TestFilingHistoryImportConcurrentReplay 核对同一 ZIP 并发导入只落库一次，且重复包返回原回执。
 // 参数 t 为隔离 PostgreSQL 和材料目录的测试上下文。
 // 返回值 无。
