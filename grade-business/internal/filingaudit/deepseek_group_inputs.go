@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -72,19 +73,28 @@ func sourcePrompts(sources []preparedSource) []promptSource {
 }
 
 // reviewDocumentGroups 用途为按固定规则范围检查单份材料，完成组写入原有检查点。
-// 参数 ctx、doc、unit、scope、store、progress 为任务上下文、原件、名录、阶段指纹、存储和进度。
+// 参数 ctx、doc、unit、scope、store、previous、progress 为任务、原件、名录、指纹、存储、已核验项和进度。
 // 返回值 已完成的组内规则、备案表行业核验及覆盖不完整时的错误。
 func (d *DeepSeek) reviewDocumentGroups(ctx context.Context, doc Document, unit Unit, scope string,
-	store ReviewCheckpoints, progress groupProgress,
+	store ReviewCheckpoints, previous BatchResult, progress groupProgress,
 ) (BatchResult, error) {
-	checks, err := assessGroups(ctx, store, scope, documentRules(doc.Kind), progress,
+	rules := documentRules(doc.Kind)
+	previous, err := documentGroupSeed(ctx, scope, store, rules, previous)
+	if err != nil {
+		return BatchResult{}, err
+	}
+	verified := make(map[string]Result, len(rules))
+	putRuleResults(verified, previous.Checks)
+	missing := slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool { return verified[rule.ID].RuleID != "" })
+	checks, err := assessGroups(ctx, store, scope, missing, progress,
 		func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
 			return assessSplittableGroup(callCtx, group, rules, scope, store, false,
 				func(ctx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
 					return d.requestDocumentGroup(ctx, doc, unit, group, rules, store)
 				})
 		})
-	review := BatchResult{Checks: checks}
+	putRuleResults(verified, checks)
+	review := BatchResult{Checks: orderedRules(verified, rules), IndustryType: previous.IndustryType}
 	for i := range review.Checks {
 		if industry := review.Checks[i].Industry; industry != nil {
 			review.IndustryType = industry.Label
@@ -94,7 +104,36 @@ func (d *DeepSeek) reviewDocumentGroups(ctx context.Context, doc Document, unit 
 	return review, err
 }
 
-// assessSplittableGroup 用途 为可恢复错误、无效证据和跨材料漏项补审未完成规则。
+// documentGroupSeed 用途 保留整件首轮已核验的项，使重新领取任务后仍沿用相同的剩余规则范围。
+// 参数 ctx、scope、store、rules、previous 为任务、材料指纹、存储、适用规则和已有整件结果。
+// 返回值 本轮可安全复用的已核验结论及存储错误。
+func documentGroupSeed(ctx context.Context, scope string, store ReviewCheckpoints, rules []Rule,
+	previous BatchResult,
+) (BatchResult, error) {
+	if store == nil {
+		return previous, nil
+	}
+	key, err := fingerprint(checkpointProtocol, "document-group-seed", scope)
+	if err != nil {
+		return BatchResult{}, err
+	}
+	if len(previous.Checks) == 0 {
+		cached, _, err := store.Load(ctx, key)
+		if coverage, _ := ctx.Value(documentWindowCoverageKey{}).(documentWindowCoverage); coverage != nil {
+			maps.Copy(coverage, cached.WindowCoverage)
+		}
+		return cached, err
+	}
+	verified := make(map[string]Result, len(rules))
+	putRuleResults(verified, previous.Checks)
+	previous.Checks = orderedRules(verified, rules)
+	if len(previous.Checks) == 0 {
+		return previous, nil
+	}
+	return previous, store.Save(ctx, key, previous)
+}
+
+// assessSplittableGroup 用途 逐条补审超时、截断、无效证据及跨材料漏项。
 // 参数 ctx、group、rules、scope、store 为任务、规则组、待审规则、阶段指纹和检查点。
 // 参数 splitMissing 控制是否拆分合法但缺项的回包，assess 执行模型核验。
 // 返回值 已核验的规则结果及未完成的原因。
@@ -118,15 +157,15 @@ func assessSplittableGroup(ctx context.Context, group ruleGroup, rules []Rule, s
 	}
 	if !split {
 		partial.Checks, err = assess(ctx, group, rules)
-		if ctx.Err() != nil {
-			return partial.Checks, ctx.Err()
+		if cancelErr := ctx.Err(); cancelErr != nil {
+			return partial.Checks, cancelErr
 		}
-		needsSplit := recoverableGroupError(err) || IsReviewTimeout(err)
-		if err == nil {
-			needsSplit = hasInvalidReviewEvidence(partial.Checks) ||
-				splitMissing && !reusableRuleChecks(partial.Checks, rules)
-		}
-		if !needsSplit {
+		splitForComparison := splitMissing && (recoverableGroupError(err) ||
+			err == nil && !reusableRuleChecks(partial.Checks, rules))
+		shouldSplit := splitForComparison || IsReviewTimeout(err) ||
+			errors.Is(err, modelOutputLimit) || errors.Is(err, modelInvalid) ||
+			err == nil && hasInvalidReviewEvidence(partial.Checks)
+		if !shouldSplit {
 			return partial.Checks, err
 		}
 		if store != nil {
@@ -209,10 +248,10 @@ func (d *DeepSeek) requestDocumentGroup(ctx context.Context, doc Document, unit 
 func (d *DeepSeek) completeScopedReview(ctx context.Context, stage string, wire []byte,
 	sources []preparedSource, rules []Rule, store ReviewCheckpoints,
 ) ([]Result, error) {
-	var results []Result
+	verified := make(map[string]Result, len(rules))
+	unverified := make(map[string]Result)
 	err := d.runConversationRequest(ctx, stage, wire, store, func(raw []byte) (bool, error) {
-		var validationErr error
-		results, validationErr = validateScopedItems(raw, sources, rules)
+		results, validationErr := validateScopedItems(raw, sources, rules)
 		if validationErr == nil && stage == ReviewingMaterials {
 			for i := range results {
 				if results[i].RuleID == "system_and_unit" {
@@ -223,9 +262,28 @@ func (d *DeepSeek) completeScopedReview(ctx context.Context, stage string, wire 
 				}
 			}
 		}
+		for _, result := range results {
+			if result.Message == invalidEvidenceMessage {
+				unverified[result.RuleID] = result
+			}
+		}
+		putCorrectedRuleResults(verified, results)
+		if len(verified) == len(rules) && errors.Is(validationErr, modelInvalid) {
+			validationErr = nil
+		}
 		return hasInvalidReviewEvidence(results), validationErr
 	})
-	return results, err
+	results := orderedRules(verified, rules)
+	if len(results) != 0 && stage == ReviewingMaterials {
+		recordDocumentWindowCoverage(ctx, sources, results)
+	}
+	// 补审器需要识别无效引文，原文窗口和检查点只使用核验后的结论。
+	for id, result := range unverified {
+		if _, ok := verified[id]; !ok {
+			verified[id] = result
+		}
+	}
+	return orderedRules(verified, rules), err
 }
 
 // selectGroupReviews 用途为选取与本次规则相关的已核验单件结论及其引用。
@@ -463,11 +521,15 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 		return nil, err
 	}
 	var results []Result
-	err = d.runConversationRequest(ctx, stage, wire, store, func(raw []byte) (bool, error) {
+	err = d.runConversationRequestWithCorrection(ctx, stage, wire, store, func(raw []byte) (bool, error) {
 		var validationErr error
-		results, validationErr = validateFollowupRules(raw, sources, len(forms) > 0, rules)
-		return hasInvalidReviewEvidence(results), validationErr
-	})
+		results, validationErr = validateFollowupRules(ctx, raw, sources, len(forms) > 0, rules)
+		missing := stage == ComparingMaterials && len(rules) == 1 && len(results) == 0
+		return missing || hasInvalidReviewEvidence(results), validationErr
+	}, correctiveVisualFollowupPrompt)
+	if err == nil && stage == ComparingMaterials && len(rules) == 1 && !reusableRuleChecks(results, rules) {
+		err = modelIncomplete
+	}
 	return results, err
 }
 
@@ -535,10 +597,20 @@ func (d *DeepSeek) followupWire(file reviewedDocument, group *ruleGroup, rules [
 	if group != nil && file.doc.Kind == report {
 		specialty = reportPromptForGroup(*group)
 	}
-	instructions := auditSystemPrompt + documentReviewPrompt + specialty + followupPrompt
+	common, originalSchema, _ := strings.Cut(auditSystemPrompt, "\n只输出 JSON ")
+	_, auditRules, _ := strings.Cut(originalSchema, "\n")
+	reviewRules := strings.Replace(documentReviewPrompt, "本轮只审核当前文件。", "items 只审核当前文件。", 1)
+	// 只调整本次请求的核验重心，保留已核验条目使用的续审指纹。
+	followupRules := strings.Replace(followupPrompt,
+		"拓扑可读时按适用场景核对 R02 正文、图中的实际区域和平台名称、设备位置、跨界链路及边界控制点。图文矛盾逐处定位。",
+		"优先用拓扑图中可辨的资产名称、类别、数量和分区，对照 R02 正文实际的网络拓扑描述；"+
+			"同时核对平台与设备位置、跨界连线和边界控制点。"+
+			"仅在图文两侧都有可定位依据时判定并逐处列出差异，缺一侧依据时注明具体待核项。", 1)
+	instructions := common + "\n" + auditRules + reviewRules + specialty + followupRules
 	if group != nil {
 		instructions = groupedSystemPrompt(instructions)
 	}
+	instructions += followupResultPrompt
 	messages := []aiMessage{{"system", instructions}, {"user", string(initial)},
 		{"assistant", string(previous)}, {"user", string(body)}}
 	return json.Marshal(completionInput{d.config.Model, d.reasoningForRules(stage, rules),

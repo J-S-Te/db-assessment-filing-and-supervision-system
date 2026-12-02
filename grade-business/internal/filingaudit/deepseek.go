@@ -73,6 +73,7 @@ type preparedSource struct {
 	VisualStatus    string
 	OriginalText    []Line `json:"-"`
 	CertificateSlot string `json:"-"`
+	ocrFallback     bool
 }
 
 type aiContent struct {
@@ -159,14 +160,14 @@ func documentSpecialtyPrompt(kind string) string {
 func (d *DeepSeek) requestBody(sources []preparedSource, unit Unit, kind string,
 	truncated bool,
 ) ([]byte, error) {
-	return d.requestBodyWithWindow(sources, unit, kind, truncated, nil)
+	return d.requestBodyWithWindow(sources, unit, kind, truncated, nil, documentRules(kind))
 }
 
 // requestBodyWithWindow 用途 构建普通单件请求或带首尾位置的脱敏分块请求。
-// 参数 sources、unit、kind、truncated、window 为证据、名录、类型、略有省略标记和可选分块位置。
+// 参数 sources、unit、kind、truncated、window、rules 为依据、名录、类型、截取状态、可选分块及本轮规则。
 // 返回值 保存当前审核范围的请求正文，或编码错误。
 func (d *DeepSeek) requestBodyWithWindow(sources []preparedSource, unit Unit, kind string,
-	truncated bool, window *reviewWindow,
+	truncated bool, window *reviewWindow, rules []Rule,
 ) ([]byte, error) {
 	catalog := make([]promptSource, 0, len(sources))
 	for _, source := range sources {
@@ -176,9 +177,13 @@ func (d *DeepSeek) requestBodyWithWindow(sources []preparedSource, unit Unit, ki
 	if window != nil {
 		instructions += documentWindowPrompt
 	}
-	rules := documentRules(kind)
 	if IsSupplementalMaterial(kind) {
 		instructions = groupedSystemPrompt(instructions)
+	} else if window != nil && len(rules) != len(documentRules(kind)) {
+		instructions = scopeReviewPrompt(instructions)
+		if window.grouped {
+			instructions = strings.ReplaceAll(instructions, "沿用现有 11 项 JSON", "只输出 rules 所列检查项的 JSON")
+		}
 	}
 	text, err := json.Marshal(struct {
 		Rules                []Rule         `json:"rules"`

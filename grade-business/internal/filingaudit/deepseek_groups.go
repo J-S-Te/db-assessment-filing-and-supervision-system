@@ -144,12 +144,26 @@ func recoverableGroupError(err error) bool {
 func assessOneGroup(ctx context.Context, store ReviewCheckpoints, scope string, group ruleGroup, done int,
 	progress groupProgress, assess groupedAssessment,
 ) ([]Result, error) {
+	return assessRuleGroup(ctx, store, scope, group, nil, done, progress, assess)
+}
+
+// assessRuleGroup 用途 在稳定的规则组检查点中补查当前仍需核验的规则。
+// 参数 ctx、store、scope、group、rules 为任务、存储、来源范围、固定分组及本次待审规则。
+// 参数 rules 为 nil 时核验固定分组的全部规则。
+// 参数 done、progress、assess 为其他组完成数、进度回调及模型审核器。
+// 返回值 当前规则的已核验项及执行错误，保留检查点中该组其他已验项。
+func assessRuleGroup(ctx context.Context, store ReviewCheckpoints, scope string, group ruleGroup, rules []Rule,
+	done int, progress groupProgress, assess groupedAssessment,
+) ([]Result, error) {
 	key, err := ruleGroupCheckpointKey(scope, group)
 	if err != nil {
 		return nil, err
 	}
-	rules := group.selectedRules()
-	accepted := make(map[string]Result, len(rules))
+	groupRules := group.selectedRules()
+	if rules == nil {
+		rules = groupRules
+	}
+	accepted := make(map[string]Result, len(groupRules))
 	if store != nil {
 		cached, hit, err := store.Load(ctx, key)
 		if err != nil {
@@ -169,17 +183,17 @@ func assessOneGroup(ctx context.Context, store ReviewCheckpoints, scope string, 
 			break
 		}
 		if progress != nil {
-			if err := progress(group.label, done+len(accepted), len(catalog)); err != nil {
+			if err := progress(group.label, done+len(rules)-len(missing), len(catalog)); err != nil {
 				return nil, err
 			}
 		}
 		items, err := assess(ctx, group, missing)
 		putRuleResults(accepted, items)
 		if store != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrReviewCheckpoint) {
-			verified := orderedRules(accepted, rules)
-			outcomes := ruleExecutions(rules, append(slices.Clone(items), verified...))
+			verified := orderedRules(accepted, groupRules)
+			outcomes := ruleExecutions(groupRules, append(slices.Clone(items), verified...))
 			coverage := &Coverage{Status: "partial", RuleExecutions: outcomes}
-			if len(verified) == len(rules) {
+			if len(verified) == len(groupRules) {
 				coverage.Status = "complete"
 			}
 			checkpoint := BatchResult{Checks: verified, Coverage: coverage}
@@ -191,10 +205,11 @@ func assessOneGroup(ctx context.Context, store ReviewCheckpoints, scope string, 
 			return orderedRules(accepted, rules), err
 		}
 	}
-	if len(accepted) != len(rules) {
-		return orderedRules(accepted, rules), modelIncomplete
+	verified := orderedRules(accepted, rules)
+	if len(verified) != len(rules) {
+		return verified, modelIncomplete
 	}
-	return orderedRules(accepted, rules), nil
+	return verified, nil
 }
 
 // ruleGroupCheckpointKey 用途 统一生成规则组的持久化检查点标识。
@@ -222,6 +237,36 @@ func putRuleResults(destination map[string]Result, items []Result) {
 	}
 }
 
+// putCorrectedRuleResults 用途 合并纠正响应，同时保留已经用原件证实的缺陷和证据。
+// 参数 destination、items 为先前通过校验的结果及当前响应中的规则项。
+// 返回值 无，后续获得的有效缺陷仍可替换无依据的待核项。
+func putCorrectedRuleResults(destination map[string]Result, items []Result) {
+	for _, item := range items {
+		if item.Message == invalidEvidenceMessage {
+			continue
+		}
+		previous := destination[item.RuleID]
+		if hasAuditProof(previous) {
+			if !hasAuditProof(item) || previous.Status == "fail" && item.Status != "fail" {
+				continue
+			}
+			if previous.Status == "fail" && item.Status == "fail" {
+				item = mergeProvenIssues(previous, item)
+			}
+		}
+		destination[item.RuleID] = item
+	}
+}
+
+// hasAuditProof 用途 判断结论是否保留通过校验的实质原文或已观察图像。
+// 参数 item 为由本轮证据表校验过的规则结论。
+// 返回值 存在可引用的原件证据时为真，单纯定位标记不构成证据。
+func hasAuditProof(item Result) bool {
+	return slices.ContainsFunc(item.Evidence, func(ref Evidence) bool {
+		return ref.Kind != "image_location" && strings.TrimSpace(ref.Quote) != ""
+	})
+}
+
 // orderedRules 用途为按正式规则顺序构造已完成结果。
 // 参数 items、rules 为已核验结果与期望目录。
 // 返回值 已有结果的稳定序列。
@@ -237,10 +282,10 @@ func orderedRules(items map[string]Result, rules []Rule) []Result {
 
 // validateScopedItems 用途为校验组内每个实际返回的规则，只接受合法、唯一且属于本轮范围的 ID。
 // 参数 raw、sources、rules 为模型 JSON、可引用出处和本轮规则。
-// 返回值 完整 JSON 中可核对的规则结果，或结构错误。
+// 返回值 JSON 中唯一且可独立核对的规则结果，以及影响其余条目的结构错误。
 func validateScopedItems(raw []byte, sources []preparedSource, rules []Rule) ([]Result, error) {
-	var response struct{ Items *[]aiItem }
-	if json.Unmarshal(raw, &response) != nil || response.Items == nil || len(*response.Items) > len(rules) {
+	var response struct{ Items *[]json.RawMessage }
+	if json.Unmarshal(raw, &response) != nil || response.Items == nil || len(*response.Items) > 2*len(catalog) {
 		return nil, modelInvalid
 	}
 	index := make(map[string]preparedSource, len(sources))
@@ -252,9 +297,22 @@ func validateScopedItems(raw []byte, sources []preparedSource, rules []Rule) ([]
 		expected[rule.ID] = true
 	}
 	items := make(map[string]Result, len(rules))
-	for _, item := range *response.Items {
-		if !expected[item.RuleID] || items[item.RuleID].RuleID != "" {
-			return nil, modelInvalid
+	seen := make(map[string]bool, len(rules))
+	var validationErr error
+	for _, entry := range *response.Items {
+		var item aiItem
+		decodeErr := json.Unmarshal(entry, &item)
+		if expected[item.RuleID] && seen[item.RuleID] {
+			delete(items, item.RuleID)
+			validationErr = modelInvalid
+			continue
+		}
+		if expected[item.RuleID] {
+			seen[item.RuleID] = true
+		}
+		if decodeErr != nil || !expected[item.RuleID] {
+			validationErr = modelInvalid
+			continue
 		}
 		fillGroupShortQuotes(item.Evidence, index)
 		for i := range item.Findings {
@@ -262,7 +320,7 @@ func validateScopedItems(raw []byte, sources []preparedSource, rules []Rule) ([]
 		}
 		items[item.RuleID] = verifiedAIItem(item, index)
 	}
-	return orderedRules(items, rules), nil
+	return orderedRules(items, rules), validationErr
 }
 
 // fillGroupShortQuotes 用途 恢复分组完整短句证据的原件引用。
@@ -281,7 +339,14 @@ func fillGroupShortQuotes(citations []aiCitation, index map[string]preparedSourc
 // 参数 instructions 为实际阶段和规则的审核说明。
 // 返回值 可用于分组请求的系统指令。
 func groupedSystemPrompt(instructions string) string {
+	return scopeReviewPrompt(instructions) + groupedReviewPrompt
+}
+
+// scopeReviewPrompt 用途 为有明确子集的请求移除固定的全规则计数。
+// 参数 instructions 为原审核提示，保留其中的判定和证据要求。
+// 返回值 按当前请求规则范围解释的提示。
+func scopeReviewPrompt(instructions string) string {
 	scope := strings.NewReplacer("rules 的 11 项", "rules 列出的检查项", "11 项结论", "本组结论",
 		"11 项给出", "rules 所列各项给出")
-	return scope.Replace(instructions) + groupedReviewPrompt
+	return scope.Replace(instructions)
 }

@@ -17,6 +17,20 @@ test('本地发现的拓扑图可沿备案包成员和原始段号打开 Word �
   })
 })
 
+test('旧版 DOC 的拓扑证据可定位归档批准区域和直传原图的段号', () => {
+  const archive = { id: 'archive', fileName: '材料包.zip', kind: 'filing_package' }
+  const direct = { id: 'direct', fileName: '合订报告.DOC', kind: 'filing_document' }
+  const evidence = { attachmentId: archive.id, fileName: '材料包.zip / 定稿/定级报告.doc',
+    kind: 'image', location: '第 4 段 · 旧版内嵌图像 · assets 图像区域 (0,0 96×48)', quote: '设备连线' }
+  assert.deepEqual(wordEvidenceTarget(evidence, [archive]), {
+    attachment: archive, member: '定稿/定级报告.doc', paragraph: 4, quote: undefined,
+  })
+  assert.deepEqual(wordEvidenceTarget({ ...evidence, attachmentId: direct.id, fileName: direct.fileName,
+    kind: 'image_location', location: '第 6 段 · 旧版内嵌图像' }, [direct]), {
+    attachment: direct, member: undefined, paragraph: 6, quote: undefined,
+  })
+})
+
 test('按附件标识和归档成员完整路径定位同名 Word 的原文段号', () => {
   const first = { id: 'a', fileName: '材料.zip', kind: 'filing_package' }
   const chosen = { ...first, id: 'b' }

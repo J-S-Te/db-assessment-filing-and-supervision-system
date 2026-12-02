@@ -21,15 +21,16 @@ const maxVisionImageBytes = 2 << 20
 
 // VisionRegion 将批准外送的区域限定到具体原件摘要、规则和裁切范围。
 type VisionRegion struct {
-	SHA256      string       `json:"sha256"`
-	RuleID      string       `json:"rule_id"`
-	Question    string       `json:"question"`
-	PDFPage     int          `json:"pdf_page,omitempty"`
-	WordImage   string       `json:"word_image,omitempty"`
-	ImageWidth  int          `json:"image_width"`
-	ImageHeight int          `json:"image_height"`
-	Crop        VisionRect   `json:"crop"`
-	Redactions  []VisionRect `json:"redactions,omitempty"`
+	SHA256       string       `json:"sha256"`
+	RuleID       string       `json:"rule_id"`
+	Question     string       `json:"question"`
+	PDFPage      int          `json:"pdf_page,omitempty"`
+	WordImage    string       `json:"word_image,omitempty"`
+	DOCParagraph int          `json:"doc_paragraph,omitempty"`
+	ImageWidth   int          `json:"image_width"`
+	ImageHeight  int          `json:"image_height"`
+	Crop         VisionRect   `json:"crop"`
+	Redactions   []VisionRect `json:"redactions,omitempty"`
 }
 
 // VisionRect 表示像素矩形。脱敏矩形以裁切后图像左上角为原点。
@@ -40,7 +41,7 @@ type VisionRect struct {
 	Height int `json:"height"`
 }
 
-// VisionImageReader 从匹配摘要的原件读取受控的 PDF 物理页或 DOCX 内嵌图片。
+// VisionImageReader 从匹配摘要的原件读取受控的 PDF 物理页、DOCX 或旧版 DOC 内嵌图片。
 type VisionImageReader func(context.Context, VisionRegion) (Image, bool)
 
 // ApprovedVisualImages 用途为验证材料摘要和像素边界，只生成部署方批准的脱敏裁切图。
@@ -107,10 +108,14 @@ func validateVisionRegions(regions []VisionRegion) error {
 	return nil
 }
 
-// validVisionLocation 用途为限定每个批准区域只使用一个 PDF 页码或 DOCX 内嵌图名称。
+// validVisionLocation 用途为限定每个批准区域只使用一个可复核的原件定位。
 // 参数 region 为部署方批准的局部图片区域。
 // 返回值 有唯一可识别的本地原件位置时为真。
 func validVisionLocation(region VisionRegion) bool {
+	if region.DOCParagraph != 0 {
+		return region.RuleID == "assets" && region.PDFPage == 0 && region.WordImage == "" &&
+			region.DOCParagraph > 0 && region.DOCParagraph <= 10000
+	}
 	if region.WordImage == "" {
 		return region.PDFPage > 0 && region.PDFPage <= 10000
 	}
