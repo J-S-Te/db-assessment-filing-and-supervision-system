@@ -53,7 +53,11 @@ func TestCombinedMaterialCoverageTracksBothScopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := AuditCoverage(docs, batch, make([]Result, len(catalog)), true)
+	var checks []Result
+	for _, rule := range Rules() {
+		checks = append(checks, Result{RuleID: rule.ID, Status: "manual", Message: "字段缺少原件依据"})
+	}
+	got := AuditCoverage(docs, batch, checks, true)
 	if got.Status != "partial" || len(got.Gaps) != 1 || got.Gaps[0].Reason != "定级报告审核失败" ||
 		got.Gaps[0].ScopeID != report {
 		t.Fatalf("应准确记录失败的报告范围，实际为 %+v", got)
@@ -63,7 +67,7 @@ func TestCombinedMaterialCoverageTracksBothScopes(t *testing.T) {
 		t.Fatalf("逐条复核应保留同一覆盖缺口的原件范围，实际为 %+v", issues)
 	}
 	docs[1].UnreadableReason = "另有一段正文待识别"
-	got = AuditCoverage(docs, batch, make([]Result, len(catalog)), true)
+	got = AuditCoverage(docs, batch, checks, true)
 	if len(got.Gaps) != 2 || got.Gaps[1].Reason != "定级报告审核失败" {
 		t.Fatalf("归属不明与已确认范围执行失败应各自记录，实际为 %+v", got)
 	}

@@ -30,9 +30,11 @@ var auditRuleGroups = []ruleGroup{
 		[]string{"签章", "盖章", "公章", "签字", "用章", "证明", "云平台", "云计算", "云服务商", "云服务客户", "大数据", "备案编号", "授权"}},
 }
 
+const reviewEvidenceQuotePrompt = `每条 evidence 都同时返回 sourceId 和 quote。来源是短句时，quote 填完整原文。长段落只引用足以支持结论的最短连续原文。`
+
 const groupedReviewPrompt = `
 本请求只核对 rules 列出的规则。各规则最多生成一个条目，严禁输出其他规则。每项给出具体结论和关键理由。
-evidence 最多 4 条。来源本身是短句时仅返回 sourceId。长段落补充可定位的连续原文 quote。跨材料矛盾的 comparisons 始终附双方原文短句。避免重复引用同一原文。
+evidence 最多 4 条。` + reviewEvidenceQuotePrompt + `跨材料一致或矛盾的 comparisons 始终附双方原文短句。避免重复引用同一原文。
 已知不同出处时分别保留。资料不足时指出待补的原文或字段。以完整 JSON 结束。`
 
 const longReviewTextBytes = 16 << 10

@@ -46,7 +46,7 @@ func TestComparisonResumesOnlyUnverifiedRule(t *testing.T) {
 			}
 			items = append(items, item)
 		}
-		body, _ := json.Marshal(map[string]any{"items": items, "comparisons": []aiItem{}})
+		body, _ := json.Marshal(map[string]any{"items": items, "comparisons": unresolvedComparisonFixtures(Rules())})
 		fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, body)
 	}))
 	defer server.Close()
@@ -167,31 +167,40 @@ func TestGroupedComparisonSplitsTimeout(t *testing.T) {
 	}
 }
 
-// TestLegacyComparisonKeepsVerifiedRules 用途 验证升级前的跨材料检查点可以继续复用。
-// 参数 t 为新旧阶段指纹和内存检查点的测试上下文。
+// TestLegacyComparisonMustBeRechecked 用途 验证没有比较证据的旧规则结果不能冒充已核验比较。
+// 参数 t 为旧指纹、内存检查点及回环比对的测试上下文。
 // 返回值 无。
-func TestLegacyComparisonKeepsVerifiedRules(t *testing.T) {
+func TestLegacyComparisonMustBeRechecked(t *testing.T) {
 	ctx := t.Context()
 	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
-	const previous, current = "previous-scope", "current-scope"
-	marker, _ := groupedRouteKey(previous)
-	if err := store.Save(ctx, marker, BatchResult{}); err != nil {
+	docs := checkpointDocuments()[:2]
+	file, forms := reviewedDocument{doc: docs[1]}, []reviewedDocument{{doc: docs[0]}}
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	_, formSources := summarySources(forms)
+	var observations []preparedSource
+	key, err := fingerprint(checkpointProtocol, "cross-material", model.Profile(), followupPrompt,
+		Rules(), file.doc, docs[:1], observations, formSources, Unit{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	business := auditRuleGroups[1]
-	key, _ := fingerprint(checkpointProtocol, "rule-results", previous, business.id, business.rules, business.keywords)
-	check := Result{RuleID: "business_description", Status: "fail", Message: "同一服务的使用对象不同",
-		Evidence: []Evidence{{AttachmentID: "fixture", Location: "第 1 段", Quote: "真实原文"}}}
-	if err := store.Save(ctx, key, BatchResult{Checks: []Result{check}}); err != nil {
+	const onlyLocal = "旧版只审核单件"
+	var previous []Result
+	for _, rule := range Rules() {
+		previous = append(previous, Result{RuleID: rule.ID, Status: "manual", Message: onlyLocal})
+	}
+	if err := store.Save(ctx, key, BatchResult{Checks: previous}); err != nil {
 		t.Fatal(err)
 	}
-	_, migrated, err := restoreLegacyComparison(ctx, previous, current, store)
-	if err != nil || !migrated {
-		t.Fatalf("有效的旧分组结果应续用：%v，%v", migrated, err)
-	}
-	saved, hit, err := store.Load(ctx, current)
-	if err != nil || !hit || len(saved.Checks) != 1 || saved.Checks[0].Message != check.Message {
-		t.Fatalf("新阶段应保存既有的规则证据：%+v，%v", saved, err)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		writeScopedFixture(w, Rules(), true)
+	}))
+	t.Cleanup(server.Close)
+	model.endpoint = server.URL
+	checks, err := model.followupDocument(ctx, file, forms, Unit{}, store, func(string) error { return nil })
+	if err != nil || calls.Load() != 1 || len(checks) != len(Rules()) || checks[0].Message == onlyLocal {
+		t.Fatalf("旧比较键不能跳过新批校验：调用 %d 次，检查 %+v，错误 %v", calls.Load(), checks, err)
 	}
 }
 

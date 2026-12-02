@@ -160,7 +160,7 @@ type value struct {
 
 type entries map[string]map[string][]value
 
-// collect 为当前材料建立只包含已填写字段的索引。
+// collect 用途 为当前材料建立只包含已填写字段的索引。
 // 参数 docs 为按附件和原件位置排序的材料正文。
 // 返回值 按材料类别及字段分组的原文值。
 func collect(docs []Document) entries {
@@ -180,6 +180,8 @@ func collect(docs []Document) entries {
 			for field, values := range structured {
 				group[field] = append(group[field], values...)
 			}
+		} else {
+			group["system"] = append(group["system"], reportConclusionNames(doc)...)
 		}
 		for i, line := range doc.Lines {
 			key, text, quote := fieldAt(doc.Lines, i, auditFieldLabels)

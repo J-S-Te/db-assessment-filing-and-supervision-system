@@ -27,7 +27,10 @@ func TestDocumentWindowGroupResumesOnlyTimedOutGroup(t *testing.T) {
 	defer cancel()
 	var mu sync.Mutex
 	var pending, afterResume [][]Rule
-	server := newWindowGroupResumeServer(t, doc, meta, func(w http.ResponseWriter, payload windowCoverageFixture) {
+	server := newWindowGroupResumeServer(t, doc, meta, func(windowCoverageFixture) int {
+		// 整个超时半组未产出结果，续领补发该半组仍使用宽窗额度。
+		return 20480
+	}, func(w http.ResponseWriter, payload windowCoverageFixture) {
 		if !resumed.Load() {
 			if arrivals.Add(1) == 2 {
 				close(firstPairReady)
@@ -94,7 +97,12 @@ func TestDocumentWindowGroupRetriesOnlyMissingRule(t *testing.T) {
 	var mu sync.Mutex
 	counts := make(map[string]int)
 	var scopes [][]Rule
-	server := newWindowGroupResumeServer(t, doc, meta, func(w http.ResponseWriter, payload windowCoverageFixture) {
+	server := newWindowGroupResumeServer(t, doc, meta, func(payload windowCoverageFixture) int {
+		if len(payload.Rules) == 1 {
+			return 16384
+		}
+		return 20480
+	}, func(w http.ResponseWriter, payload windowCoverageFixture) {
 		mu.Lock()
 		scopes = append(scopes, payload.Rules)
 		for _, rule := range payload.Rules {
@@ -143,7 +151,12 @@ func TestDocumentWindowGroupKeepsCheckpointWhenCoverageChanges(t *testing.T) {
 	var mu sync.Mutex
 	var requests [3][][]Rule
 	var retained, timedOut []Rule
-	server := newWindowGroupResumeServer(t, doc, meta, func(w http.ResponseWriter, payload windowCoverageFixture) {
+	server := newWindowGroupResumeServer(t, doc, meta, func(windowCoverageFixture) int {
+		if claim.Load() == 0 {
+			return 20480
+		}
+		return 16384
+	}, func(w http.ResponseWriter, payload windowCoverageFixture) {
 		attempt := claim.Load()
 		complete := slices.ContainsFunc(payload.Rules, func(rule Rule) bool { return rule.ID == "business_description" })
 		mu.Lock()
@@ -238,11 +251,12 @@ func windowGroupResumeMaterial() (Document, reviewWindow) {
 	return doc, meta
 }
 
-// newWindowGroupResumeServer 验证半组复用相同原文和原有模型设置，模拟宽请求触顶。
-// 参数 t、doc、meta、respond 为测试、合成窗口原文、原定位和按规则响应的回调。
+// newWindowGroupResumeServer 验证半组复用相同原文和档位，并按分组是否已补部分规则检查额度。
+// 参数 t、doc、meta 为测试、合成窗口原文和原定位。
+// 参数 wantBudget、respond 为按规则范围确定额度及返回逐条结论的回调。
 // 返回值 回环模型服务。
 func newWindowGroupResumeServer(t *testing.T, doc Document, meta reviewWindow,
-	respond func(http.ResponseWriter, windowCoverageFixture),
+	wantBudget func(windowCoverageFixture) int, respond func(http.ResponseWriter, windowCoverageFixture),
 ) *httptest.Server {
 	t.Helper()
 	sources, _ := prepareAISources(doc)
@@ -259,9 +273,9 @@ func newWindowGroupResumeServer(t *testing.T, doc Document, meta reviewWindow,
 			return
 		}
 		payload := readWindowCoverageFixture(t, request.Messages[1].Content)
-		if request.Effort != "high" || request.Tokens != 16384 || !reflect.DeepEqual(payload.Window, &meta) ||
+		if request.Effort != "high" || request.Tokens != wantBudget(payload) || !reflect.DeepEqual(payload.Window, &meta) ||
 			!reflect.DeepEqual(payload.Sources, wantSources) {
-			t.Errorf("分组应保留原档位、输出额度及同一原文和表头：档位 %s，额度 %d，窗口 %+v，原文 %+v",
+			t.Errorf("分组应匹配预期额度并保留档位、原文和表头：档位 %s，额度 %d，窗口 %+v，原文 %+v",
 				request.Effort, request.Tokens, payload.Window, payload.Sources)
 		}
 		if len(payload.Rules) >= 8 {

@@ -88,7 +88,10 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 			coverage.Add(Document{}, "跨材料比对", "未完成所有模型跨材料核验")
 		}
 	}
-	if len(checks) != len(catalog) || slices.ContainsFunc(checks, func(check Result) bool {
+	missing := slices.ContainsFunc(coverage.RuleExecutions, func(rule RuleExecution) bool {
+		return rule.Status == "execution_failed"
+	})
+	if missing || len(checks) != len(catalog) || slices.ContainsFunc(checks, func(check Result) bool {
 		return check.Status == "manual" && IsIncompleteRuleMessage(check.Message)
 	}) {
 		coverage.Add(Document{}, "审核规则", "部分规则缺少经核验的结论")

@@ -146,10 +146,22 @@ func writeScopedFixture(w http.ResponseWriter, rules []Rule, compare bool) {
 	}
 	payload := map[string]any{"items": items}
 	if compare {
-		payload["comparisons"] = []aiItem{}
+		payload["comparisons"] = unresolvedComparisonFixtures(rules)
 	}
 	body, _ := json.Marshal(payload)
 	fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, body)
+}
+
+// unresolvedComparisonFixtures 用途 生成已执行但缺少同口径原文的跨材料回包。
+// 参数 rules 为本轮要求比较的规则。
+// 返回值 每个规则恰好一条的待核比较结论。
+func unresolvedComparisonFixtures(rules []Rule) []aiItem {
+	comparisons := make([]aiItem, 0, len(rules))
+	for _, rule := range rules {
+		comparisons = append(comparisons, aiItem{RuleID: rule.ID,
+			Status: "unresolved", Message: "两份原件缺少可对应的" + rule.Title + "字段"})
+	}
+	return comparisons
 }
 
 // TestTruncatedSummaryUsesRulesAndCurrentEvidence 用途为验证整批终审截断后直接按组汇总并限制单件上下文。

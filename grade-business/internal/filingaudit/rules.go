@@ -11,14 +11,14 @@ type Rule struct {
 
 var catalog = []Rule{
 	{"object_number", "定级对象编号",
-		"按表二 02 同一行读满五位编号，前两位为备案年份后两位，后三位为同单位对象顺序号。" +
+		filingObjectSerialRule +
 			"表一 14 核对本次备案对象数，表一 15 核对同一单位已备案对象加本次对象的累计数。两栏分别验算各级分项，累计数应不少于本次对象数。" +
-			"资料不足时指出缺少的编号、清单或数量依据。"},
+			"数量依据不足时指出待核的表一栏位及实际范围。"},
 	{"system_and_unit", "系统信息和单位信息",
 		"核对备案表、定级报告和已检出的适用辅助材料中同一定级对象的系统名称及同一角色的单位名称。" +
 			"按输入的本地名录核验单位名称、统一社会信用代码和能够对应的单位属地。" +
 			filingDistrictCodeRule + filingAffiliationRule +
-			"定级报告标题、正文和结论表的对象名称差异也归本项。"},
+			"定级报告标题、正文和结论表的对象名称差异也归本项。" + reportConclusionNameRule},
 	{"classification_date", "定级时间",
 		filingDatesRule + filingCoverDatesRule +
 			"分别核对备案表、定级报告和已检出的适用辅助材料中实际记载的同类定级日期，核对报告与备案表的投入运行日期及其时间关系是否合理。" +

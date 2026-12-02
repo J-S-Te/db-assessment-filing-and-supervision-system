@@ -476,6 +476,9 @@ func (d *DeepSeek) continueGroups(ctx context.Context, file reviewedDocument, fo
 		})
 	putRuleResults(accepted, checks)
 	checks = orderedRules(accepted, catalog)
+	if len(forms) > 0 {
+		err = withComparisonRuleGap(err, checks)
+	}
 	if err != nil {
 		return checks, err
 	}
@@ -497,7 +500,7 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 	}
 	own, truncated := prepareDocumentSources(file.doc, &group)
 	observed := selectGroupSources(observations, group, nil)
-	last, allSources := comparisonInput(own, observed, forms)
+	last, allSources := comparisonInput(own, observed, forms, file.doc, rules)
 	last.RuleGroup, last.Rules = group.id, rules
 	var needed map[string]bool
 	last.FormReviews, needed = selectGroupReviews(last.FormReviews, rules)

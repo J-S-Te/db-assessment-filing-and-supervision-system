@@ -9,13 +9,13 @@ import (
 	"testing"
 )
 
-// TestFilingObjectFieldsReadWordCells 用途 核对五个分格的编号与两个独立的数量块。
+// TestFilingObjectFieldsReadWordCells 用途 核对六个分格的编号与两个独立的数量块。
 // 参数 t 为使用合成 DOCX 的测试上下文。
 // 返回值 无。
 func TestFilingObjectFieldsReadWordCells(t *testing.T) {
 	doc := objectFieldsFixture(t)
 	fields := collect([]Document{doc})[form]
-	for field, want := range map[string]string{"object": "26001", "current_count": "1", "total_count": "3"} {
+	for field, want := range map[string]string{"object": "260001", "current_count": "1", "total_count": "3"} {
 		normalize := objectCountValue
 		if field == "object" {
 			normalize = objectNumberValue
@@ -26,7 +26,7 @@ func TestFilingObjectFieldsReadWordCells(t *testing.T) {
 		}
 	}
 	reported, _ := valuesFor(reportedLevelFields(doc)["object"], objectNumberValue)
-	if !slices.Equal(reported, []string{"26001"}) {
+	if !slices.Equal(reported, []string{"260001"}) {
 		t.Errorf("用于报告比对的编号应和备案表读值一致：%v", reported)
 	}
 }
@@ -48,7 +48,7 @@ func TestFilingObjectReviewCorrectsPartialNumberAndCountClaims(t *testing.T) {
 	if firstDigit.SourceID == "" {
 		t.Fatal("未保留原件中的首位数字")
 	}
-	const falseNumber = "表二 02 定级对象编号为 2，仅一位，需要补足五位。"
+	const falseNumber = "表二 02 定级对象编号为 2，仅一位，请核对本次备案登记依据。"
 	const falseCount = "表一 15 累计总数与编号的顺序号不一致。"
 	const falseMissing = "表一 14 未见各级数量，需补填。"
 	item := aiItem{RuleID: "object_number", Status: "fail",
@@ -60,20 +60,81 @@ func TestFilingObjectReviewCorrectsPartialNumberAndCountClaims(t *testing.T) {
 				Text: falseNumber, Evidence: []aiCitation{firstDigit}}}
 		}
 		result := verifiedAIItem(item, index)
-		if result.Status == "fail" || !strings.Contains(result.Message, "26001") ||
+		if result.Status == "fail" || !strings.Contains(result.Message, "260001") ||
+			!strings.Contains(result.Message, "顺序号为 0001") ||
 			!strings.Contains(result.Message, "表一 14") ||
 			strings.Contains(result.Message, falseNumber) || strings.Contains(result.Message, falseCount) ||
 			strings.Contains(result.Message, falseMissing) {
 			t.Errorf("错误的模型结论应由原件校正：%+v", result)
 		}
+		if len(result.Evidence) < 4 || result.Evidence[0].Quote != "0" {
+			t.Errorf("首个依据应定位到四位顺序号的首格：%+v", result.Evidence)
+		}
+	}
+}
+
+// TestFilingObjectSerialUsesActualSuffixCells 用途 按右侧实填格确认顺序号和原件锚点。
+// 参数 t 为六格编号、合并填写及旧版五格的测试上下文。
+// 返回值 无。
+func TestFilingObjectSerialUsesActualSuffixCells(t *testing.T) {
+	doc := objectFieldsFixture(t)
+	var locations []string
+	for _, line := range doc.Lines {
+		if line.FormRow != nil && line.FormRow.Table == 2 && line.FormRow.Cells[0].Text == "02" {
+			for _, cell := range line.FormRow.Cells[4:] {
+				locations = append(locations, cell.Location)
+			}
+		}
+	}
+	var actual evaluation
+	evaluateFilingObjectFact(&actual, doc, filingObjectField)
+	if len(locations) != 4 || len(actual.Evidence) != 4 || len(actual.Notes) != 1 {
+		t.Fatalf("应引用实际的四个顺序号格：%v，实际为 %+v", locations, actual)
+	}
+	for i, ref := range actual.Evidence {
+		if ref.Location != locations[i] || ref.Quote != string("0001"[i]) {
+			t.Errorf("第 %d 个顺序号格定位错误：%+v", i+1, ref)
+		}
+	}
+	sources, _ := prepareAISources(doc)
+	for _, ref := range actual.Evidence {
+		if !slices.ContainsFunc(sources, func(source preparedSource) bool {
+			return source.Prompt.RuleID == "object_number" && source.Ref == ref
+		}) {
+			t.Errorf("单件和材料核对的输入缺少实填格：%+v", ref)
+		}
+	}
+	for _, scenario := range []struct {
+		name  string
+		cells []string
+		proof string
+		kind  string
+	}{
+		{"整格编号", []string{"260001"}, "0001", "checked"},
+		{"年份和顺序号分别合并", []string{"26", "0001"}, "0001", "checked"},
+		{"旧版五格", []string{"2", "6", "0", "0", "1"}, "四位", "pending"},
+		{"空白格", []string{"2", "6", "0", "", "0", "1"}, "四位", "pending"},
+		{"顺序号为零", []string{"2", "6", "0", "0", "0", "0"}, "0001", "defect"},
+	} {
+		var result evaluation
+		doc := objectFieldsFixture(t, scenario.cells...)
+		evaluateFilingObjectFact(&result, doc, filingObjectField)
+		messages := map[string][]string{"checked": result.Notes, "pending": result.Manual, "defect": result.Failed}
+		if len(messages[scenario.kind]) != 1 || !strings.Contains(messages[scenario.kind][0], scenario.proof) ||
+			strings.Contains(messages[scenario.kind][0], "备案登记依据") {
+			t.Errorf("%s的核对结果错误：%+v", scenario.name, result)
+		}
 	}
 }
 
 // objectFieldsFixture 用途 模拟 Word 中的独立字段序号、纵向合并的表一和逐格填写的表二。
-// 参数 t 为生成并解析 Word 附件的测试上下文。
+// 参数 t 为测试上下文，numberCells 为编号实填格，省略时生成 260001。
 // 返回值 可用于本地规则和模型核验的同一份备案表。
-func objectFieldsFixture(t *testing.T) Document {
+func objectFieldsFixture(t *testing.T, numberCells ...string) Document {
 	t.Helper()
+	if len(numberCells) == 0 {
+		numberCells = []string{"2", "6", "0", "0", "0", "1"}
+	}
 	var markup strings.Builder
 	markup.WriteString(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>`)
 	markup.WriteString(`<w:p><w:r><w:t>表一 单位基本情况</w:t></w:r></w:p><w:tbl>`)
@@ -86,7 +147,7 @@ func objectFieldsFixture(t *testing.T) Document {
 	}
 	writeObjectFieldRows(&markup, rows)
 	markup.WriteString(`</w:tbl><w:p><w:r><w:t>表二 定级对象情况</w:t></w:r></w:p><w:tbl>`)
-	writeObjectFieldRows(&markup, [][]string{{"01", "定级对象名称", "合成系统"}, {"02", "定级对象编号", "2", "6", "0", "0", "1"}})
+	writeObjectFieldRows(&markup, [][]string{{"01", "定级对象名称", "合成系统"}, append([]string{"02", "定级对象编号"}, numberCells...)})
 	markup.WriteString(`</w:tbl></w:body></w:document>`)
 	return parseSyntheticFilingDocx(t, markup.String())
 }

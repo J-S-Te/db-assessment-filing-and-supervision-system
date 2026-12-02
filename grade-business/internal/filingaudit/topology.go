@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -17,6 +18,10 @@ const (
 )
 
 const topologyLocalReadSummary = "拓扑图已定位，原图证据列出本机文字读取情况，设备连线和边界仍待图文核验。"
+
+var absentTopologyNotice = regexp.MustCompile(`^(?:第[0-9]+段仅有网络拓扑图如下(?:所示)?)?` +
+	`(?:本轮无可用拓扑图像|本轮没有可用拓扑图像|本轮拓扑图未送检)` +
+	`(?:待人工核对网络分区设备位置和数量边界及定级范围|待人工进行图文对照|需人工进行图文对照)?$`)
 
 // FilingTopologyImageLocation 用途为按同一原件的唯一媒体引用获取 Word 段落证据位置。
 // 参数 lines、name 为解析段落及获准核验的内嵌媒体名称。
@@ -183,7 +188,13 @@ func AppendLocalTopologyEvidence(results []Result, docs []Document) {
 		labels = labels || read
 		found = found || located
 	}
-	if !found || check.TopologyStatus == topologyObserved {
+	if check.TopologyStatus == topologyObserved {
+		if allReportTopologiesObserved(docs, *check) {
+			clearStaleTopologyNotices(check, docs)
+		}
+		return
+	}
+	if !found {
 		return
 	}
 	if check.TopologyStatus == "" {
@@ -196,6 +207,89 @@ func AppendLocalTopologyEvidence(results []Result, docs []Document) {
 		check.Message = "已在本机识别拓扑图中的文字标签，设备连线和边界仍待图文核验。\n" + check.Message
 	} else {
 		check.Message = topologyLocalReadSummary + "\n" + check.Message
+	}
+}
+
+// allReportTopologiesObserved 用途为核对本批每份报告均有同附件同材料范围的真实图像证据。
+// 参数 docs、check 为保留本地图像清单的原报告和合并后的资产结论。
+// 返回值 所有报告及其已知拓扑位置均有图像依据时为真。
+func allReportTopologiesObserved(docs []Document, check Result) bool {
+	seenReport := false
+	for _, doc := range docs {
+		if doc.Kind != report {
+			continue
+		}
+		seenReport = true
+		if !reportTopologyLocationsObserved(doc, check) {
+			return false
+		}
+	}
+	return seenReport
+}
+
+// reportTopologyLocationsObserved 用途为核对报告已知图像位置，并保留尚未核实的图题和本机识别范围。
+// 参数 doc、check 为同批原报告及保留这些图像出处的资产结论。
+// 返回值 当前报告中的实际拓扑证据完整时为真。
+func reportTopologyLocationsObserved(doc Document, check Result) bool {
+	if doc.AttachmentID == "" || slices.ContainsFunc(doc.VisualGaps, func(gap CoverageGap) bool {
+		return strings.Contains(gap.Reason, "拓扑")
+	}) {
+		return false
+	}
+	var locations []string
+	for _, line := range doc.Lines {
+		for _, name := range line.TopologyImages {
+			locations = append(locations, line.Location+" · 内嵌图像 "+name)
+		}
+	}
+	for _, image := range doc.Images {
+		if isReportTopology(doc, image) {
+			locations = append(locations, image.Location)
+		}
+	}
+	for _, text := range doc.LocalTopologyText {
+		locations = append(locations, text.Location)
+	}
+	return len(locations) != 0 && !slices.ContainsFunc(locations, func(location string) bool {
+		return location == "" || !hasVisualEvidence(doc, location, "assets", []Result{check})
+	})
+}
+
+// clearStaleTopologyNotices 用途为移除被本批实际图像证据证伪的通用未核图提示。
+// 参数 check、docs 为资产审核结论及当前所有原件。
+// 返回值 无，具体缺图、数量不清和图文不一致等原件事项原样保留。
+func clearStaleTopologyNotices(check *Result, docs []Document) {
+	lines := protectionMessageLines(check.Message)
+	retained := slices.DeleteFunc(slices.Clone(lines), staleTopologyNotice)
+	if len(retained) < len(lines) {
+		check.Message = strings.Join(retained, "\n")
+	}
+	check.findings = slices.DeleteFunc(slices.Clone(check.findings), func(finding reviewFinding) bool {
+		if (finding.Kind != "pending" && finding.Kind != "compare") || (finding.Code != "" && finding.Code != "R02") ||
+			!staleTopologyNotice(finding.Text) || (finding.Place != "" && len(finding.Evidence) == 0) {
+			return false
+		}
+		return !slices.ContainsFunc(finding.Evidence, func(ref Evidence) bool {
+			return !slices.ContainsFunc(docs, func(doc Document) bool {
+				return doc.Kind == report && doc.materialKey() == ref.materialKey()
+			})
+		})
+	})
+}
+
+// staleTopologyNotice 用途为识别只声称本轮缺少图像依据的通用说明和建议。
+// 参数 line 为单条原有审核说明。
+// 返回值 精确匹配通用等待措辞时为真，具体图像问题不匹配。
+func staleTopologyNotice(line string) bool {
+	text := auditIssueTextKey(line)
+	text = strings.TrimPrefix(text, "前序审核意见")
+	text = strings.TrimPrefix(text, "待核事项")
+	text = strings.TrimPrefix(text, "建议")
+	switch text {
+	case "提供可读拓扑图后逐项核对设备与边界", "拓扑图无法核验需人工进行图文对照":
+		return true
+	default:
+		return absentTopologyNotice.MatchString(text)
 	}
 }
 

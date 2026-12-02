@@ -91,13 +91,115 @@ func TestComparisonRepairRecoversBilateralEvidence(t *testing.T) {
 	}
 }
 
+// TestMissingComparisonRetriesOnlyTheOmittedRule 验证单件结论不能替代跨材料比对。
+// 参数 t 为使用两份合成原件的回环模型测试上下文。
+// 返回值 无。
+func TestMissingComparisonRetriesOnlyTheOmittedRule(t *testing.T) {
+	for _, mode := range []string{"comparison-omission", "comparison-persistent-omission"} {
+		t.Run(mode, func(t *testing.T) {
+			probe := &comparisonRepairFixture{t: t, rejected: mode}
+			batch, docs, err := runComparisonRepairFixture(t, probe)
+			if len(probe.comparisonRequests) < 2 || len(probe.comparisonRequests[0]) != len(Rules()) {
+				t.Fatalf("完整单件回包缺少比较时应补审，实际请求 %v", probe.comparisonRequests)
+			}
+			for _, requested := range probe.comparisonRequests[1:] {
+				if !slices.Equal(requested, []string{"object_number"}) {
+					t.Fatalf("补审只能请求缺少比较的编号规则，实际请求 %v", probe.comparisonRequests)
+				}
+			}
+			persistent := mode == "comparison-persistent-omission"
+			if persistent != errors.Is(err, ErrSummaryIncomplete) || !persistent && err != nil {
+				t.Fatalf("跨材料遗漏的终审状态不正确，错误 %v", err)
+			}
+			coverage := AuditCoverage(docs, batch, batch.Checks, err == nil)
+			if persistent != slices.ContainsFunc(coverage.Gaps, func(gap CoverageGap) bool {
+				return gap.Location == "跨材料比对" && gap.AttachmentID == docs[1].AttachmentID &&
+					strings.Contains(gap.Reason, "定级对象编号")
+			}) {
+				t.Fatalf("跨材料覆盖状态不正确：%+v", coverage)
+			}
+		})
+	}
+}
+
+// TestComparisonMatchRetainsBothReferences 验证匹配依据可追溯，单件待核仍保持原状。
+// 参数 t 为跨材料回包校验测试上下文。
+// 返回值 无。
+func TestComparisonMatchRetainsBothReferences(t *testing.T) {
+	docs := checkpointDocuments()[:2]
+	const firstSource = "定级对象编号 TEST-001"
+	const secondSource = "报告定级对象编号 TEST-001"
+	formSource := aiSource(1, docs[0], "表二")
+	formSource.Prompt.ID, formSource.Prompt.Text = "FS1", firstSource
+	reportSource := aiSource(2, docs[1], "第 2 段")
+	reportSource.Prompt.Text = secondSource
+	raw, err := json.Marshal(map[string][]aiItem{
+		"items": {{RuleID: "object_number", Status: "manual", Message: "报告同一编号的第二处填报仍需核对"}},
+		"comparisons": {{RuleID: "object_number", Status: "match", Message: "两份材料记载同一对象编号",
+			Evidence: []aiCitation{{"FS1", firstSource}, {reportSource.Prompt.ID, secondSource}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks, err := validateFollowupRules(t.Context(), raw, []preparedSource{formSource, reportSource}, true, Rules()[:1])
+	if err != nil || len(checks) != 1 || checks[0].Status != "manual" || checks[0].CrossMaterial ||
+		len(checks[0].Evidence) != 2 ||
+		!slices.ContainsFunc(checks[0].Evidence, func(ref Evidence) bool {
+			return ref.AttachmentID == docs[0].AttachmentID && ref.Quote == firstSource
+		}) || !slices.ContainsFunc(checks[0].Evidence, func(ref Evidence) bool {
+		return ref.AttachmentID == docs[1].AttachmentID && ref.Quote == secondSource
+	}) {
+		t.Fatalf("跨材料一致应留下双方原文且保留单件待核，检查 %+v，错误 %v", checks, err)
+	}
+	initial := Result{RuleID: "object_number", Status: "fail", Message: "报告另一处编号录入错误"}
+	merged := preserveInitialChecks([]Result{initial}, checks)
+	if merged[0].Status != "fail" || len(merged[0].Evidence) != 2 ||
+		!strings.Contains(merged[0].Message, initial.Message) || !strings.Contains(merged[0].Message, "【已核对】") {
+		t.Fatalf("首轮已证实缺陷应保留跨材料一致和两侧引文：%+v", merged[0])
+	}
+}
+
+// TestComparisonDowngradedByGradeGuardStillNeedsBothSides 验证领域守卫降级后仍检查比较引文。
+// 参数 t 为单边等级报告原文的校验上下文。
+// 返回值 无。
+func TestComparisonDowngradedByGradeGuardStillNeedsBothSides(t *testing.T) {
+	docs := checkpointDocuments()
+	reportSource := aiSource(1, docs[1], "第 2 段")
+	reportSource.Prompt.Text = "表二：系统服务安全保护等级"
+	claim := aiItem{RuleID: "protection_level", Status: "match", Message: "R13 表二勾选与备案表记载一致",
+		Evidence: []aiCitation{{reportSource.Prompt.ID, reportSource.Prompt.Text}}}
+	check, err := checkedComparison(claim, map[string]preparedSource{reportSource.Prompt.ID: reportSource})
+	if err != nil || check.Status != "manual" || check.Message != invalidEvidenceMessage {
+		t.Fatalf("缺少备案表原文的 R13 必须补核比较结论：%+v，%v", check, err)
+	}
+}
+
+// TestUnresolvedComparisonKeepsIndependentEvidence 验证比较待核可与已有单件证据并存。
+// 参数 t 为单件待核和真实不适用的规则合并测试上下文。
+// 返回值 无。
+func TestUnresolvedComparisonKeepsIndependentEvidence(t *testing.T) {
+	for _, status := range []string{"manual", "not_applicable"} {
+		t.Run(status, func(t *testing.T) {
+			ref := Evidence{AttachmentID: "report-fixture", Location: "第 2 段", Quote: "未采用大数据"}
+			check := Result{RuleID: "filing_certificate", Status: status, Message: "报告注明未采用大数据", Evidence: []Evidence{ref}}
+			comparison := Result{RuleID: check.RuleID, Status: "manual", Message: "两份原件没有同口径的备案证明字段"}
+			merged := mergeFollowupRule(check, comparison)
+			if merged.Status != status || !slices.Contains(merged.Evidence, ref) ||
+				!strings.Contains(merged.Message, check.Message) || !strings.Contains(merged.Message, comparison.Message) {
+				t.Fatalf("比较待核不得覆盖已有单件说明和原文：%+v", merged)
+			}
+		})
+	}
+}
+
 type comparisonRepairFixture struct {
-	t            *testing.T
-	rejected     string
-	initial      string
-	corrected    atomic.Int32
-	summaryCalls atomic.Int32
-	summaryProbe atomic.Int32
+	t                  *testing.T
+	rejected           string
+	initial            string
+	corrected          atomic.Int32
+	summaryCalls       atomic.Int32
+	summaryProbe       atomic.Int32
+	comparisonRequests [][]string
 }
 
 // runComparisonRepairFixture 用途 运行从单件到终审的真实模型适配流程。
@@ -158,6 +260,10 @@ func (fixture *comparisonRepairFixture) reply(w http.ResponseWriter, r *http.Req
 // 参数 w、instructions、payload 为回环响应、系统指令、规则与原件依据。
 // 返回值 无。
 func (fixture *comparisonRepairFixture) compare(w http.ResponseWriter, instructions string, payload reviewFollowup) {
+	if strings.HasPrefix(fixture.rejected, "comparison-") {
+		fixture.replyWithOmittedComparison(w, payload)
+		return
+	}
 	if len(payload.Rules) != 1 || payload.Rules[0].ID != "object_number" {
 		remaining := slices.DeleteFunc(slices.Clone(payload.Rules), func(rule Rule) bool { return rule.ID == "object_number" })
 		writeScopedFixture(w, remaining, true)
@@ -186,5 +292,24 @@ func (fixture *comparisonRepairFixture) compare(w http.ResponseWriter, instructi
 		item.Status, item.Message, item.Evidence = "fail", "报告内部编号 TEST-002 与 TEST-003 不一致", variance.Evidence
 	}
 	output, _ := json.Marshal(map[string][]aiItem{"items": {item}, "comparisons": {variance}})
+	fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, output)
+}
+
+// replyWithOmittedComparison 用途 模拟声明了全部单件检查却漏掉跨材料比对的有效 JSON。
+// 参数 w 为回包，payload 为本轮跨材料审核范围。
+// 返回值 无。
+func (fixture *comparisonRepairFixture) replyWithOmittedComparison(w http.ResponseWriter, payload reviewFollowup) {
+	var requested []string
+	var items []aiItem
+	comparisons := []aiItem{}
+	for _, rule := range payload.Rules {
+		requested = append(requested, rule.ID)
+		items = append(items, aiItem{RuleID: rule.ID, Status: "manual", Message: "报告该项需人工核对"})
+		if rule.ID != "object_number" || len(fixture.comparisonRequests) > 0 && fixture.rejected == "comparison-omission" {
+			comparisons = append(comparisons, aiItem{RuleID: rule.ID, Status: "unresolved", Message: "备案表与定级报告缺少对应实填字段"})
+		}
+	}
+	fixture.comparisonRequests = append(fixture.comparisonRequests, requested)
+	output, _ := json.Marshal(map[string][]aiItem{"items": items, "comparisons": comparisons})
 	fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, output)
 }

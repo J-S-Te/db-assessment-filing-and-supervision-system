@@ -41,17 +41,23 @@ func TestWholeReportInitialOutputBudget(t *testing.T) {
 	}
 }
 
-// TestReviewWindowInitialOutputBudget 用途 验证原文窗口保留原输出额度和已核验检查点。
+// TestReviewWindowInitialOutputBudget 用途 验证仅宽窗口首发提额，并保留显式额度和已核验检查点。
 // 参数 t 为分块、不同覆盖范围和旧检查点的测试上下文。
 // 返回值 无。
 func TestReviewWindowInitialOutputBudget(t *testing.T) {
 	for _, scenario := range []struct {
-		name, kind      string
-		covered, cached bool
-		want            int
+		name, kind                     string
+		covered, cached                bool
+		commonCap, reportCap, retryCap int
+		want                           int
 	}{
-		{name: "报告全规则窗口", kind: report, want: 16384},
-		{name: "备案表全规则窗口", kind: form, want: 16384},
+		{name: "报告全规则窗口", kind: report, want: 20480},
+		{name: "备案表全规则窗口", kind: form, want: 20480},
+		{name: "显式通用额度优先", kind: form, commonCap: 18000, want: 18000},
+		{name: "显式报告额度优先", kind: report, reportCap: 17500, want: 17500},
+		{name: "等于通用默认值的报告专用额度仍优先", kind: report, reportCap: 16384, want: 16384},
+		{name: "受到重试额度限制", kind: report, retryCap: 19200, want: 19200},
+		{name: "不得降低原通用额度", kind: report, retryCap: 14000, want: 16384},
 		{name: "报告已缩小规则范围", kind: report, covered: true, want: 16384},
 		{name: "保持旧报告窗口检查点", kind: report, cached: true, want: 16384},
 	} {
@@ -81,7 +87,12 @@ func TestReviewWindowInitialOutputBudget(t *testing.T) {
 			var calls atomic.Int32
 			server := newReviewBudgetFixture(t, &calls, scenario.want, rulesPerRequest)
 			defer server.Close()
-			model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+			config := defaultDeepSeekConfig()
+			if scenario.commonCap != 0 {
+				config.MaxTokens = scenario.commonCap
+			}
+			config.ReportMaxTokens, config.RetryMaxTokens = scenario.reportCap, scenario.retryCap
+			model := newDeepSeek(config, "fixture-key")
 			model.endpoint = server.URL
 			store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
 			if scenario.cached {

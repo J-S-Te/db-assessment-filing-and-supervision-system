@@ -68,7 +68,7 @@ func TestTopologyOCRRunsOnlyAfterPartialVision(t *testing.T) {
 		source.Ref.Kind != "image_location" ||
 		readableErr != nil || readable == nil || readable.VisualStatus != topologyObserved ||
 		readable.Ref.Kind != "image" ||
-		strings.Join(order, ",") != "/chat/completions,/v1/tools/ocr,/chat/completions" {
+		strings.Join(order, ",") != "/chat/completions,/v1/tools/ocr,/chat/completions,/chat/completions" {
 		t.Fatalf("图像理解和补 OCR 的次序或合并内容有误，调用 %v，依据 %+v，错误 %v", order, source, err)
 	}
 }
