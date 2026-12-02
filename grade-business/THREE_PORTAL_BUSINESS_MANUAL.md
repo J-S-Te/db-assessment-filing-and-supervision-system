@@ -409,10 +409,10 @@ R01 报告正文示例，建议在 Word 中将四个栏目写成独立标题。
 
 ### 21.3 历史备案 ZIP 和知识 CSV
 
-历史备案包 `历史备案-QA-261127.zip` 根目录包含 `manifest.csv`、`备案表.docx`、`定级报告.docx`。把这两份材料正文中的备案编号及系统改为此行所用的值。CSV 按 UTF-8 保存，首行表头保持原样。
+历史备案包 `历史备案-QA-261127.zip` 根目录包含 `manifest.csv`、`备案表.docx`、`定级报告.docx`。把这两份材料正文中的备案编号及系统改为此行所用的值。CSV 按 UTF-8 保存，保留下载模板的中文表头。请将下载模板中的示例行替换为实际演练数据。
 
 ```csv
-number,systemName,organizationName,assessmentOrg,level,filingForm,classificationReport
+备案编号,系统名称,所属单位,测评机构,定级,备案表路径,定级报告路径
 QA-261127-F10,QA-261127 历史预约查询系统,QA-261127 临海数智服务单位,QA-261127 台州东湾测评机构,2,备案表.docx,定级报告.docx
 ```
 

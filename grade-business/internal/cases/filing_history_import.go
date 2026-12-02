@@ -16,19 +16,27 @@ import (
 )
 
 const (
-	historyImportLimit     = 100
-	historyManifestLimit   = 256 << 10
-	historyImportReady     = "ready"
-	historyImportDuplicate = "duplicate"
-	historyImportConflict  = "conflict"
-	historyImportInvalid   = "invalid"
-	historyImportImported  = "imported"
+	historyImportLimit         = 100
+	historyManifestLimit       = 256 << 10
+	historyImportReady         = "ready"
+	historyImportDuplicate     = "duplicate"
+	historyImportConflict      = "conflict"
+	historyImportInvalid       = "invalid"
+	historyImportImported      = "imported"
+	historyImportExampleNumber = "示例：BA-DEMO-001"
 )
 
 var (
 	historyImportColumns = []string{
+		"备案编号", "系统名称", "所属单位", "测评机构", "定级", "备案表路径", "定级报告路径",
+	}
+	historyImportLegacyColumns = []string{
 		"number", "systemName", "organizationName", "assessmentOrg",
 		"level", "filingForm", "classificationReport",
+	}
+	historyImportExample = []string{
+		historyImportExampleNumber, "示例业务管理系统", "示例科技有限公司", "示例测评中心", "2",
+		"材料/BA-DEMO-001/备案表.pdf", "材料/BA-DEMO-001/定级报告.docx",
 	}
 	errHistoryManifest   = errors.New("historical filing manifest invalid")
 	errHistoryMergedUnit = errors.New("filing unit has been merged")
@@ -88,9 +96,9 @@ func parseHistoryImport(source io.ReaderAt, size int64) ([]historyImportCandidat
 	return readHistoryImportRows(reader, files)
 }
 
-// historyManifestReader 验证清单 CRC、固定字段和最多 256 KiB 内容。
+// historyManifestReader 用途 核对清单 CRC 和大小，建立可读取 UTF-8 BOM 文件的 CSV 读取器。
 // 参数 file 为归档根目录的 manifest.csv。
-// 返回值 已确认表头并指向数据记录的读取器，或清单错误。
+// 返回值 指向 CSV 表头的读取器，或清单错误。
 func historyManifestReader(file *zip.File) (*csv.Reader, error) {
 	if file == nil || file.UncompressedSize64 > historyManifestLimit {
 		return nil, errHistoryManifest
@@ -101,17 +109,21 @@ func historyManifestReader(file *zip.File) (*csv.Reader, error) {
 	}
 	reader := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(raw.Bytes(), []byte{0xef, 0xbb, 0xbf})))
 	reader.FieldsPerRecord = -1
-	header, err := reader.Read()
-	if err != nil || !slices.Equal(header, historyImportColumns) {
-		return nil, errHistoryManifest
-	}
 	return reader, nil
 }
 
-// readHistoryImportRows 读取有上限的数据记录并保留可定位的 CSV 行号。
-// 参数 reader 为去除头行的 CSV 读取器，files 为按路径索引的归档文件。
+// readHistoryImportRows 用途 校验中英文表头，读取正式备案并保留 CSV 行号。
+// 参数 reader 为指向头行的 CSV 读取器，files 为按路径索引的归档文件。
 // 返回值 每条业务结果和可提交数据，或清单结构和额度错误。
 func readHistoryImportRows(reader *csv.Reader, files map[string]*zip.File) ([]historyImportCandidate, error) {
+	header, err := reader.Read()
+	if err != nil {
+		return nil, errHistoryManifest
+	}
+	chinese := slices.Equal(header, historyImportColumns)
+	if !chinese && !slices.Equal(header, historyImportLegacyColumns) {
+		return nil, errHistoryManifest
+	}
 	rows := make([]historyImportCandidate, 0)
 	archive := historyImportArchive{files: files, checked: make(map[*zip.File]bool)}
 	for {
@@ -119,7 +131,14 @@ func readHistoryImportRows(reader *csv.Reader, files map[string]*zip.File) ([]hi
 		if errors.Is(err, io.EOF) {
 			break
 		}
-		if err != nil || len(rows) >= historyImportLimit {
+		if err != nil {
+			return nil, errHistoryManifest
+		}
+		// 示例编号仍在时保留其示例身份，避免补了附件路径就直接入档。
+		if chinese && strings.TrimSpace(record[0]) == historyImportExampleNumber {
+			continue
+		}
+		if len(rows) >= historyImportLimit {
 			return nil, errHistoryManifest
 		}
 		line, _ := reader.FieldPos(0)

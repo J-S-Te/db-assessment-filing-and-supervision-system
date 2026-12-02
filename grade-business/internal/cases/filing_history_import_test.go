@@ -20,16 +20,78 @@ import (
 
 const historyImportTestBase = "/api/v1/filing-history-import"
 
-// TestFilingHistoryImportTemplate 核对监管导入入口提供实际可使用的清单表头。
+const historyTestChineseHeader = "备案编号,系统名称,所属单位,测评机构,定级,备案表路径,定级报告路径"
+const historyTestEnglishHeader = "number,systemName,organizationName,assessmentOrg,level,filingForm,classificationReport"
+
+// TestFilingHistoryImportTemplate 核对下载的中文模板、填写示例及实际预检的处理方式。
 // 参数 t 为当前测试上下文。
 // 返回值 无。
 func TestFilingHistoryImportTemplate(t *testing.T) {
 	router := http.NewServeMux()
 	(&Service{}).Register(router)
 	response := requestJSON(router, "GET", historyImportTestBase+"/template", nil)
-	if response.Code != 200 || !strings.Contains(response.Body.String(),
-		"number,systemName,organizationName,assessmentOrg,level,filingForm,classificationReport") {
-		t.Fatalf("未取得历史备案清单模板: %d %s", response.Code, response.Body)
+	template := response.Body.String()
+	want := "\ufeff" + historyTestChineseHeader + "\r\n" +
+		"示例：BA-DEMO-001,示例业务管理系统,示例科技有限公司,示例测评中心,2," +
+		"材料/BA-DEMO-001/备案表.pdf,材料/BA-DEMO-001/定级报告.docx\r\n"
+	if response.Code != http.StatusOK || template != want ||
+		response.Header().Get("Content-Disposition") != "attachment; filename=manifest.csv" {
+		t.Fatalf("下载应提供 UTF-8 中文表头和一行填写示例：%d %q", response.Code, template)
+	}
+
+	files := map[string]string{
+		"manifest.csv":             template,
+		"材料/BA-DEMO-001/备案表.pdf":   filingPackagePDF,
+		"材料/BA-DEMO-001/定级报告.docx": string(validPublicationDOCXFixture(t)),
+		"材料/演练/备案表.pdf":            filingPackagePDF,
+		"材料/演练/定级报告.pdf":           filingPackagePDF,
+	}
+	exampleOnly := historyImportTestZip(t, files)
+	if _, err := parseHistoryImport(bytes.NewReader(exampleOnly), int64(len(exampleOnly))); !errors.Is(err, errHistoryManifest) {
+		t.Fatalf("仅含示例的 ZIP 不得通过预检：%v", err)
+	}
+	files["manifest.csv"] += "BA-2026-001,演练系统,演练单位,演练机构,2,材料/演练/备案表.pdf,材料/演练/定级报告.pdf\r\n"
+	mixed := historyImportTestZip(t, files)
+	rows, err := parseHistoryImport(bytes.NewReader(mixed), int64(len(mixed)))
+	if err != nil || len(rows) != 1 || rows[0].Line != 3 || rows[0].Number != "BA-2026-001" ||
+		rows[0].Status != historyImportReady {
+		t.Fatalf("应跳过示例并按原行号读出正式备案：%+v，%v", rows, err)
+	}
+}
+
+// TestFilingHistoryImportManifestHeaders 核对新旧表头、BOM 和错序表头的导入行为。
+// 参数 t 为当前测试上下文。
+// 返回值 无。
+func TestFilingHistoryImportManifestHeaders(t *testing.T) {
+	for _, scenario := range []struct {
+		name, header string
+		invalid      bool
+	}{
+		{name: "中文", header: historyTestChineseHeader},
+		{name: "中文 BOM", header: "\ufeff" + historyTestChineseHeader},
+		{name: "旧英文", header: historyTestEnglishHeader},
+		{name: "旧英文 BOM", header: "\ufeff" + historyTestEnglishHeader},
+		{name: "单位与机构错序", header: "备案编号,系统名称,测评机构,所属单位,定级,备案表路径,定级报告路径", invalid: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			payload := historyImportTestZip(t, map[string]string{
+				"manifest.csv": scenario.header + "\nBA-2026-001,演练系统,演练单位,演练机构,2,a.pdf,b.pdf\n",
+				"a.pdf":        filingPackagePDF,
+				"b.pdf":        filingPackagePDF,
+			})
+			rows, err := parseHistoryImport(bytes.NewReader(payload), int64(len(payload)))
+			if scenario.invalid {
+				if !errors.Is(err, errHistoryManifest) {
+					t.Fatalf("错序表头应拒绝导入：%v", err)
+				}
+				return
+			}
+			if err != nil || len(rows) != 1 || rows[0].Status != historyImportReady ||
+				rows[0].Line != 2 || rows[0].fields.assessmentOrg != "演练机构" ||
+				rows[0].OrganizationName != "演练单位" {
+				t.Fatalf("应正确读取历史备案字段：%+v，%v", rows, err)
+			}
+		})
 	}
 }
 

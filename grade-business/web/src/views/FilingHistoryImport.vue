@@ -116,7 +116,10 @@ onScopeDispose(() => request?.abort())
 
     <section class="panel import-panel" aria-label="导入文件">
       <div class="import-instructions">
-        <p>将填写好的 manifest.csv 放在 ZIP 根目录。材料路径填写包内相对路径，备案表和定级报告支持 PDF、DOC 和 DOCX。</p>
+        <div>
+          <p>将填写好的 manifest.csv 放在 ZIP 根目录。定级填 1 至 5，材料路径填 ZIP 内的相对路径。</p>
+          <p>ZIP 内需包含不同的备案表和定级报告文件，支持 PDF、DOC 和 DOCX。模板第二行是示例，请整行替换为真实备案信息，或删除示例后另填。</p>
+        </div>
         <a class="button neutral" href="/api/v1/filing-history-import/template" download>下载清单模板</a>
       </div>
       <form class="import-picker" @submit.prevent="run('preview')">
