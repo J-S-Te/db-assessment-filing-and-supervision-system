@@ -2,7 +2,7 @@ import { api, params } from './api'
 import type { CaseMutation } from './domain'
 
 export const reportImportLimit = 50
-export const reportImportMaxSize = 20 * 1024 * 1024
+export const reportImportMaxSize = 200 * 1024 * 1024
 
 export interface ReportImplementationPlan {
   filingNumber: string

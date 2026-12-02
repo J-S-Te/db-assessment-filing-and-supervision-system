@@ -36,6 +36,9 @@ func (s *Service) Register(mux *http.ServeMux) {
 		if resource.kind == filing {
 			mux.HandleFunc("GET "+path+"/{id}/attachments/{attachmentId}/text", h.filingMaterialText)
 		}
+		if resource.kind == report {
+			mux.HandleFunc("GET "+path+"/{id}/attachments/{attachmentId}/pdf-stream", h.reportPDFStream)
+		}
 		mux.HandleFunc("POST "+path+"/{id}/submit", h.submit)
 		mux.HandleFunc("POST "+path+"/{id}/review-actions", h.review)
 		mux.HandleFunc("GET "+path+"/{id}/review-history", h.history)

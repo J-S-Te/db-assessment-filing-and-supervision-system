@@ -280,3 +280,10 @@ func (s *Service) readAttachment(ctx context.Context, kind, id, materialID, inst
 	}
 	return a, err
 }
+
+// ReportMaterials 用途：复用原辖区和归属判定读取测评报告材料快照。
+// 参数：ctx 为已验证的平台身份；id 为测评报告标识。
+// 返回值：同一快照的材料和版本，越权或不存在均返回 ErrNotFound。
+func (s *Service) ReportMaterials(ctx context.Context, id string) (MaterialSnapshot, error) {
+	return s.materials(ctx, report, id)
+}

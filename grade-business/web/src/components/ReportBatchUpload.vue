@@ -89,7 +89,7 @@ async function addFiles(files: File[], replaceId = '') {
   const added = files.map(file => {
     const replaceFile = file.size === 0 || file.size > reportImportMaxSize
     return { id: createRequestId(), file, checked: false, replaceFile,
-      error: replaceFile ? '文件为空或超过 20 MB，请替换。' : undefined }
+      error: replaceFile ? '文件为空或超过 200 MB，请替换。' : undefined }
   })
   if (replaceIndex >= 0) {
     if (editing.value === rowId) closeSearch()
@@ -312,7 +312,8 @@ watch(() => props.institution, () => {
         <h2>{{ regulatorUpload ? '报告文件' : single ? '上传报告文件' : '批量上传报告' }}</h2>
         <p class="muted">选择或拖入 PDF、DOCX 文件，按「单位名称+系统名称」命名，使用半角 +。</p>
       </div>
-      <input ref="fileInput" type="file" accept=".pdf,.docx" :multiple="!single" hidden @change="selectFiles" />
+      <input ref="fileInput" type="file" accept=".pdf,.docx" :multiple="!single"
+        hidden @change="selectFiles" />
       <button type="button" class="button primary" :disabled="busy" @click="openFiles()">选择报告</button>
     </section>
     <p v-if="error" class="form-message error-message" role="alert">{{ error }}</p>

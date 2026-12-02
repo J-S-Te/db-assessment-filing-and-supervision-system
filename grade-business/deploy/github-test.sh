@@ -237,19 +237,22 @@ restore_application() {
 }
 
 # 用途 备份并演练升级后迁移数据库，通过内外探针后切换当前发布记录。
-# 参数 依次为部署目录、ACR 摘要引用、Base64 编码的 Compose 配置。
+# 参数 依次为部署目录、ACR 摘要引用、Compose 配置、候选提交和已核对的线上提交。
 # 返回值 发布实际健康时成功，失败时返回非零。
 deploy_test() {
-  if [[ $# != 3 || "$1" != "$deploy_dir" || ! -d "$deploy_dir" ||
+  if [[ $# != 5 || "$1" != "$deploy_dir" || ! -d "$deploy_dir" ||
     ! -O "$deploy_dir" || ! -w "$deploy_dir" ||
     "$(realpath -e -- "$deploy_dir")" != "$deploy_dir" ]]; then
     echo '需要管理员预先创建由部署账号拥有的独立 /opt 目录。' >&2
     return 1
   fi
 
-  local image=$2 payload=$3 candidate previous='' previous_image='' database_release
+  local image=$2 payload=$3 revision=$4 expected_previous=$5
+  local candidate previous='' previous_image='' previous_revision=none database_release
+  local current_app review_enabled
   local digest=${image#"$image_repository@sha256:"}
-  valid_image_reference "$image" && [[ ${#payload} -le 16384 ]] || return 1
+  valid_image_reference "$image" &&
+    [[ ${#payload} -le 16384 && "$revision" =~ ^[0-9a-f]{40}$ ]] || return 1
   unset GRADE_TEST_APP_IMAGE GRADE_TEST_DB_PASSWORD
   [[ ! -L "$deploy_dir/.deploy.lock" ]] || return 1
   exec 9>>"$deploy_dir/.deploy.lock"
@@ -261,9 +264,18 @@ deploy_test() {
     previous=$(realpath -e -- "$deploy_dir/current")
     [[ "$previous" == "$deploy_dir/releases/"* && -f "$previous/compose.yaml" &&
       -f "$previous/image.env" ]] || return 1
+    previous_revision=$(cat -- "$previous/platform.revision") || return 1
+  fi
+  if [[ "$previous_revision" != "$expected_previous" ]]; then
+    echo '线上修订已变化，发布必须重新核对提交历史。' >&2
+    return 1
   fi
 
   docker pull "$image"
+  if [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" != "$revision" ]]; then
+    echo '候选镜像的来源提交与流水线提交不一致。' >&2
+    return 1
+  fi
   if ! run_release_smoke "$image" none false smoke-config; then
     echo '公网认证冒烟配置无效，发布已中止。' >&2
     return 1
@@ -272,6 +284,7 @@ deploy_test() {
   candidate=$(mktemp -d "$deploy_dir/releases/${digest:0:12}.XXXXXXXX")
   printf '%s' "$payload" | base64 --decode > "$candidate/compose.yaml"
   printf 'GRADE_TEST_APP_IMAGE=%s\n' "$image" > "$candidate/image.env"
+  printf '%s\n' "$revision" > "$candidate/platform.revision"
   compose_release "$candidate" config --quiet
   database_release=$candidate
   if [[ -n "$previous" ]]; then
@@ -279,6 +292,13 @@ deploy_test() {
       echo '无法确认实际运行的上一版应用镜像，发布已中止。' >&2
       return 1
     }
+    current_app=$(compose_release "$previous" ps -q app) || return 1
+    review_enabled=$(docker inspect --format '{{range .Config.Env}}{{if and (eq (index (split . "=") 0) "GRADE_BUSINESS_AI_REVIEW_CONFIG") (ne . "GRADE_BUSINESS_AI_REVIEW_CONFIG=")}}true{{end}}{{end}}' "$current_app") || return 1
+    if [[ "$review_enabled" == true ]] &&
+      ! compose_release "$candidate" run --rm -T --no-deps --pull never app report-review-config </dev/null; then
+      echo '候选镜像或 Compose 缺少可用的报告审核运行配置，已保留线上版本。' >&2
+      return 1
+    fi
     database_release=$previous
   else
     compose_release "$candidate" up --detach --wait --wait-timeout 90 postgres

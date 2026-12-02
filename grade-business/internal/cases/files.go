@@ -19,6 +19,8 @@ import (
 const (
 	maxDocumentSize = 20 << 20
 	maxPackageSize  = 200 << 20
+	// MaxReportPDFSize 是正式报告和独立审核原件共同使用的 PDF 字节上限。
+	MaxReportPDFSize = 200 << 20
 )
 
 var (
@@ -42,6 +44,19 @@ func attachmentExtension(name string) (string, error) {
 	}
 }
 
+// WriteReportPDF 用途：限量保存一份经过文档名、页头和尾标校验的报告 PDF。
+// 参数：file 是调用方控制的独占临时文件，name 是原文件名，source 提供原始字节。
+// 返回值：同步到磁盘的实际字节数，或格式、大小及存储错误。
+func WriteReportPDF(file *os.File, name string, source io.Reader) (int64, error) {
+	extension, err := attachmentExtension(name)
+	if err != nil || extension != ".pdf" {
+		return 0, ErrFileType
+	}
+	return writeValidatedFileWithPolicy(file, source, extension, func(file *os.File, _ string, size int64) error {
+		return checkInstitutionPDF(file, size)
+	}, MaxReportPDFSize)
+}
+
 // stageFile 限量写入并校验上传文件，然后赋予独立生成的存储标识。
 // 参数 directory 为受控附件目录，name 为显示文件名，source 为上传数据。
 // 返回值 临时登记的附件元数据，或文件校验及持久化错误。
@@ -55,6 +70,15 @@ func stageFile(directory, name string, source io.Reader) (attachmentRow, error) 
 func stageFileWithValidation(directory, name string, source io.Reader,
 	validate func(*os.File, string, int64) error,
 ) (attachmentRow, error) {
+	return stageFileWithLimit(directory, name, source, validate, 0)
+}
+
+// stageFileWithLimit 用途：限量暂存文件并执行调用方的材料校验。
+// 参数：directory、name、source 为目录、原文件名和文件流，validate 为校验器，limit 为字节上限。
+// 返回值：已暂存的材料或格式、大小及存储错误，limit 为零时按通用附件类型定上限。
+func stageFileWithLimit(directory, name string, source io.Reader,
+	validate func(*os.File, string, int64) error, limit int64,
+) (attachmentRow, error) {
 	extension, err := attachmentExtension(name)
 	if err != nil {
 		return attachmentRow{}, err
@@ -65,7 +89,7 @@ func stageFileWithValidation(directory, name string, source io.Reader,
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
-	size, err := writeValidatedFileWithPolicy(file, source, extension, validate)
+	size, err := writeValidatedFileWithPolicy(file, source, extension, validate, limit)
 	if err != nil {
 		return attachmentRow{}, err
 	}
@@ -82,18 +106,20 @@ func stageFileWithValidation(directory, name string, source io.Reader,
 // 参数 file 为临时材料，source 为上传数据，extension 为已验证的扩展名。
 // 返回值 已写入大小，或文件格式、体积及写入错误。
 func writeValidatedFile(file *os.File, source io.Reader, extension string) (int64, error) {
-	return writeValidatedFileWithPolicy(file, source, extension, checkFileContent)
+	return writeValidatedFileWithPolicy(file, source, extension, checkFileContent, 0)
 }
 
 // writeValidatedFileWithPolicy 限量写入材料，按调用方的文件规则验证后同步磁盘。
-// 参数 file、source、extension 为目标、内容流和后缀，validate 为实际校验方式。
+// 参数 file、source、extension 为目标、内容流和后缀，validate 为校验方式，limit 为字节上限，零表示沿用附件默认上限。
 // 返回值 文件字节数或体积、内容、存储错误。
 func writeValidatedFileWithPolicy(file *os.File, source io.Reader, extension string,
-	validate func(*os.File, string, int64) error,
+	validate func(*os.File, string, int64) error, limit int64,
 ) (int64, error) {
-	var limit int64 = maxDocumentSize
-	if extension == ".zip" {
-		limit = maxPackageSize
+	if limit == 0 {
+		limit = maxDocumentSize
+		if extension == ".zip" {
+			limit = maxPackageSize
+		}
 	}
 	size, err := io.Copy(file, io.LimitReader(source, limit+1))
 	if err != nil {

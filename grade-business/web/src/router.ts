@@ -14,6 +14,7 @@ function caseRoutes(kind: CaseKind): RouteRecordRaw[] {
     { path: '/' + kind, component: () => import('./views/CaseList.vue'), props: { kind }, meta },
     kind === 'reports'
       ? { path: '/reports/new', component: () => import('./views/RegulatorReportUpload.vue'),
+        beforeEnter: to => to.query.entry === 'ai-review' ? '/reports/review-upload' : true,
         meta: { ...meta, title: '批量上传测评报告' } }
       : { path: '/filings/new', component: view, props: { kind }, meta },
     { path: '/' + kind + '/:id', component: () => import('./views/CaseDetail.vue'), props: { kind }, meta },
@@ -68,9 +69,13 @@ export const router = createRouter({
     ...caseRoutes('filings'),
     { path: '/filings/:id/material-review', component: () => import('./views/FilingReview.vue'),
       props: true, meta: { section: 'filings', title: '材料审阅', standalone: true } },
-    // 智能审阅已并入平台审核工作台 /review/#issues；保留旧地址只为把已有链接转过去。
-    { path: '/reports/:id/ai-review', component: () => import('./views/ReportAiReviewRedirect.vue'),
-      props: true, meta: { section: 'reports', title: '问题与证据', standalone: true } },
+    { path: '/reports/:id/ai-review', component: () => import('./views/ReportAiReview.vue'),
+      props: true, meta: { section: 'reports', title: '智能报告审阅', standalone: true, fullscreenLayout: true } },
+    { path: '/reports/review-upload', component: () => import('./views/ReviewUpload.vue'),
+      meta: { section: 'reports', title: '上传审核报告', standalone: true, reviewUpload: true } },
+    { path: '/reports/review-upload/:id/ai-review', component: () => import('./views/ReportAiReview.vue'),
+      props: route => ({ id: route.params.id, uploaded: true }),
+      meta: { section: 'reports', title: '智能报告审阅', standalone: true, fullscreenLayout: true } },
     { path: '/filing-material-policy', component: () => import('./views/FilingMaterialPolicy.vue'),
       meta: { section: 'filing-material-policy', title: '备案材料规则' } },
     { path: '/filings/history-import', component: () => import('./views/FilingHistoryImport.vue'),
@@ -220,13 +225,15 @@ router.beforeEach(async to => {
   }
   if (actor.mustChangePassword) {
     if (to.path === '/account/password') return true
-    const redirect = to.path === '/login' && canVisit(actor, '/review')
-      ? reviewLoginDestination(to.query.redirect, to.hash)
+    const redirect = canVisit(actor, '/review')
+      ? reviewLoginDestination(to.path === '/login' ? to.query.redirect : to.fullPath, to.hash)
       : undefined
     return { path: '/account/password', query: { redirect } }
   }
   if (to.path === '/account/password') return true
-  if (!canVisit(actor, to.path)) {
+  if (!canVisit(actor, to.path) || (to.meta.reviewUpload && !actor.permissions.includes('admin.grade.case.edit')) ||
+    (to.path.endsWith('/ai-review') &&
+      !actor.permissions.includes('admin.grade.report.audit'))) {
     if (!publicPage) deniedRoute.value = to.path
     return actor.home
   }

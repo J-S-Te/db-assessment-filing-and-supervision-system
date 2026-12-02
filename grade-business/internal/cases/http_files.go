@@ -160,14 +160,19 @@ func (h endpoint) stageCaseMaterial(upload attachmentRow, source io.Reader, scop
 	if h.kind == filing && isFilingWordKind(upload.Kind) && strings.EqualFold(filepath.Ext(upload.FileName), ".doc") {
 		validator = validateLegacyFilingWord
 	}
+	var limit int64
+	if h.kind == report && upload.Kind == "report_file" && strings.EqualFold(filepath.Ext(upload.FileName), ".pdf") {
+		limit = MaxReportPDFSize
+	}
+	digest := sha256.New()
+	if scoped {
+		source = io.TeeReader(source, digest)
+	}
+	result, err := stageFileWithLimit(h.service.attachmentDir, upload.FileName, source, validator, limit)
 	if !scoped {
-		result, err := stageFileWithValidation(h.service.attachmentDir, upload.FileName, source, validator)
 		result.Kind = upload.Kind
 		return result, err
 	}
-	digest := sha256.New()
-	result, err := stageFileWithValidation(h.service.attachmentDir, upload.FileName,
-		io.TeeReader(source, digest), validator)
 	if upload.Kind == filingpolicy.DirectDocumentKind && errors.Is(err, ErrFileType) &&
 		!errors.Is(err, errLegacyFilingWord) {
 		err = errFilingDocumentType
@@ -250,4 +255,37 @@ func (h endpoint) downloadFromScope(w http.ResponseWriter, r *http.Request, inst
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, a.FileName, a.UploadedAt, file)
+}
+
+// reportPDFStream 在报告归属校验后提供给同源阅读器的原件分片。
+// 参数 w、r 为已由审核入口鉴权的响应及请求。
+// 返回值 无，GET 支持物理页所需的字节区间，HEAD 附带当前原件 SHA-256。
+func (h endpoint) reportPDFStream(w http.ResponseWriter, r *http.Request) {
+	file, attachment, err := h.service.OpenReportSource(r.Context(), r.PathValue("id"), r.PathValue("attachmentId"))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrReportFormat) {
+		err = ErrNotFound
+	}
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	defer file.Close()
+	if !strings.EqualFold(filepath.Ext(attachment.FileName), ".pdf") {
+		respondError(w, ErrNotFound)
+		return
+	}
+	if r.Method == http.MethodHead {
+		digest := sha256.New()
+		size, err := io.Copy(digest, io.LimitReader(file, attachment.Size+1))
+		if err != nil || size != attachment.Size {
+			respondError(w, ErrNotFound)
+			return
+		}
+		w.Header().Set("X-Report-SHA256", hex.EncodeToString(digest.Sum(nil)))
+	}
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", "inline")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, attachment.FileName, attachment.UploadedAt, file)
 }

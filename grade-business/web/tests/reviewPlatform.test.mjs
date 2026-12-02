@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import {
   casePath, attachmentPath, knowledgePath, reportQuery, knowledgeQuery, readPage,
-  readActor, readReport, reportOperations, readAttachments, readHistory, routeHref, parseRoute, pageMetrics,
+  readActor, readReport, reportOperations, canUploadReport, readAttachments, readHistory, routeHref, parseRoute, pageMetrics,
   escapeHTML, levelName, formatSize, formatDate, navigation, request,
 } from '../public/review/review-platform.mjs';
 const id = '00000000-0000-0000-0000-000000000001';
@@ -61,6 +62,29 @@ test('原平台办理仅显示会话许可且当前报告可执行的动作', ()
   assert.deepEqual(reportOperations(admin, returned), { edit: true, audit: false });
   assert.deepEqual(reportOperations(admin, { allowedActions: [] }), { edit: false, audit: false });
   assert.deepEqual(reportOperations(null, pending), { edit: false, audit: false });
+});
+test('工作台沿用测评管理的上传权限，审核权限单独不授予上传权限', () => {
+  const pages = ['/review', '/reports'];
+  const permissions = ['admin.grade.report.audit', 'admin.grade.case.edit'];
+  assert.equal(canUploadReport({ pages, permissions }), true);
+  assert.equal(canUploadReport({ pages, permissions: ['admin.grade.report.audit'] }), false);
+  assert.equal(canUploadReport({ pages: ['/review'], permissions }), false);
+  assert.equal(canUploadReport(null), false);
+});
+test('审核页面不再显示预设的服务停用提示', async () => {
+  for (const path of ['../public/review/review-platform.mjs', '../src/views/ReportAiReview.vue']) {
+    const source = await readFile(new URL(path, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /未启用|尚未配置|审核服务启用后/u, path);
+  }
+});
+test('审核工作台的上传按钮进入独立 PDF 入口', async () => {
+  const workbench = await readFile(new URL('../public/review/review-platform.mjs', import.meta.url), 'utf8');
+  const upload = await readFile(new URL('../src/views/ReviewUpload.vue', import.meta.url), 'utf8');
+  assert.match(workbench, /reviewUploadPath = '\/reports\/review-upload'/);
+  assert.doesNotMatch(workbench, /reports\/new\?entry=ai-review/);
+  assert.match(upload, /type="file" accept="\.pdf,application\/pdf"/);
+  assert.match(upload, /api<Attachment>\('\/ai-review\/uploads'/);
+  assert.doesNotMatch(upload, /import-matches|import-drafts|filingId/);
 });
 test('办理记录沿用平台字段，拒绝错误时间和错误正文类型', () => {
   assert.deepEqual(readHistory({ items: [] }), []);
