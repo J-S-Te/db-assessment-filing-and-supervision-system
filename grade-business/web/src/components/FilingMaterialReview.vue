@@ -1,20 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
-import { Download, ListChecks, Quote, RefreshCw } from '@lucide/vue'
+import { ListChecks, Quote, RefreshCw } from '@lucide/vue'
 import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { filingAuditScopeLabels, formatTime } from '../lib/domain'
 import type { Attachment, FilingMaterialReview, FilingReviewItem, FilingReviewStatus,
   FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
 import { canPreviewWord, reviewRows, wordEvidenceTarget, wordParagraphKey,
   type WordEvidenceTarget } from '../lib/filingReviewEvidence'
-import { filingReviewCSV, filingReviewCSVName } from '../lib/filingReviewExport'
 import FilingReviewDocument from './FilingReviewDocument.vue'
 import FilingReviewMessage from './FilingReviewMessage.vue'
 
 const props = defineProps<{
   path: string; revision: string; attachments: Attachment[]
-  record: { number: string; systemName: string; organizationName: string }
   checks?: FilingRuleCheck[]; source?: 'deepseek' | 'local_rules'
 }>()
 const emit = defineEmits<{ refresh: [] }>()
@@ -223,25 +221,6 @@ function updateHighlights() {
   if (linkedAnchors.value.size !== anchors.size || [...anchors].some(key => !linkedAnchors.value.has(key))) {
     linkedAnchors.value = anchors
   }
-}
-
-/**
- * 用途 下载当前材料版本的整份备案审核记录。
- * 参数 无，读取当前授权页面上的已保存意见及预审结论。
- * 返回值 无，浏览器发起 CSV 下载。
- */
-function downloadReview() {
-  if (!form.value || pendingMaterial.value || loading.value || saving.value) return
-  const content = filingReviewCSV({
-    ...props.record, materialRevision: form.value.materialRevision, items: form.value.items,
-    checks: checks.value, source: props.source,
-  })
-  const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = filingReviewCSVName(props.record.number)
-  link.click()
-  window.setTimeout(() => URL.revokeObjectURL(url), 30000)
 }
 
 /**
@@ -499,14 +478,9 @@ onBeforeUnmount(() => {
               </p>
             </div>
           </div>
-          <div v-if="form" class="review-toolbar-actions">
-            <button type="button" class="button neutral small" :disabled="loading || saving || Boolean(pendingMaterial)"
-              title="下载当前材料版本的已保存审核意见及预审依据"
-              @click="downloadReview"><Download :size="15" aria-hidden="true" />下载审核记录</button>
-            <div v-if="activeAttachment" class="review-scope" role="group" aria-label="批注范围">
-              <button type="button" :aria-pressed="!showAll" @click="changeScope(false)">当前附件</button>
-              <button type="button" :aria-pressed="showAll" @click="changeScope(true)">全部审核项</button>
-            </div>
+          <div v-if="form && activeAttachment" class="review-scope" role="group" aria-label="批注范围">
+            <button type="button" :aria-pressed="!showAll" @click="changeScope(false)">当前附件</button>
+            <button type="button" :aria-pressed="showAll" @click="changeScope(true)">全部审核项</button>
           </div>
         </header>
         <div ref="commentPane" class="review-scroll" data-review-scroll tabindex="0" aria-label="逐项审核批注">
@@ -623,10 +597,9 @@ onBeforeUnmount(() => {
 .review-workspace { position: relative; display: grid; align-items: start; gap: 1.35rem; }
 .review-comments { min-width: 0; border: 1px solid var(--review-border); border-radius: 14px;
   background: #eef4fb; overflow: hidden; box-shadow: 0 6px 18px #1734590d; }
-.review-toolbar, .review-toolbar-title, .review-toolbar-actions { display: flex; align-items: center; gap: .65rem; }
+.review-toolbar, .review-toolbar-title { display: flex; align-items: center; gap: .65rem; }
 .review-toolbar { justify-content: space-between; flex-wrap: wrap; min-height: var(--review-toolbar-height);
   padding: .6rem .9rem; background: var(--review-panel); border-bottom: 1px solid var(--review-border); }
-.review-toolbar-actions { flex-wrap: wrap; }
 .review-toolbar-title > svg { color: var(--review-accent); flex: none; }
 .review-toolbar h3, .review-toolbar p { margin: 0; }
 .review-toolbar h3 { font-size: 1rem; }
