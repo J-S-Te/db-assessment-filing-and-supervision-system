@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"grade-business/internal/access"
+	"grade-business/internal/aireview"
 	"grade-business/internal/alerts"
 	"grade-business/internal/app"
 	"grade-business/internal/archives"
@@ -58,12 +59,15 @@ type settings struct {
 	filingAI                                    *filingaudit.DeepSeek
 	accessOptions                               access.Options
 	skipMigrations                              bool
+	reportAI                                    *aireview.CLIEngine
+	reviewRoot                                  string
 }
 
 type runtimeServices struct {
-	extractor *reportextract.Service
-	observer  *operability.Observer
-	protector *privacy.Protector
+	extractor    *reportextract.Service
+	observer     *operability.Observer
+	protector    *privacy.Protector
+	reportReview *aireview.Service
 }
 
 // main 启动管理端业务服务，可使用本机回环或经配置的服务器内网地址。
@@ -95,6 +99,15 @@ func runManager(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "migrate":
 		return migrateDatabase(ctx)
+	case "report-review-config":
+		engine, err := aireview.LoadEngine(os.Getenv("GRADE_BUSINESS_AI_REVIEW_CONFIG"))
+		if err != nil {
+			return err
+		}
+		if engine == nil {
+			return errors.New("请配置报告审核运行器")
+		}
+		return nil
 	case "encrypt-personal-data":
 		return encryptPersonalData(ctx)
 	case "smoke", "smoke-config":
@@ -224,6 +237,11 @@ func loadSettings() (settings, error) {
 	}
 	cfg.filingAI, err = filingaudit.LoadDeepSeek(os.Getenv("GRADE_BUSINESS_FILING_AI_CONFIG"),
 		os.Getenv("DEEPSEEK_API_KEY"))
+	if err != nil {
+		return cfg, err
+	}
+	cfg.reviewRoot = env("GRADE_BUSINESS_AI_REVIEW_DIR", filepath.Join(cfg.attachments, ".ai-review"))
+	cfg.reportAI, err = aireview.LoadEngine(os.Getenv("GRADE_BUSINESS_AI_REVIEW_CONFIG"))
 	return cfg, err
 }
 
@@ -303,6 +321,14 @@ func serve(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return errors.New("业务材料存储初始化失败")
 	}
+	var reportEngine aireview.Engine
+	if cfg.reportAI != nil {
+		reportEngine = cfg.reportAI
+	}
+	reportReview, err := aireview.New(pool, records, reportEngine, cfg.reviewRoot)
+	if err != nil {
+		return errors.New("报告审核存储初始化失败")
+	}
 	pages, err := app.Frontend(os.DirFS(cfg.assets))
 	if err != nil {
 		return errors.New("请先构建前端产物，确认 GRADE_BUSINESS_WEB_DIR")
@@ -314,6 +340,7 @@ func serve(ctx context.Context, cfg settings) error {
 	}
 	runtime := runtimeServices{
 		extractor: reportextract.New(pool, records, cfg.operator), observer: operability.New(), protector: protector,
+		reportReview: reportReview,
 	}
 	handler := routes(cfg, pool, records, checks, pages, runtime)
 	worker, cancelWorker := context.WithCancel(ctx)
@@ -324,6 +351,7 @@ func serve(ctx context.Context, cfg settings) error {
 	}()
 	workers.Go(func() { checks.Run(worker) })
 	workers.Go(func() { runtime.extractor.Run(worker) })
+	workers.Go(func() { reportReview.Run(worker) })
 	workers.Go(func() { runtime.observer.Run(worker, pool) })
 	localAlerts := alerts.NewWithRuleWindows(pool, "本地预警任务", alerts.RuleWindows{
 		InitialDays: cfg.reviewWindows.FilingDays, FinalDays: cfg.reviewWindows.FilingFinalDays,
@@ -456,6 +484,11 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	ledger.RegisterWorkbench(mux)
 	ledger.RegisterOperator(mux)
 	ledger.RegisterInstitution(mux)
+	reportReview := runtime.reportReview
+	if reportReview == nil {
+		reportReview, _ = aireview.New(pool, records, nil, "")
+	}
+	reportReview.Register(mux)
 	runtime.extractor.Register(mux)
 	reporthistory.NewWithAttachments(pool, records, cfg.operator).Register(mux)
 	compliance.New(pool, cfg.operator).Register(mux)

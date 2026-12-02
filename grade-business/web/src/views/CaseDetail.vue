@@ -46,6 +46,7 @@ const filingSections = [
 const reportTab = ref<'overview' | 'compliance' | 'comparison' | 'result' | 'history'>('overview')
 const attachmentPage = shallowRef<CaseAttachmentPage>({ items: [] })
 const attachments = computed(() => attachmentPage.value.items)
+const hasReviewPDF = computed(() => attachments.value.some(file => file.kind === 'report_file' && /\.pdf$/i.test(file.fileName)))
 const history = shallowRef<Review[]>([])
 const loading = ref(false)
 const attachmentsLoading = ref(false)
@@ -331,10 +332,10 @@ onBeforeUnmount(() => {
             <p>{{ numberLabel }} <span class="code">{{ record.number || numberPlaceholder }}</span></p>
           </div>
           <div v-if="canEditCase || canReviewCase" class="page-actions">
+            <RouterLink v-if="kind === 'reports' && canReviewCase && hasReviewPDF" class="button neutral"
+              :to="path + '/ai-review'">智能对照审阅</RouterLink>
             <template v-if="canEditCase">
             <BusinessReceiptDialog v-if="kind === 'filings'" resource="filings" :record-id="record.id" />
-            <a v-if="kind === 'reports'" class="button neutral"
-              :href="'/review/#issues?report=' + record.id">智能对照审阅</a>
             <RouterLink v-if="kind === 'reports' && record.status === 'approved'" class="button neutral"
               :to="{ path: '/material-expiries', query: { reportId: record.id } }">测评材料有效期</RouterLink>
             <RouterLink v-if="kind === 'filings' && record.status === 'approved' && !record.cancelledAt"

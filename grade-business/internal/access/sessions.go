@@ -348,3 +348,17 @@ func (s *Service) replacePassword(ctx context.Context, id string, input password
 	}
 	return tx.Commit(ctx)
 }
+
+// ReviewTaskContext 用途：为已明确提交的报告后台任务重新核验发起人当前权限。
+// 参数：ctx 为任务上下文；id 只能来自已鉴权任务保存的发起人标识。
+// 返回值：绑定当前账号和辖区的内部上下文，账号停用、改密待办或角色撤销时拒绝。
+// 约束：不签发浏览器会话，不开放身份断言接口；会话退出不自动撤销已提交任务。
+func (s *Service) ReviewTaskContext(ctx context.Context, id string) (context.Context, error) {
+	var actor Principal
+	err := s.db.QueryRow(ctx, "SELECT "+principalFields+" FROM access_accounts a"+principalJoin+
+		" WHERE a.id=$1 AND "+loginEligible+" AND NOT a.must_change_password AND a.role_code IN ('ROLE_SYS_ADMIN','ROLE_REGULATOR')", id).Scan(fields(&actor)...)
+	if err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, principalKey{}, actor), nil
+}

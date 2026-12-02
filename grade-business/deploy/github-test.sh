@@ -134,20 +134,22 @@ restore_application() {
 }
 
 # 用途 安全拉取候选镜像、备份现有数据库并切换测试环境应用。
-# 参数 依次为部署目录、ACR 摘要引用、Base64 编码的 Compose 配置。
+# 参数 依次为部署目录、ACR 摘要引用、Compose 配置、候选提交和已核对的线上提交。
 # 返回值 发布实际健康时成功，失败时返回非零。
 deploy_test() {
-  if [[ $# != 3 || "$1" != "$deploy_dir" || ! -d "$deploy_dir" ||
+  if [[ $# != 5 || "$1" != "$deploy_dir" || ! -d "$deploy_dir" ||
     ! -O "$deploy_dir" || ! -w "$deploy_dir" ||
     "$(realpath -e -- "$deploy_dir")" != "$deploy_dir" ]]; then
     echo '需要管理员预先创建由部署账号拥有的独立 /opt 目录。' >&2
     return 1
   fi
 
-  local image=$2 payload=$3 candidate previous=''
+  local image=$2 payload=$3 revision=$4 expected_previous=$5 candidate previous=''
+  local previous_revision=none current_app review_enabled=false
   local digest=${image#"$image_repository@sha256:"}
   [[ "$image" == "$image_repository@sha256:$digest" &&
-    "$digest" =~ ^[0-9a-f]{64}$ && ${#payload} -le 16384 ]] || return 1
+    "$digest" =~ ^[0-9a-f]{64}$ && ${#payload} -le 16384 &&
+    "$revision" =~ ^[0-9a-f]{40}$ ]] || return 1
   unset GRADE_TEST_APP_IMAGE GRADE_TEST_DB_PASSWORD
   [[ ! -L "$deploy_dir/.deploy.lock" ]] || return 1
   exec 9>>"$deploy_dir/.deploy.lock"
@@ -159,14 +161,35 @@ deploy_test() {
     previous=$(realpath -e -- "$deploy_dir/current")
     [[ "$previous" == "$deploy_dir/releases/"* && -f "$previous/compose.yaml" &&
       -f "$previous/image.env" ]] || return 1
+    previous_revision=$(cat -- "$previous/platform.revision") || return 1
+  fi
+  if [[ "$previous_revision" != "$expected_previous" ]]; then
+    echo '线上修订已变化，发布必须重新核对提交历史。' >&2
+    return 1
   fi
 
+  if [[ -n "$previous" ]]; then
+    current_app=$(compose_release "$previous" ps --all -q app) || return 1
+    if [[ -n "$current_app" ]]; then
+      review_enabled=$(docker inspect --format '{{range .Config.Env}}{{if and (eq (index (split . "=") 0) "GRADE_BUSINESS_AI_REVIEW_CONFIG") (ne . "GRADE_BUSINESS_AI_REVIEW_CONFIG=")}}true{{end}}{{end}}' "$current_app") || return 1
+    fi
+  fi
   docker pull "$image"
+  if [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" != "$revision" ]]; then
+    echo '候选镜像的来源提交与流水线提交不一致。' >&2
+    return 1
+  fi
   prepare_database_config
   candidate=$(mktemp -d "$deploy_dir/releases/${digest:0:12}.XXXXXXXX")
   printf '%s' "$payload" | base64 --decode > "$candidate/compose.yaml"
   printf 'GRADE_TEST_APP_IMAGE=%s\n' "$image" > "$candidate/image.env"
+  printf '%s\n' "$revision" > "$candidate/platform.revision"
   compose_release "$candidate" config --quiet
+  if [[ "$review_enabled" == true ]] &&
+    ! compose_release "$candidate" run --rm -T --no-deps --pull never app report-review-config </dev/null; then
+    echo '候选镜像或 Compose 缺少可用的报告审核运行配置，已保留线上版本。' >&2
+    return 1
+  fi
   if [[ -n "$previous" ]]; then
     backup_database "$previous"
   fi

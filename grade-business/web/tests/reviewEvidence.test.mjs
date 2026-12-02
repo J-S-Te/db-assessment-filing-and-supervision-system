@@ -9,7 +9,7 @@ test('报告详情的智能对照审阅入口保留当前报告标识', () => {
   assert.equal(typeof platform.evidenceEntry, 'function', '缺少报告详情审阅入口')
   const entry = platform.evidenceEntry(reportID)
   assert.match(entry, /智能对照审阅/)
-  assert.match(entry, /href="#issues\?report=12345678-1234-4234-8234-123456789abc"/)
+  assert.match(entry, /href="\/reports\/12345678-1234-4234-8234-123456789abc\/ai-review"/)
   assert.throws(() => platform.evidenceEntry('无效报告'))
 })
 

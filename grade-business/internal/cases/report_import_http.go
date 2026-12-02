@@ -104,7 +104,7 @@ func (s *Service) reportImportHTTP(sendForReview bool) http.HandlerFunc {
 // 参数 w、r 为响应和限量表单，institution 为空时接收监管备案关联，sendForReview 表示是否送审。
 // 返回值 无，成功提供办理回执或返回可逐行处理的错误。
 func (s *Service) createReportImportHTTP(w http.ResponseWriter, r *http.Request, institution string, sendForReview bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxDocumentSize+(64<<10))
+	r.Body = http.MaxBytesReader(w, r.Body, MaxReportPDFSize+(64<<10))
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
 		var limit *http.MaxBytesError
 		if errors.As(err, &limit) {
@@ -129,7 +129,7 @@ func (s *Service) createReportImportHTTP(w http.ResponseWriter, r *http.Request,
 		respondError(w, errReportImportName)
 		return
 	}
-	if part.Size == 0 || part.Size > maxDocumentSize {
+	if part.Size == 0 || part.Size > MaxReportPDFSize {
 		respondError(w, ErrFileSize)
 		return
 	}

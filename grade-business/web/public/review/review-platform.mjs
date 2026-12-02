@@ -18,6 +18,7 @@ const navigationGroups = [
 ];
 const reportAuditPermission = 'admin.grade.report.audit';
 const caseEditPermission = 'admin.grade.case.edit';
+const reviewUploadPath = '/reports/review-upload';
 const roleLabels = { ROLE_SYS_ADMIN: '系统管理员', ROLE_REGULATOR: '监管员' };
 const reportTabs = [['overview', '报告信息'], ['materials', '报告材料'], ['events', '办理记录']];
 const actionNames = { create: '创建报告', edit: '编辑报告', submit: '提交审核', approve: '审核通过', return_for_correction: '退回补正', withdraw: '撤回', initial_approve: '初审通过', final_approve: '终审通过' };
@@ -107,6 +108,12 @@ export function reportOperations(actor, report) {
       actions.some(action => action === 'approve' || action === 'return_for_correction'),
   };
 }
+// 用途 按平台权限判断工作台是否可以打开报告上传。
+// 参数 actor 为已验证的平台会话。
+// 返回值 具备测评管理入口和写权限时为真。
+export function canUploadReport(actor) {
+  return Boolean(actor?.pages?.includes('/reports') && actor.permissions?.includes(caseEditPermission));
+}
 export function readAttachments(value) {
   const page = readPage(value);
   for (const item of page.items) {
@@ -130,7 +137,7 @@ export function routeHref(name, reportID = '') {
 // 参数 reportID 为当前已授权报告的 UUID。
 // 返回值 带报告上下文的站内链接 HTML。
 export function evidenceEntry(reportID) {
-  return link('智能对照审阅', routeHref('issues', reportID), true);
+  return link('智能对照审阅', casePath(reportID) + '/ai-review', true);
 }
 
 export function parseRoute(hash = '') {
@@ -237,6 +244,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   const heading = (title, subtitle, actions = '') => `<div class="page-heading"><div><h1>${escapeHTML(title)}</h1><p class="muted">${escapeHTML(subtitle)}</p></div>${actions ? `<div class="button-row">${actions}</div>` : ''}</div>`;
   const errorBox = key => state.errors[key] ? `<div class="m8-section-error" role="alert"><strong>暂时无法读取</strong><p>${escapeHTML(state.errors[key])}</p><button type="button" class="button" data-refresh>重试</button></div>` : '';
   const readySelection = () => Boolean(state.report && !state.errors.report);
+  const uploadEntry = () => canUploadReport(state.actor) ? link('上传报告', reviewUploadPath, true) : '';
   // 用途 根据当前报告可用动作提供原平台办理或详情入口。
   // 参数 无，读取已验证的会话和当前报告。
   // 返回值 指向原平台报告详情的入口。
@@ -290,9 +298,9 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     const stats = state.reports ? pageMetrics(state.reports) : null;
     const cards = [ ['当前页报告', stats?.total, '当前查询返回条数', 'file'], ['待初审', stats?.initial, '当前页 · 平台办理', 'scan'], ['待终审', stats?.final, '当前页 · 平台办理', 'user'], ['已通过', stats?.approved, '当前页 · 平台办理', 'shield'] ];
     return heading('报告审核工作台', '从报告材料到问题证据，在同一工作空间查看与追溯。', link('查看报告材料', href('upload'), true)) +
-      `<section class="hero m8-hero"><div class="hero-main"><div class="hero-icon">${icon('scan')}</div><div><span class="eyebrow">报告质量审核</span><h2>${readySelection() ? value(state.report.systemName) : '每一条审核意见，都从证据出发'}</h2><p>原平台会话 · 辖区范围读取 · 原文与结果分别留痕</p></div></div>${link(readySelection() ? '进入当前报告' : '选择审核报告', readySelection() ? href('execution') : '#reports')}</section>` +
+      `<section class="hero m8-hero"><div class="hero-main"><div class="hero-icon">${icon('scan')}</div><div><span class="eyebrow">报告质量审核</span><h2>${readySelection() ? value(state.report.systemName) : '每一条审核意见，都从证据出发'}</h2><p>原平台会话 · 辖区范围读取 · 原文与结果分别留痕</p></div></div><div class="button-row">${uploadEntry() || (!readySelection() ? link('查看报告目录', '#reports') : '')}${readySelection() ? link('进入当前报告', href('execution')) : ''}</div></section>` +
       `<div class="stats-grid">${cards.map(([title, count, text, name]) => metric(title, count ?? '—', text, name)).join('')}</div>` +
-      `<div class="content-grid"><section class="panel"><div class="panel-heading"><h2>报告目录</h2>${link('全部报告', '#reports')}</div><p class="m8-panel-note">仅展示当前查询页，不代表全辖区报告总数。</p>${errorBox('reports') || (state.reports ? reportTable(state.reports.slice(0, 5), true) : empty('正在读取报告', '按平台账号范围加载报告目录…'))}</section><div class="side-stack">${panel('审核服务', `<dl class="m8-definition"><div><dt>AI 任务</dt><dd>${badge('未启用')}</dd></div><div><dt>机器发现</dt><dd>—</dd></div><div><dt>覆盖情况</dt><dd>待获取</dd></div></dl><p class="muted">未获取结果不代表未发现问题，也不代表审核通过。</p>${link('查看任务工作区', href('execution'))}`)}${panel('工作入口', `<div class="m8-shortcuts">${link('问题与证据', href('issues'))}${link('人工复核', href('review'))}${link('规则与依据', href('rules'))}${link('用户与权限', href('permissions'))}</div>`)}</div></div>`;
+      `<div class="content-grid"><section class="panel"><div class="panel-heading"><h2>报告目录</h2>${link('全部报告', '#reports')}</div><p class="m8-panel-note">仅展示当前查询页，不代表全辖区报告总数。</p>${errorBox('reports') || (state.reports ? reportTable(state.reports.slice(0, 5), true) : empty('正在读取报告', '按平台账号范围加载报告目录…'))}</section><div class="side-stack">${panel('工作入口', `<div class="m8-shortcuts">${link('审核执行', href('execution'))}${link('问题与证据', href('issues'))}${link('人工复核', href('review'))}${link('规则与依据', href('rules'))}${link('用户与权限', href('permissions'))}</div>`)}</div></div>`;
   }
   function metadata() {
     const report = state.report;
@@ -326,7 +334,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   function timeline() {
     if (state.errors.events) return errorBox('events');
     if (state.events === null) return empty('正在读取办理记录', '读取原平台已保存的审核留痕…', '', 'history');
-    if (!state.events.length) return empty('暂无办理记录', '此报告尚无平台保存的办理事件；AI 调用记录仍待获取。', '', 'history');
+    if (!state.events.length) return empty('暂无办理记录', '此报告尚无平台保存的办理事件。', '', 'history');
     return `<ol class="m8-timeline">${state.events.map(event => `<li><div class="m8-timeline-dot"></div><div class="m8-timeline-top"><strong>${value(actionNames[event.action] || event.action)}</strong><time>${formatDate(event.occurredAt)}</time></div><p>${value(event.operator)} · ${value(statusNames[event.fromStatus] || event.fromStatus)} → ${value(statusNames[event.toStatus] || event.toStatus)}</p>${event.comment ? `<blockquote>${escapeHTML(event.comment)}</blockquote>` : ''}</li>`).join('')}</ol>`;
   }
   // 用途 在宽屏详情栏或窄屏独立视图呈现所选报告。
@@ -366,12 +374,9 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       }).join('')}</div>
       <div class="panel-body m8-tab-content${tab === 'materials' ? ' m8-material-tab' : ''}" id="m8-report-tab-panel"
         role="tabpanel" tabindex="0" aria-labelledby="m8-report-tab-${tab}">${body}</div>
-      <div class="m8-report-service">
-        <div><strong>AI 审核服务未启用</strong><p>审核任务与机器结果待获取</p></div>
-        <a class="text-button" href="${href('execution')}">查看审核执行 <span aria-hidden="true">→</span></a>
-      </div>
       <div class="m8-detail-actions">
         ${evidenceEntry(report.id)}
+        <a class="text-button" href="${href('execution')}">查看审核执行</a>
         <a class="text-button" href="${href('results')}">结果总览</a><a class="text-button" href="${href('review')}">人工复核</a>
       </div>`;
   }
@@ -411,10 +416,11 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   function upload() {
     const canEdit = reportOperations(state.actor, state.report).edit;
     const maintain = canEdit ? link('补充或维护材料', casePath(state.report.id)) : '';
-    return heading('报告接入', '使用平台已登记的报告和材料，保持报告归属与版本可追溯。') +
-      `<div class="m8-process"><div class="m8-process-step"><b>01</b><span>选择报告<small>平台授权范围</small></span></div><div class="m8-process-step"><b>02</b><span>核对材料<small>沿用原件归属</small></span></div><div class="m8-process-step"><b>03</b><span>进入审核<small>服务启用后执行</small></span></div></div>` +
-      (readySelection() ? selectedCard() + panel('已登记的报告材料', attachments(), maintain) + `<div class="section-gap">${panel('接入信息', metadata())}</div>` : panel('选择已登记报告', selectionPrompt())) +
-      `<div class="section-gap">${note('材料上传、替换和报告登记继续在原平台完成。M8 读取已登记材料，不额外复制报告或生成审核结果。')}</div>`;
+    const subtitle = canUploadReport(state.actor)
+      ? '上传一份 PDF 原件，上传后直接进入智能审阅。'
+      : '查看当前权限范围内已登记的报告材料。';
+    return heading('报告接入', subtitle, uploadEntry()) +
+      (readySelection() ? selectedCard() + panel('已登记的报告材料', attachments(), maintain) + `<div class="section-gap">${panel('接入信息', metadata())}</div>` : panel('已登记报告', selectionPrompt()));
   }
   // 用途 统一四个审核页面的标题、报告信息和未选择状态。
   // 参数 title 和 subtitle 为页标题和说明，body 为工作区渲染函数，actions 为标题操作区。
@@ -458,49 +464,19 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       <div class="panel-body m8-tab-content" role="tabpanel" id="${panelID}"
         aria-labelledby="m8-${type}-tab-${current}" tabindex="0">${content}</div>`;
   }
-  // 用途 展示审核执行的报告输入、任务状态和执行记录。
-  // 参数 无，读取当前报告及材料状态。
-  // 返回值 审核执行工作区 HTML。
+  // 用途 从审核执行导航进入所选报告的正式审核页面。
+  // 参数 无，报告上下文来自当前导航。
+  // 返回值 报告选择提示或正式审核入口。
   function execution() {
-    return workflowPage('审核执行', '核对报告材料，查看审核任务与执行记录。', () => {
-      const inputs = workflowFacts([
-        ['报告归属', '已读取'], ['已登记材料', workflowMaterialCount()],
-        ['解析与审核', '服务未启用'], ['审核结果', '待获取'],
-      ]);
-      const task = `<div class="m8-workflow-notice">
-          ${icon('shield')}<p id="task-unavailable">AI 审核服务尚未启用。启用后可创建审核任务。</p>
-        </div>
-        ${workflowFacts([['运行标识', '待生成'], ['审核范围', '待任务确认']])}
-        <div class="button-row">
-          ${link('核对材料', href('upload'), true)}
-          <button type="button" class="button" disabled
-            aria-describedby="task-unavailable">开始审核</button>
-        </div>`;
-      const coverage = workflowFacts([
-        ['已执行实例', '待获取'], ['未执行实例', '待获取'],
-        ['模型调用', '待获取'], ['执行覆盖', '待获取'],
-      ]);
-      const log = empty('尚无可读取的任务日志', '任务启动后可查看运行回执。', '', 'history');
-      return `<div class="m8-workflow-stack">
-        ${panel('审核准备', inputs + errorBox('files'))}
-        <div class="m8-workflow-grid">
-          ${panel('审核任务', task, badge('未启用'))}
-          ${panel('执行与覆盖', coverage)}
-        </div>
-        ${panel('任务日志', log)}
-      </div>`;
-    });
+    return workflowPage('审核执行', '选择报告后可查看原件和审核任务。', () =>
+      panel('审核任务', evidenceEntry(selectedID())));
   }
   // 用途 分别展示机器审核结果和平台办理结果。
   // 参数 无，读取当前报告、页签和办理记录。
   // 返回值 结果总览工作区 HTML。
   function results() {
     return workflowPage('结果总览', '查看 AI 审核结果与平台办理记录。', () => {
-      const ai = workflowFacts([
-        ['机器发现', '待获取'], ['解析缺口', '待获取'],
-        ['未执行实例', '待获取'], ['运行标识', '待获取'],
-      ]) + empty('尚无可读取的 AI 审核结果', '审核结果可用后可查看逐项结论与来源证据。',
-        link('查看审核任务', href('execution')), 'chart');
+      const ai = link('查看问题与原件', href('issues'), true);
       const platform = workflowFacts([
         ['平台办理状态', statusBadge(state.report.status)],
         ['报告版本', value(state.report.version)],
@@ -532,20 +508,18 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
         ['当前办理状态', statusBadge(report.status)], ['业务版本', value(report.version)],
         ['已登记材料', workflowMaterialCount()],
       ]) + errorBox('files') + platformReportLink();
-      const findings = empty('待正式审核结果', '机器发现可用后可逐项核对。',
-        link('查看问题与证据', href('issues')), 'user');
       return `<div class="m8-workflow-grid">
         <div class="m8-workflow-stack">
           ${panel('平台办理信息', handling)}
           ${panel('已保存的办理记录', timeline())}
         </div>
-        ${panel('机器发现复核', findings, badge('待获取'))}
+        ${panel('机器发现复核', link('查看问题与证据', href('issues')))}
       </div>`;
     });
   }
   function history() {
     const audit = state.actor?.pages?.includes('/audit') ? link('平台系统审计', '/audit') : '';
-    return heading('操作记录', '查看当前报告在原平台保存的办理留痕；不将页面点击当作持久化审计。', audit) + selectedCard() + panel('报告办理记录', readySelection() ? timeline() : selectionPrompt()) + `<div class="section-gap">${panel('AI 运行与调用记录', empty('尚无可读取的运行记录', '运行、调用回执及重审版本将在审核服务启用后展示。', link('查看任务状态', href('execution')), 'history'))}</div>`;
+    return heading('操作记录', '查看当前报告在原平台保存的办理留痕；不将页面点击当作持久化审计。', audit) + selectedCard() + panel('报告办理记录', readySelection() ? timeline() : selectionPrompt());
   }
   // 用途 展示按平台会话授权读取的知识条目。
   // 参数 无，数据来自主系统知识库接口。
@@ -805,6 +779,10 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     const previous = state.route;
     try { state.route = parseRoute(location.hash); }
     catch (error) { state.route = { name: 'reports', reportID: '' }; fatal(error); return; }
+    if (state.route.reportID && ['issues', 'execution'].includes(state.route.name)) {
+      location.replace(casePath(state.route.reportID) + '/ai-review');
+      return;
+    }
     const fromList = previous.name === 'reports' && !previous.reportID;
     const fromDetail = previous.name === 'reports' && Boolean(previous.reportID);
     const inReports = state.route.name === 'reports';

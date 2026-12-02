@@ -42,9 +42,29 @@ const reportAuditRoute = "/reports/{id}/review-actions"
 const reportAuditPattern = "POST /api/v1" + reportAuditRoute
 const reportAuditPermission = "admin.grade.report.audit"
 
-// isAIReviewPattern 仅匹配固定的审核入口与只读会话接口。
+// isAIReviewPattern 仅匹配固定的审核入口、任务及结果接口。
 func isAIReviewPattern(pattern string) bool {
-	return pattern == aiReviewContextPattern || pattern == "GET /review/{$}" || pattern == "GET /review/{asset...}" || pattern == "GET /review"
+	switch pattern {
+	case aiReviewContextPattern, "GET /api/v1/reports/{id}/attachments/{attachmentId}/pdf-stream",
+		"GET /api/v1/ai-review/uploads/{id}", "GET /api/v1/ai-review/uploads/{id}/pdf",
+		"GET /api/v1/reports/{id}/ai-review/runs/latest",
+		"GET /api/v1/reports/{id}/ai-review/runs/{runId}/page-view", "GET /review/{$}", "GET /review/{asset...}", "GET /review",
+		"GET /api/v1/ai-review/capabilities",
+		"GET /api/v1/reports/{id}/ai-review/runs", "POST /api/v1/reports/{id}/ai-review/runs",
+		"GET /api/v1/reports/{id}/ai-review/runs/{runId}",
+		"POST /api/v1/reports/{id}/ai-review/runs/{runId}/cancel",
+		"POST /api/v1/reports/{id}/ai-review/runs/{runId}/decisions",
+		"GET /api/v1/reports/{id}/ai-review/runs/{runId}/result",
+		"GET /api/v1/reports/{id}/ai-review/runs/{runId}/findings",
+		"GET /api/v1/reports/{id}/ai-review/runs/{runId}/checks",
+		"GET /api/v1/reports/{id}/ai-review/runs/{runId}/gaps",
+		"GET /api/v1/reports/{id}/ai-review/runs/{runId}/evidence/{sourceId}",
+		"GET /api/v1/reports/{id}/ai-review/runs/{runId}/original",
+		"GET /api/v1/reports/{id}/ai-review/runs/{runId}/events":
+		return true
+	default:
+		return false
+	}
 }
 
 const directoryOptions = "/api/v1/directory/options"
@@ -54,6 +74,9 @@ const directoryOptions = "/api/v1/directory/options"
 // 返回值 当前角色能进入该业务路由时为真。
 func allowed(actor Principal, pattern string) bool {
 	role := actor.Role
+	if pattern == "POST /api/v1/ai-review/uploads" {
+		return role == SystemAdmin
+	}
 	if isAIReviewPattern(pattern) {
 		pattern = reportAuditPattern
 	}

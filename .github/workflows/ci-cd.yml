@@ -71,6 +71,8 @@ jobs:
           corepack pnpm typecheck
           corepack pnpm build
           diff -qr public/review dist/review
+          compgen -G 'dist/assets/ReviewUpload-*.js'
+          compgen -G 'dist/assets/ReportAiReview-*.js'
 
   image:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -115,6 +117,7 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: ${{ steps.refs.outputs.push_tag }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=grade-business
           cache-to: type=gha,scope=grade-business,mode=max
           provenance: true
@@ -143,6 +146,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Deploy ACR image to test
         shell: bash
         env:
@@ -171,14 +175,37 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
           unset DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS
+          ssh_options=(-F /dev/null -T -i "$ssh_dir/key" -p "$DEPLOY_PORT"
+            -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none
+            -o StrictHostKeyChecking=yes -o UpdateHostKeys=no
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null
+            -o ConnectTimeout=10)
+          target="$DEPLOY_USER@$DEPLOY_HOST"
+          printf -v revision_command 'bash -s -- %q' "$DEPLOY_PATH"
+          previous_revision=$(ssh "${ssh_options[@]}" -- "$target" "$revision_command" <<'REMOTE'
+          set -euo pipefail
+          current="$1/current"
+          if [[ -L "$current" ]]; then
+            cat -- "$current/platform.revision"
+          elif [[ ! -e "$current" ]]; then
+            printf 'none\n'
+          else
+            exit 1
+          fi
+          REMOTE
+          )
+          if [[ "$previous_revision" != none ]]; then
+            if [[ ! "$previous_revision" =~ ^[0-9a-f]{40}$ ]] ||
+              ! git merge-base --is-ancestor "$previous_revision" "$GITHUB_SHA"; then
+              printf '线上修订 %s 未纳入候选提交历史，拒绝覆盖。\n' "$previous_revision" >&2
+              exit 1
+            fi
+          fi
           compose_payload=$(base64 < grade-business/deploy/compose.github-test.yaml | tr -d '\n')
-          printf -v remote_command 'bash -s -- %q %q %q' "$DEPLOY_PATH" "$IMAGE_REF" "$compose_payload"
+          printf -v remote_command 'bash -s -- %q %q %q %q %q' \
+            "$DEPLOY_PATH" "$IMAGE_REF" "$compose_payload" "$GITHUB_SHA" "$previous_revision"
           # 密钥只经受信 SSH 标准输入进入部署进程，避免进入命令参数或配置文件。
           {
             printf 'export DEEPSEEK_API_KEY=%q\n' "$DEEPSEEK_API_KEY"
             cat grade-business/deploy/github-test.sh
-          } | ssh -F /dev/null -T -i "$ssh_dir/key" -p "$DEPLOY_PORT" \
-            -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
-            -o StrictHostKeyChecking=yes -o UpdateHostKeys=no \
-            -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
-            -o ConnectTimeout=10 -- "$DEPLOY_USER@$DEPLOY_HOST" "$remote_command"
+          } | ssh "${ssh_options[@]}" -- "$target" "$remote_command"
