@@ -49,7 +49,7 @@ func TestTopologyFormatFailureRefocusesWithinFollowup(t *testing.T) {
 // 返回值 无。
 func TestOCRFallbackDoesNotCompleteFollowupCheckpoint(t *testing.T) {
 	fixture := newOCRContinuationFixture(t)
-	fixture.refocusFails = true
+	fixture.refocusFails.Store(true)
 	docs := checkpointDocuments()
 	file := reviewedDocument{doc: docs[1]}
 	image := Image{Approved: true, Topology: true, RuleID: "assets", Location: "第 11 段 · 批准区域",
@@ -64,9 +64,19 @@ func TestOCRFallbackDoesNotCompleteFollowupCheckpoint(t *testing.T) {
 		}
 		assertContinuationObservation(t, checks, image.Location, topologyPartial, "image_location", "核心交换机")
 	}
-	if fixture.images.Load() != 3 || fixture.ocr.Load() != 1 || fixture.text.Load() != 2 {
-		t.Fatalf("应复用待核线索并再次执行文字审核，视觉 %d，OCR %d，续审 %d",
+	if fixture.images.Load() != 3 || fixture.ocr.Load() != 1 || fixture.text.Load() != 1 {
+		t.Fatalf("应复用待核线索和已核验的文字，视觉 %d，OCR %d，续审 %d",
 			fixture.images.Load(), fixture.ocr.Load(), fixture.text.Load())
+	}
+	for _, saved := range store.results {
+		if len(saved.Checks) != len(Rules()) {
+			continue
+		}
+		if slices.ContainsFunc(saved.Checks, func(check Result) bool {
+			return check.RuleID == "assets" && check.TopologyStatus == topologyPartial
+		}) {
+			t.Fatal("OCR 线索只能以待核证据保存，不能写入整份续审检查点")
+		}
 	}
 }
 
@@ -75,7 +85,7 @@ type ocrContinuationFixture struct {
 	images, ocr, text atomic.Int32
 	mu                sync.Mutex
 	visualRequests    []completionInput
-	refocusFails      bool
+	refocusFails      atomic.Bool
 }
 
 // newOCRContinuationFixture 模拟首次图像格式错误、OCR 补读及再次观察成功。
@@ -117,7 +127,7 @@ func (fixture *ocrContinuationFixture) reply(w http.ResponseWriter, r *http.Requ
 		fixture.mu.Lock()
 		fixture.visualRequests = append(fixture.visualRequests, input)
 		fixture.mu.Unlock()
-		if count > 2 && !fixture.refocusFails {
+		if count > 2 && !fixture.refocusFails.Load() {
 			content = `\"status\":\"observed\",\"value\":\"边界设备连接业务区\"`
 		}
 		_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{`+
