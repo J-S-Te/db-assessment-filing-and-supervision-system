@@ -35,7 +35,41 @@ func preserveVerifiedPersonnel(checks []Result, files []reviewedDocument) {
 	keys, formRefs := obsoleteFilingPersonnel(files, *formDoc)
 	signature := hasPersonnelSignatureScope(docs, check.Evidence, check.findings)
 	object := dateComparisonObject(*formDoc, *reportDoc)
-	reconcilePersonnelCheck(check, contact.Evidence, formRefs, formContacts[0], keys, signature, object)
+	var dataOfficers []value
+	if !hasAmbiguousObjectNumbers(docs) {
+		dataOfficers = personnelFilingDataOfficers(*formDoc)
+	}
+	reconcilePersonnelCheck(check, contact.Evidence, formRefs, formContacts[0], keys, signature, object, dataOfficers)
+}
+
+// personnelFilingDataOfficers 用途 确定哪些姓名引用实际来自备案表六 05。
+// 参数 doc 为已核对表一联系人、可能由旧 Word 转换成分段文本的备案表。
+// 返回值 有明确表六标题及字段标签的实填姓名和对应原文。
+func personnelFilingDataOfficers(doc Document) []value {
+	if officers := filingDetailFacts(doc)[filingDataOfficerField]; len(officers) != 0 {
+		return officers
+	}
+	var officers []value
+	var inTableSix bool
+	for i, line := range doc.Lines {
+		title := comparable(line.Text)
+		switch {
+		case strings.HasPrefix(title, "表六") && strings.Contains(title, "数据摸底调查表"):
+			inTableSix = true
+		case strings.HasPrefix(title, "表一"), strings.HasPrefix(title, "表二"), strings.HasPrefix(title, "表三"),
+			strings.HasPrefix(title, "表四"), strings.HasPrefix(title, "表五"):
+			inTableSix = false
+		}
+		if !inTableSix || (title != "05数据安全负责人" && title != "数据安全负责人") || i+1 >= len(doc.Lines) {
+			continue
+		}
+		content := doc.Lines[i+1]
+		if name := responsibilityNameKey(content.Text); name != "" && responsibilityPersonName.MatchString(name) {
+			ref := filingLineEvidence(doc, content, content.Text)
+			officers = append(officers, value{text: content.Text, source: ref})
+		}
+	}
+	return officers
 }
 
 // obsoleteFilingPersonnel 用途 定位备案表单件给出的无关表一 06 结论和单边比较待核。
@@ -77,14 +111,18 @@ func obsoleteFilingPersonnel(files []reviewedDocument, formDoc Document) (map[st
 // 参数 check 为终审规则，paired 与 prior 为双边证据和既有逐件引文。
 // 参数 formContact 为实读的表一 08 联系人原文。
 // 参数 obsolete、signature、object 为单件误读、实际签字范围和统一识别的定级对象。
+// 参数 dataOfficers 为备案表六 05 原文所读出的数据安全负责人。
 // 返回值 无。只有剩余项已知且没有独立待核时才确认通过。
 func reconcilePersonnelCheck(check *Result, paired, prior []Evidence, formContact value,
-	obsolete map[string]bool, signature bool, object string,
+	obsolete map[string]bool, signature bool, object string, dataOfficers []value,
 ) {
 	check.findings = slices.Clone(check.findings)
 	var closedRefs []Evidence
 	before := len(check.findings)
 	check.findings = slices.DeleteFunc(check.findings, func(finding reviewFinding) bool {
+		if wrongScopePersonnelAbsence(finding, dataOfficers) {
+			return true
+		}
 		resolved := resolvedPersonnelFinding(finding, paired, formContact) ||
 			!signature && unscopedExpertSignatureFinding(finding, paired, formContact, object)
 		if resolved {
@@ -109,6 +147,44 @@ func reconcilePersonnelCheck(check *Result, paired, prior []Evidence, formContac
 		!slices.ContainsFunc(check.findings, func(finding reviewFinding) bool { return finding.Kind != "checked" }) {
 		check.Status = "pass"
 	}
+}
+
+// wrongScopePersonnelAbsence 用途 关闭错将表六 05 当作主管人员姓名取证范围的待核。
+// 参数 finding 为模型待核，dataOfficers 为单对象备案表中已定位的表六 05 负责人员。
+// 返回值 只称两侧姓名缺失，且唯一引文确属表六 05、没有其他实际待核时为真。
+func wrongScopePersonnelAbsence(finding reviewFinding, dataOfficers []value) bool {
+	if finding.Field != personnelContactField ||
+		(finding.Kind != "pending" && finding.Kind != "compare") || len(finding.Evidence) != 1 ||
+		containsOne(comparable(finding.Subject), []string{"其他对象", "另一对象", "另一个对象",
+			"另一定级对象", "其他系统", "另一系统"}) {
+		return false
+	}
+	ref := finding.Evidence[0]
+	return ref.Kind == "" && slices.ContainsFunc(dataOfficers, func(officer value) bool {
+		known, name := officer.source, comparable(officer.text)
+		return name != "" && ref.materialKey() == known.materialKey() && ref.Location == known.Location &&
+			(comparable(ref.Quote) == name || comparable(ref.Quote) == comparable(known.Quote)) &&
+			personnelAbsenceMentionsOnlyDataOfficer(finding.Text, name)
+	})
+}
+
+// personnelAbsenceMentionsOnlyDataOfficer 用途 识别只包含姓名缺失和表六角色不可替代的说明。
+// 参数 text 为实际模型说明，name 为表六 05 的归一化实填值。
+// 返回值 两个范围都明确且没有独立事项时为真。
+func personnelAbsenceMentionsOnlyDataOfficer(text, name string) bool {
+	var absent, otherRole bool
+	for _, clause := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("，,。；;\n", r) }) {
+		switch strings.TrimPrefix(comparable(clause), "但") {
+		case "双方姓名均未提供", "双方均未提供姓名", "两份材料均未填写主管人员姓名":
+			absent = true
+		case "表六05数据安全负责人" + name + "不能替代", "表六05数据安全负责人" + name + "不可替代":
+			otherRole = true
+		case "", "无法核对一致", "无法核对姓名是否一致":
+		default:
+			return false
+		}
+	}
+	return absent && otherRole
 }
 
 // unscopedExpertSignatureFinding 用途 结清混写在已核对姓名项下的无适用签字说明。
