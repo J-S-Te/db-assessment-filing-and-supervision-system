@@ -73,12 +73,16 @@ func TestSummaryKeepsAnIndependentDateQuestion(t *testing.T) {
 // 返回值 无。
 func TestPreserveTableDatesWhenConstructionPhaseIsUnclear(t *testing.T) {
 	for _, tc := range []struct {
-		name, build, extra, want string
+		name, build, wording, extra, want string
 	}{
 		{name: "仅记载建设月份", build: "合成业务系统于2023年11月建设。", want: "manual"},
 		{name: "原文明确首次建设", build: "合成业务系统于2023年11月首次建设。", want: "fail"},
 		{name: "报告同段有实填投运日期", build: "合成业务系统于2023年11月建设，2024年3月1日投入运行。", want: "fail"},
-		{name: "另有真实日期缺项", build: "合成业务系统于2023年11月建设。", extra: "填表日期缺少盖章日期依据。", want: "fail"},
+		{name: "保留终审的独立日期待核", build: "合成业务系统于2023年11月建设。", want: "manual",
+			wording: "投入运行早于建设时间，同一对象时间关系不一致",
+			extra:   "【待比对】请核对两份材料同口径的实填定级日期。"},
+		{name: "另有独立日期缺陷", build: "合成业务系统于2023年11月建设。", want: "fail",
+			extra: "填表日期缺少盖章日期依据。"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			formDoc := auditFixture(form, "合成备案表.doc", "系统名称：合成业务系统",
@@ -88,11 +92,15 @@ func TestPreserveTableDatesWhenConstructionPhaseIsUnclear(t *testing.T) {
 			formDoc.AttachmentID, reportDoc.AttachmentID = "filing", "report"
 			left := filingLineEvidence(formDoc, formDoc.Lines[1], formDoc.Lines[1].Text)
 			right := reportDoc.evidenceAt(reportDoc.Lines[1].Location, tc.build)
-			conflict := "备案表何时投入运行使用 2022年5月6日早于报告同一对象的2023年11月建设时间，投入运行与建设时间矛盾"
+			wording := tc.wording
+			if wording == "" {
+				wording = "投入运行与建设时间矛盾"
+			}
+			conflict := "备案表何时投入运行使用 2022年5月6日早于报告同一对象的2023年11月建设时间，" + wording
 			checks := []Result{{RuleID: "classification_date", Status: "fail",
 				Message:  "1、" + conflict + "。\n怎么处理：核实实际建设及投运日期后统一备案表与报告。\n" + tc.extra,
 				Evidence: []Evidence{left, right}, findings: []reviewFinding{{Kind: "defect", Text: conflict}}}}
-			preserveVerifiedFilingDateCoverage(checks, []reviewedDocument{{doc: formDoc}, {doc: reportDoc}})
+			ApplyProvenDateSubchecks(checks, nil, []Document{formDoc, reportDoc})
 			check := checks[0]
 			if check.Status != tc.want {
 				t.Fatalf("日期范围状态 %s，期望 %s", check.Status, tc.want)
@@ -101,6 +109,9 @@ func TestPreserveTableDatesWhenConstructionPhaseIsUnclear(t *testing.T) {
 				!strings.Contains(check.Message, "【已核对】") || !slices.Contains(check.Evidence, left) ||
 				!slices.Contains(check.Evidence, right)) {
 				t.Fatal("建设阶段仍待核，但已核实的表内日期及双边引用必须保留")
+			}
+			if tc.extra != "" && !strings.Contains(check.Message, tc.extra) {
+				t.Fatal("不应移除独立的日期意见")
 			}
 		})
 	}

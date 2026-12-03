@@ -96,18 +96,25 @@ func crossDateSubchecks(docs []Document) []AuditSubcheck {
 	return checks
 }
 
-// ApplyProvenDateSubchecks 用途 发布已由双边原件算出的独立日期缺陷。
-// 参数 checks 为主线按缺项补查后的规则结果，plan 为模型调用前核定的子项。
+// ApplyProvenDateSubchecks 用途 发布已有原件证据的独立日期缺陷。
+// 参数 checks 为主线按缺项补查后的规则结果，plan 为模型调用前核定的子项，docs 为原件。
 // 返回值 无。保留模型已核其他字段的证据，未证实的日期不改变业务结论。
-func ApplyProvenDateSubchecks(checks []Result, plan []AuditSubcheck) {
+func ApplyProvenDateSubchecks(checks []Result, plan []AuditSubcheck, docs []Document) {
 	index := slices.IndexFunc(checks, func(check Result) bool { return check.RuleID == "classification_date" })
 	if index < 0 {
 		return
 	}
 	check := &checks[index]
+	if check.Status == "fail" && strings.Contains(check.Message, "建设") {
+		files := make([]reviewedDocument, 0, len(docs))
+		for _, doc := range docs {
+			files = append(files, reviewedDocument{doc: doc})
+		}
+		preserveVerifiedFilingDateCoverage(checks, files)
+	}
 	for _, item := range plan {
 		finding := item.finding
-		if item.Status != "issue_found" || finding.Kind == "" ||
+		if item.RuleID != check.RuleID || item.Status != "issue_found" || finding.Kind == "" ||
 			slices.ContainsFunc(check.findings, func(existing reviewFinding) bool {
 				return existing.Kind == finding.Kind && existing.Field == finding.Field &&
 					slices.Equal(existing.Evidence, finding.Evidence)
