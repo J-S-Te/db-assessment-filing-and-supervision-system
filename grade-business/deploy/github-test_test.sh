@@ -58,6 +58,14 @@ fixture_config_image() {
   printf '%s\n' "$line"
 }
 
+# 用途 返回 Docker 原生格式的镜像未找到错误。
+# 参数 reference 为测试发布检查要查询的镜像引用。
+# 返回值 模拟 daemon 已响应但本机镜像不存在，测试进程以非零码退出。
+fixture_image_missing() {
+  printf 'Error response from daemon: No such image: %s\n' "$1" >&2
+  exit 17
+}
+
 case "$command" in
   compose)
     shift 8
@@ -92,7 +100,8 @@ case "$command" in
         if [[ "$phase:$FAIL_GATE" == previous:public ]]; then
           [[ "${GRADE_TEST_APP_IMAGE:-}" == "$PREVIOUS_REF" ]] || exit 17
         fi
-        if [[ "$phase:$FAIL_GATE" == previous:mutable_previous_rollback ]]; then
+        if [[ "$phase" == previous && ( "$FAIL_GATE" == mutable_previous_rollback ||
+          "$FAIL_GATE" == tag_digest_rollback ) ]]; then
           [[ "${GRADE_TEST_APP_IMAGE:-}" == "$PREVIOUS_REF" ]] || exit 17
           echo 'rollback-pinned' >> "$TRACE"
         fi
@@ -121,7 +130,19 @@ case "$command" in
             echo "true $RUNTIME_REF sha256:$(printf '%064d' 8)" ;;
           previous_stopped) echo "false $PREVIOUS_REF sha256:$(printf '%064d' 3)" ;;
           previous_public_digest) echo "true $PREVIOUS_PUBLIC_REF sha256:$(printf '%064d' 3)" ;;
-          previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag)
+          previous_public_tag_moved) echo "true $PREVIOUS_PUBLIC_TAG sha256:$(printf '%064d' 3)" ;;
+          previous_tag_with_digest|tag_digest_rollback)
+            previous_ref=$PREVIOUS_TAG_DIGEST
+            if grep -qx 'rollback-pinned' "$TRACE"; then
+              previous_ref=$PREVIOUS_REF
+            fi
+            printf 'true %s sha256:%064d\n' "$previous_ref" 3 ;;
+          missing_tag_different_container)
+            printf 'true %s sha256:%064d\n' "$OTHER_PREVIOUS_TAG" 3 ;;
+          previous_missing_pin_other_digest)
+            printf 'true %s sha256:%064d\n' "$WRONG_PREVIOUS_REF" 3 ;;
+          previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag|\
+          previous_incorrect_tag_digest|missing_tag_alias|previous_registry_unavailable)
             previous_ref=$PREVIOUS_TAG
             if grep -qx 'rollback-pinned' "$TRACE"; then
               previous_ref=$PREVIOUS_REF
@@ -145,14 +166,29 @@ case "$command" in
     elif [[ "${3:-}" == '{{.Id}}' ]]; then
       case "${@: -1}" in
         "$PREVIOUS_REF")
-          [[ "$FAIL_GATE" != previous_public_digest ]] || exit 17
+          [[ "$FAIL_GATE" != previous_public_digest ]] || fixture_image_missing "$PREVIOUS_REF"
           printf 'sha256:%064d\n' 3 ;;
         "$PREVIOUS_PUBLIC_REF") printf 'sha256:%064d\n' 3 ;;
+        "$WRONG_PREVIOUS_REF")
+          [[ "$FAIL_GATE" != previous_missing_pin_other_digest ]] || fixture_image_missing "$WRONG_PREVIOUS_REF"
+          printf 'sha256:%064d\n' 9 ;;
         "$PREVIOUS_TAG")
-          if [[ "$FAIL_GATE" == previous_tag_moved ]]; then printf 'sha256:%064d\n' 9
-          else printf 'sha256:%064d\n' 3; fi ;;
+          case "$FAIL_GATE" in
+            previous_tag_moved) printf 'sha256:%064d\n' 9 ;;
+            missing_tag_alias|missing_tag_different_container) fixture_image_missing "$PREVIOUS_TAG" ;;
+            previous_registry_unavailable)
+              echo 'Error response from daemon: temporary image inspection failure' >&2
+              exit 17 ;;
+            *) printf 'sha256:%064d\n' 3 ;;
+          esac ;;
+        "$PREVIOUS_PUBLIC_TAG")
+          case "$FAIL_GATE" in
+            previous_tag_moved|previous_registry_unavailable) printf 'sha256:%064d\n' 3 ;;
+            previous_public_tag_moved) printf 'sha256:%064d\n' 9 ;;
+            *) fixture_image_missing "$PREVIOUS_PUBLIC_TAG" ;;
+          esac ;;
         "$RUNTIME_REF") printf 'sha256:%064d\n' 8 ;;
-        *) exit 17 ;;
+        *) fixture_image_missing "${@: -1}" ;;
       esac
     elif [[ "$*" == *"sha256:$(printf '%064d' 8)"* ]]; then
       if [[ "$FAIL_GATE" == invalid_runtime_revision ]]; then
@@ -205,7 +241,8 @@ case "$command" in
           [[ " $* " == *' --network host '* && "$GRADE_SMOKE_BASE_URL" == 'https://test.invalid' ]]
           echo smoke-public >> "$TRACE"
           [[ "$FAIL_GATE" != public && "$FAIL_GATE" != first_public &&
-            "$FAIL_GATE" != verified_drift_rollback && "$FAIL_GATE" != mutable_previous_rollback ]] || exit 17
+            "$FAIL_GATE" != verified_drift_rollback && "$FAIL_GATE" != mutable_previous_rollback &&
+            "$FAIL_GATE" != tag_digest_rollback ]] || exit 17
         fi ;;
       sha256:*)
         [[ " $* " == *' --network container:'* && " $* " == *'GRADE_BUSINESS_COOKIE_SECURE=false'* ]]
@@ -220,9 +257,11 @@ case "$command" in
       echo unmanaged-app
     fi ;;
   pull)
-    if [[ "$FAIL_GATE" == historical_literal_tag ]]; then
-      echo 'pull-candidate' >> "$TRACE"
-    fi ;;
+    case "$FAIL_GATE" in
+      historical_literal_tag|previous_incorrect_tag_digest|previous_incorrect_pin|missing_tag_different_container|\
+      previous_missing_pin_other_digest|previous_tag_moved|previous_public_tag_moved|previous_registry_unavailable)
+        echo 'pull-candidate' >> "$TRACE" ;;
+    esac ;;
   start) ;;
   *) exit 2 ;;
 esac
@@ -234,6 +273,11 @@ public_repository=${repository/-vpc./.}
 export PREVIOUS_REF="$repository@sha256:$(printf '%064d' 1)"
 export PREVIOUS_PUBLIC_REF="$public_repository@sha256:$(printf '%064d' 1)"
 export PREVIOUS_TAG="$repository:historical-release"
+export PREVIOUS_PUBLIC_TAG="$public_repository:historical-release"
+export PREVIOUS_TAG_DIGEST="$PREVIOUS_TAG@sha256:$(printf '%064d' 1)"
+export WRONG_PREVIOUS_TAG_DIGEST="$PREVIOUS_TAG@sha256:$(printf '%064d' 9)"
+export WRONG_PREVIOUS_REF="$repository@sha256:$(printf '%064d' 9)"
+export OTHER_PREVIOUS_TAG="$repository:other-release"
 export CANDIDATE_REF="$repository@sha256:$(printf '%064d' 2)"
 export RUNTIME_REF="$repository@sha256:$(printf '%064d' 5)"
 export PREVIOUS_REVISION=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -264,11 +308,20 @@ run_scenario() {
     case "$scenario" in
       invalid_recorded_reference)
         printf 'GRADE_TEST_APP_IMAGE=unrecognized.example/service:mutable\n' > "$previous_record" ;;
-      previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag)
+      previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag|\
+      missing_tag_alias|missing_tag_different_container|previous_registry_unavailable)
         printf 'GRADE_TEST_APP_IMAGE=%s\n' "$PREVIOUS_TAG" > "$previous_record" ;;
+      previous_tag_with_digest|tag_digest_rollback)
+        printf 'GRADE_TEST_APP_IMAGE=%s\n' "$PREVIOUS_TAG_DIGEST" > "$previous_record" ;;
+      previous_incorrect_tag_digest)
+        printf 'GRADE_TEST_APP_IMAGE=%s\n' "$WRONG_PREVIOUS_TAG_DIGEST" > "$previous_record" ;;
+      previous_incorrect_pin|previous_missing_pin_other_digest)
+        printf 'GRADE_TEST_APP_IMAGE=%s\n' "$WRONG_PREVIOUS_REF" > "$previous_record" ;;
       previous_public_digest)
         printf 'GRADE_TEST_APP_IMAGE=%s\n' "$PREVIOUS_PUBLIC_REF" > "$previous_record"
         expected_runtime="$PREVIOUS_REVISION $PREVIOUS_REVISION $PREVIOUS_PUBLIC_REF" ;;
+      previous_public_tag_moved)
+        printf 'GRADE_TEST_APP_IMAGE=%s\n' "$PREVIOUS_PUBLIC_TAG" > "$previous_record" ;;
       quoted_previous_digest)
         printf "GRADE_TEST_APP_IMAGE = '%s' # 由 Compose 解析历史环境记录\n" "$PREVIOUS_REF" \
           > "$previous_record" ;;
@@ -292,7 +345,8 @@ run_scenario() {
   [[ "$scenario" != config ]] || GRADE_SMOKE_ATTACHMENT_ID=''
   if [[ "$scenario" == success || "$scenario" == previous_alias || "$scenario" == verified_drift ||
     "$scenario" == first || "$scenario" == root_owned_release || "$scenario" == previous_mutable_tag ||
-    "$scenario" == previous_public_digest || "$scenario" == quoted_previous_digest ]]; then
+    "$scenario" == previous_public_digest || "$scenario" == quoted_previous_digest ||
+    "$scenario" == previous_tag_with_digest || "$scenario" == missing_tag_alias ]]; then
     local probe
     probe=$(bash -s -- probe-current "$deploy_dir" < "$deploy_dir/script")
     if [[ "$probe" != "$expected_runtime" || -s "$TRACE" ]]; then
@@ -335,9 +389,25 @@ run_scenario() {
       expected=''
       previous_problem='当前发布的 Compose app 容器未运行'
       ;;
-    previous_drift|invalid_runtime_revision|invalid_recorded_reference|previous_tag_moved)
+    previous_drift|invalid_runtime_revision|invalid_recorded_reference)
       expected=''
       previous_problem='运行容器的镜像 ID 与发布记录不一致'
+      ;;
+    previous_tag_moved|previous_public_tag_moved|previous_incorrect_tag_digest|previous_incorrect_pin)
+      expected=''
+      previous_problem='历史发布镜像引用指向另一镜像 ID'
+      ;;
+    missing_tag_different_container)
+      expected=''
+      previous_problem='历史发布引用未能由实际容器的启动引用证实'
+      ;;
+    previous_missing_pin_other_digest)
+      expected=''
+      previous_problem='本机缺少历史发布记录指定的固定镜像摘要'
+      ;;
+    previous_registry_unavailable)
+      expected=''
+      previous_problem='无法查询历史发布镜像引用'
       ;;
     missing_current)
       expected=''
@@ -360,14 +430,14 @@ run_scenario() {
       expected=''
       previous_problem='历史 Compose 配置无法使用已核验的回滚镜像摘要'
       ;;
-    mutable_previous_rollback)
+    mutable_previous_rollback|tag_digest_rollback)
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nrollback-pinned\nstart-previous'
       ;;
     verified_drift_rollback)
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nstart-incumbent'
       ;;
     success|review_ready|previous_alias|verified_drift|verified_drift_alias|root_owned_release|\
-    previous_mutable_tag|previous_public_digest|quoted_previous_digest)
+    previous_mutable_tag|previous_public_digest|quoted_previous_digest|previous_tag_with_digest|missing_tag_alias)
       publishes=true
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
       if [[ "$scenario" == review_ready ]]; then
@@ -398,8 +468,11 @@ run_scenario() {
 for scenario in previous_alias no_previous_app two_previous_apps previous_stopped previous_drift change_after_backup \
   verified_drift verified_drift_alias verified_drift_rollback runtime_changed invalid_runtime_revision missing_current \
   root_owned_release untrusted_release_owner invalid_recorded_reference invalid_recorded_revision \
-  previous_mutable_tag previous_public_digest quoted_previous_digest previous_tag_moved missing_trusted_digest \
-  mutable_previous_rollback historical_literal_tag \
+  previous_mutable_tag previous_public_digest quoted_previous_digest previous_tag_moved previous_public_tag_moved \
+  missing_trusted_digest \
+  mutable_previous_rollback historical_literal_tag previous_tag_with_digest tag_digest_rollback \
+  previous_incorrect_tag_digest previous_incorrect_pin previous_missing_pin_other_digest \
+  missing_tag_alias missing_tag_different_container previous_registry_unavailable \
   stale wrong_image review_missing review_ready config previous cleanup migrate public success first first_public; do
   run_scenario "$scenario"
 done

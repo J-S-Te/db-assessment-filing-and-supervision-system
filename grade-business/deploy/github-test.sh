@@ -39,35 +39,80 @@ valid_image_reference() {
   [[ "$image" == "$image_repository@sha256:$digest" && "$digest" =~ ^[0-9a-f]{64}$ ]]
 }
 
-# 用途 为允许的历史镜像引用找到可用的同仓库镜像身份。
-# 参数 reference 为历史配置中的引用，image 为当前运行的不可变镜像 ID。
-# 返回值 输出解析到同一镜像 ID 的已知 ACR 引用，来源未知或镜像不同则失败。
-matching_registry_reference() {
-  local reference=$1 image=$2 canonical suffix alias actual
+# 用途 解析已知镜像库的历史引用，用固定摘要优先于同一引用中的标签。
+# 参数 reference 为 Compose 发布记录或容器启动时使用的镜像引用。
+# 返回值 输出规范化后的标签或固定摘要后缀，仓库或格式未知时失败。
+trusted_reference_suffix() {
+  local reference=$1 canonical suffix
   canonical=${reference/#"$public_image_repository"/"$image_repository"}
   suffix=${canonical#"$image_repository"}
-  [[ "$canonical" == "$image_repository$suffix" &&
-    "$suffix" =~ ^(@sha256:[0-9a-f]{64}|:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})$ ]] || return 1
-  for alias in "$image_repository$suffix" "$public_image_repository$suffix"; do
-    actual=$(docker image inspect --format '{{.Id}}' "$alias" 2>/dev/null) || continue
+  [[ "$canonical" == "$image_repository$suffix" ]] || return 1
+  if [[ "$suffix" =~ ^(:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[2]}"
+  elif [[ "$suffix" =~ ^:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+    printf '%s\n' "$suffix"
+  else
+    return 1
+  fi
+}
+
+# 用途 为允许的历史镜像引用找到本机实际可用的镜像身份。
+# 参数 suffix 为核验过的标签或摘要后缀，image 为当前运行的不可变镜像 ID。
+# 参数 reference 为原引用，用于优先查询其指定的镜像库。
+# 返回值 输出匹配的 ACR 引用。镜像不同返回 1，地址均不存在返回 2，查询异常返回 3。
+matching_registry_reference() {
+  local suffix=$1 image=$2 reference=$3 alias actual
+  local primary=$image_repository mirror=$public_image_repository
+  if [[ "$reference" == "$public_image_repository"* ]]; then
+    primary=$public_image_repository
+    mirror=$image_repository
+  fi
+  for alias in "$primary$suffix" "$mirror$suffix"; do
+    if ! actual=$(LC_ALL=C docker image inspect --format '{{.Id}}' "$alias" 2>&1); then
+      if [[ "$actual" == *'No such image:'* || "$actual" == *'No such object:'* ]]; then
+        continue
+      fi
+      echo '无法查询历史发布镜像引用。' >&2
+      return 3
+    fi
     if [[ "$actual" == "$image" ]]; then
       printf '%s\n' "$alias"
       return 0
     fi
+    return 1
   done
-  return 1
+  return 2
 }
 
 # 用途 用实际容器镜像绑定历史引用和源码修订，并为回滚选取固定摘要。
 # 参数 reference、image、revision 为发布记录中的镜像、实际镜像 ID 和记录的 Git 修订。
+# 参数 launch_reference 为 Docker 记录的实际容器启动镜像引用。
 # 返回值 输出同一镜像可用的受信固定摘要，缺少身份或出处证明时失败。
 pinned_running_reference() {
-  local reference=$1 image=$2 revision=$3 resolved actual_revision digests item
-  resolved=$(matching_registry_reference "$reference" "$image") || return 1
+  local reference=$1 image=$2 revision=$3 launch_reference=$4
+  local suffix resolved actual_revision digests item status=0
+  suffix=$(trusted_reference_suffix "$reference") || {
+    echo '历史发布镜像不是受信仓库中的有效引用。' >&2
+    return 1
+  }
   actual_revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") ||
     return 1
   if [[ "$actual_revision" != "$revision" ]]; then
     echo '实际容器镜像的 OCI 修订与其发布记录不对应。' >&2
+    return 1
+  fi
+  resolved=$(matching_registry_reference "$suffix" "$image" "$reference") || status=$?
+  ((status != 3)) || return 1
+  if ((status == 1)); then
+    echo '历史发布镜像引用指向另一镜像 ID。' >&2
+    return 1
+  fi
+  if ((status == 2)) && [[ "$suffix" == @sha256:* ]]; then
+    echo '本机缺少历史发布记录指定的固定镜像摘要。' >&2
+    return 1
+  fi
+  if ((status == 2)) && [[ "$(trusted_reference_suffix "$launch_reference")" != "$suffix" ]]; then
+    echo '历史发布引用未能由实际容器的启动引用证实。' >&2
     return 1
   fi
   if [[ "$resolved" == *@sha256:* ]]; then
@@ -76,10 +121,13 @@ pinned_running_reference() {
   fi
   digests=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image") || return 1
   while IFS= read -r item; do
-    [[ "$item" == *@sha256:* ]] || continue
-    if resolved=$(matching_registry_reference "$item" "$image"); then
+    suffix=$(trusted_reference_suffix "$item") || continue
+    [[ "$suffix" == @sha256:* ]] || continue
+    if resolved=$(matching_registry_reference "$suffix" "$image" "$item"); then
       printf '%s\n' "$resolved"
       return 0
+    elif (($? == 3)); then
+      return 1
     fi
   done <<< "$digests"
   echo '运行镜像缺少受信镜像库的不可变摘要。' >&2
@@ -279,10 +327,10 @@ read_release_record() {
 }
 
 # 用途 在当前记录落后时，从实际 Compose 容器验证可用于回滚的发布记录。
-# 参数 container、image 为当前容器及其不可变镜像 ID。
+# 参数 container、image、launch_reference 为当前容器、不可变镜像 ID 和启动镜像引用。
 # 返回值 输出真实运行的修订、摘要和 Compose 发布目录，证据不一致时拒绝。
 resolve_running_release() {
-  local container=$1 image=$2
+  local container=$1 image=$2 launch_reference=$3
   local config directory record revision expected pinned
   config=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$container") ||
     return 1
@@ -292,7 +340,7 @@ resolve_running_release() {
   }
   record=$(read_release_record "$directory") || return 1
   read -r revision expected <<< "$record"
-  if ! pinned=$(pinned_running_reference "$expected" "$image" "$revision"); then
+  if ! pinned=$(pinned_running_reference "$expected" "$image" "$revision" "$launch_reference"); then
     echo 'Compose 发布引用无法证实为受信镜像库中的实际运行镜像。' >&2
     return 1
   fi
@@ -303,7 +351,7 @@ resolve_running_release() {
 # 参数 recorded 为当前发布目录，recorded_revision 和 expected 为其中记录的修订及镜像。
 # 返回值 输出运行修订、引用、目录、容器和镜像 ID，无法确认时拒绝发布。
 running_release_image() {
-  local recorded=$1 recorded_revision=$2 expected=$3 container state running image verified pinned
+  local recorded=$1 recorded_revision=$2 expected=$3 container state running launch_reference image verified pinned
   container=$(compose_release "$recorded" ps --all --quiet app) || return 1
   if [[ -z "$container" ]]; then
     echo '当前发布的 Compose app 容器不存在。' >&2
@@ -314,7 +362,7 @@ running_release_image() {
     return 1
   fi
   state=$(docker inspect --format '{{.State.Running}} {{.Config.Image}} {{.Image}}' "$container") || return 1
-  read -r running _ image <<< "$state"
+  read -r running launch_reference image <<< "$state"
   if [[ "$running" != true ]]; then
     echo '当前发布的 Compose app 容器未运行。' >&2
     return 1
@@ -323,11 +371,11 @@ running_release_image() {
     echo '无法从实际 Compose app 容器读取有效的不可变镜像 ID。' >&2
     return 1
   fi
-  if pinned=$(pinned_running_reference "$expected" "$image" "$recorded_revision"); then
+  if pinned=$(pinned_running_reference "$expected" "$image" "$recorded_revision" "$launch_reference"); then
     printf '%s %s %s %s %s\n' "$recorded_revision" "$pinned" "$recorded" "$container" "$image"
     return 0
   fi
-  verified=$(resolve_running_release "$container" "$image") || {
+  verified=$(resolve_running_release "$container" "$image" "$launch_reference") || {
     echo '运行容器的镜像 ID 与发布记录不一致，且未找到可验证的运行发布目录。' >&2
     return 1
   }
