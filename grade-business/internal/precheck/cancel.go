@@ -8,17 +8,20 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const cancelBatchSQL = `WITH selected AS (
-	SELECT filing_id, created_at, id FROM filing_prechecks
+var cancelBatchSQL = `WITH selected AS (
+	SELECT filing_id, created_at AS cutoff_at, id AS cutoff_id FROM filing_prechecks
 	WHERE filing_id=$1 AND id=$2 AND status IN ('queued','running') FOR UPDATE
 )
 UPDATE filing_prechecks AS batch
-SET status='failed', cancelled_at=clock_timestamp(), failure='本次预审已手动结束',
-	claim_token=NULL, lease_until=NULL, progress_stage='', progress_started_at=NULL,
-	progress_observed_at=NULL, fallback_reason=''
+SET status='failed', cancelled_at=clock_timestamp(), finished_at=clock_timestamp(),
+	failure='本次预审已手动结束', claim_token=NULL, lease_until=NULL,
+	progress_stage='', progress_started_at=NULL, progress_observed_at=NULL, fallback_reason='',
+	resume_wait_started_at=NULL, resume_wait_duration_ms=` + settledResumeWaitSQL + `,
+	stage_durations_ms=` + stageDurationsThroughSQL(`CASE WHEN lease_until<=clock_timestamp()
+		THEN progress_observed_at ELSE clock_timestamp() END`) + ` || ` + firstQueueDurationSQL + `
 FROM selected
 WHERE batch.filing_id=selected.filing_id AND batch.status IN ('queued','running')
-	AND (batch.created_at,batch.id)<=(selected.created_at,selected.id)
+	AND (batch.created_at,batch.id)<=(selected.cutoff_at,selected.cutoff_id)
 RETURNING batch.id::text`
 
 // cancelHTTP 用途 结束当前备案选中的预审批次并返回更新后的状态。

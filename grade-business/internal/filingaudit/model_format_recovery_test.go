@@ -194,26 +194,32 @@ func TestSummaryFormatRetryExplainsCorrection(t *testing.T) {
 	}
 }
 
-// TestSummaryCorrectionRetainsVerifiedFailure 用途 验证纠正其他条目不会覆盖先前有依据的缺陷。
+// TestSummaryCorrectionRetainsVerifiedFailure 用途 验证单独纠正缺项时保留先前有依据的缺陷。
 // 参数 t 为回环模型和报告原文的测试上下文。
 // 返回值 无。
 func TestSummaryCorrectionRetainsVerifiedFailure(t *testing.T) {
 	const quote = "定级对象编号：TEST-001"
 	var attempts atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		input := readSummaryRepairInput(t, request)
 		if attempts.Add(1) == 1 {
 			_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{\"items\":[{\"ruleId\":\"object_number\",\"status\":\"fail\",\"message\":\"编号格式不符\",\"evidence\":[{\"sourceId\":\"S1\",\"quote\":\"`+quote+`\"}]},{\"ruleId\":\"unknown\"}]}"}}]}`)
 			return
 		}
-		writeScopedFixture(w, []Rule{{ID: "object_number"}, {ID: "seals"}}, false)
+		if len(input.Rules) != 1 || input.Rules[0].ID != "seals" {
+			t.Errorf("已有原文证据的规则不应连同缺项重发：%+v", input.Rules)
+		}
+		writeScopedFixture(w, []Rule{{ID: "seals"}}, false)
 	}))
 	defer server.Close()
 	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
 	model.endpoint = server.URL
 	source := aiSource(1, checkpointDocuments()[1], "第 2 段")
-	source.Prompt.Text = quote
-	rules := []Rule{{ID: "object_number"}, {ID: "seals"}}
-	checks, err := model.requestBoundedSummaryGroup(t.Context(), nil, []preparedSource{source}, rules, "", nil)
+	source.Prompt.Text, source.Prompt.RuleID = quote, "object_number"
+	group := ruleGroup{id: "fixture", rules: []string{"object_number", "seals"}}
+	rules := group.selectedRules()
+	review := boundedSummaryGroup{group: group, sources: []preparedSource{source}}
+	checks, err := model.summarizeBoundedGroup(t.Context(), review, rules, make(map[string]Result))
 	if err != nil || len(checks) != 2 || checks[0].Status != "fail" || len(checks[0].Evidence) != 1 {
 		t.Fatalf("纠正响应仍须保留原有缺陷及有效引文：%+v，错误 %v", checks, err)
 	}

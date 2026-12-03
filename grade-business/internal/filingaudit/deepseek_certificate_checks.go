@@ -28,6 +28,10 @@ func scopedFilingFinding(rule string, finding reviewFinding, index map[string]pr
 // 参数 finding 为模型发现，index 为此次审核的可用证据。
 // 返回值 已按原件限定的结论及是否找到原件依据。
 func verifyFilingCertificateFact(finding reviewFinding, index map[string]preparedSource) (reviewFinding, bool) {
+	if technology, matched := strings.CutSuffix(finding.Field, "_certificate_number_comparison"); matched &&
+		(technology == "cloud" || technology == "bigdata") {
+		return compareCertificateNumbers(finding, index, technology), true
+	}
 	if finding, ok := verifyCloudCertificateImage(finding, index); ok {
 		return finding, true
 	}
@@ -140,7 +144,11 @@ func filingTechnologyChoice(index map[string]preparedSource, technology string, 
 		}
 		doc := Document{Kind: form, AttachmentID: identity.AttachmentID,
 			FileName: identity.FileName, ScopeID: identity.ScopeID, Lines: source.OriginalText}
-		choices, evidence := valuesFor(collect([]Document{doc})[form][technology], technologyChoice)
+		fields, anchored := anchoredTechnologyFields(doc, technology)
+		if !anchored {
+			fields = collect([]Document{doc})[form][technology]
+		}
+		choices, evidence := valuesFor(fields, technologyChoice)
 		if len(choices) == 1 && len(evidence) != 0 {
 			return evidence, choices[0]
 		}
@@ -190,6 +198,7 @@ func guardFilingCertificateStatus(result Result, index map[string]preparedSource
 	if result.RuleID != "filing_certificate" {
 		return result
 	}
+	result = guardCertificateNumberClaims(result, index)
 	switch result.Status {
 	case "not_applicable":
 		cloud, cloudChoice := filingTechnologyChoice(index, "cloud", result.Evidence)
@@ -200,17 +209,73 @@ func guardFilingCertificateStatus(result Result, index map[string]preparedSource
 		}
 		result.Evidence = mergeProvenIssues(result, Result{Evidence: slices.Concat(cloud, bigdata)}).Evidence
 	case "pass":
+		var pending []string
 		for _, technology := range []string{"cloud", "bigdata"} {
 			refs := filingCertificateImages(index, technology, result.Evidence)
-			_, choice := filingTechnologyChoice(index, technology, result.Evidence)
-			if choice != "no" && len(refs) != 0 && !hasReadableCertificate(index, technology, result.Evidence) {
-				result.Status = "manual"
-				result.Message = certificateImageReviewMessage(technology)
-				result.Evidence = mergeProvenIssues(result, Result{Evidence: refs}).Evidence
+			choices, choice := filingTechnologyChoice(index, technology, result.Evidence)
+			if choice == "no" || hasReadableCertificate(index, technology, result.Evidence) {
+				continue
 			}
+			if len(refs) != 0 {
+				pending = append(pending, certificateImageReviewMessage(technology))
+				result.Evidence = mergeProvenIssues(result, Result{Evidence: refs}).Evidence
+			} else if choice == "yes" {
+				label := certificateTechnologyLabel(technology)
+				pending = append(pending, "请核对表四所选"+label+"备案证明是否提供及其原件内容。")
+				result.Evidence = mergeProvenIssues(result, Result{Evidence: choices}).Evidence
+			}
+		}
+		if len(pending) != 0 {
+			result.Status = "manual"
+			result.Message = certificatePendingMessage(result.Message, strings.Join(pending, "\n"))
 		}
 	}
 	return result
+}
+
+// guardCertificateNumberClaims 用途 旧模式给出的编号一致或矛盾也必须经本机精确核验。
+// 参数 result、index 为本轮结论与出处索引。
+// 返回值 用可信原件结论更正号段比对，其他证明状态独立保留。
+func guardCertificateNumberClaims(result Result, index map[string]preparedSource) Result {
+	var changes []filingAdjustment
+	for _, line := range protectionMessageLines(result.Message) {
+		if !containsOne(line, []string{"平台备案编号", "平台备案号"}) ||
+			!containsOne(line, []string{"一致", "不同", "相同", "不符", "矛盾", "冲突", "比对"}) {
+			continue
+		}
+		tech := standaloneCertificateTechnology(line)
+		finding := reviewFinding{Field: tech + "_certificate_number_comparison", Evidence: result.Evidence}
+		finding = compareCertificateNumbers(finding, index, tech)
+		if finding.Kind == "cross_defect" {
+			result.CrossMaterial = true
+			result.findings = mergeReviewFindings(result.findings, []reviewFinding{finding})
+		}
+		changes = append(changes, filingAdjustment{original: line, finding: finding})
+	}
+	return reconcileFilingResult(result, changes)
+}
+
+// certificatePendingMessage 用途 输出证明待复核结论，并保留同项已完成的本地编号核对。
+// 参数 current、pending 为已校正的结论及需要复核的证明事项。
+// 返回值 有必要说明和独立已核对事项的结论。
+func certificatePendingMessage(current, pending string) string {
+	var lines []string
+	for _, line := range protectionMessageLines(current) {
+		if strings.Contains(line, "已使用双方原件在本机核对一致") {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(append(lines, pending), "\n")
+}
+
+// certificateTechnologyLabel 用途 提供可发布的证明所属平台类别。
+// 参数 technology 为本地提取的技术标识。
+// 返回值 云或大数据平台的中文名称。
+func certificateTechnologyLabel(technology string) string {
+	if technology == "bigdata" {
+		return "大数据平台"
+	}
+	return "云平台"
 }
 
 // certificateImageReviewMessage 用途 说明已定位原图及人工核对内容。
@@ -234,10 +299,10 @@ func verifyCloudCertificateImage(finding reviewFinding, index map[string]prepare
 	if len(refs) == 0 {
 		return finding, false
 	}
+	if finding.Field == "cloud_certificate_presence" {
+		return checkedCertificateFact(finding, refs), true
+	}
 	if hasReadableCertificate(index, "cloud", finding.Evidence) {
-		if finding.Field == "cloud_certificate_presence" {
-			return checkedCertificateFact(finding, refs), true
-		}
 		return finding, false
 	}
 	finding.Field, finding.Kind, finding.Source = "cloud_certificate_content", "pending", "local_rules"

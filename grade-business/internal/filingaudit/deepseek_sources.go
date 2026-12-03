@@ -25,10 +25,11 @@ const groupedSourceTextBudget = 12 << 10
 
 var personalPhone = regexp.MustCompile(`\b1[3-9][0-9]{9}\b`)
 
-// maskPersonalData 替换文本中的身份证号码并隐去手机号中间字段。
+// maskPersonalData 遮盖平台备案编号、身份证号码及手机号中间字段。
 // 参数 text 为出现在材料、输出或证据内的原文。
 // 返回值 可用于推理和展示的脱敏文字。
 func maskPersonalData(text string) string {
+	text = maskKnownPlatformNumbers(text, platformNumbersInText(text))
 	text = privacy.MaskIdentityNumbers(text)
 	return personalPhone.ReplaceAllStringFunc(text, func(number string) string {
 		return number[:3] + "****" + number[7:]
@@ -119,7 +120,9 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 		sources = append(sources, entry)
 		remaining -= len(text)
 	}
-	return append(sources, derived...), truncated
+	sources = append(sources, derived...)
+	maskProofSourceNumbers(sources, documentPlatformNumbers(doc))
+	return sources, truncated
 }
 
 // maskedLineTexts 用途 在截取模型输入前识别跨行号码，并保留原件行索引。

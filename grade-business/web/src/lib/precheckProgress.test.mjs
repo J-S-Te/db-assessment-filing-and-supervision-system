@@ -1,8 +1,33 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { formatPrecheckDuration, precheckProgress, precheckTotalDuration } from './precheckProgress.ts'
+import {
+  formatPrecheckDuration, precheckFieldProgress, precheckObservationOffset, precheckProgress,
+  precheckResumeWaitDuration, precheckTotalDuration,
+} from './precheckProgress.ts'
 
 const material = { attachmentId: 'one', fileName: '材料.docx', status: 'reviewed' }
+
+test('字段进度区分同范围的多个字段并计算待核数', () => {
+  const identity = { ruleId: 'system_and_unit', key: 'unit_name', scopeKey: 'filing_form:1', status: 'checked' }
+  const fields = [
+    identity,
+    { ...identity, key: 'unit_code', status: 'issue_found' },
+    { ...identity, key: 'district_code', status: 'execution_failed' },
+    { ...identity, scopeKey: 'classification_report:1', status: 'not_applicable' },
+    { ...identity, ruleId: 'responsible_entity', status: 'insufficient_evidence' },
+    { ...identity, scopeKey: undefined, status: 'checked' },
+  ]
+  assert.deepEqual(precheckFieldProgress(fields), { total: 5, checked: 3, remaining: 2 })
+})
+
+test('相同字段和范围只计一次，冲突状态仍需核实，历史数据不生成进度', () => {
+  const identity = { ruleId: 'carried_data', key: 'data_scale', scopeKey: 'filing_form:1', status: 'checked' }
+  const review = { ...identity, status: 'insufficient_evidence' }
+  assert.deepEqual(precheckFieldProgress([review, identity, identity]),
+    { total: 1, checked: 0, remaining: 1 })
+  assert.equal(precheckFieldProgress([{ ...identity, scopeKey: undefined }]), undefined)
+  assert.equal(precheckFieldProgress(undefined), undefined)
+})
 
 test('排队从零开始，读取和汇总阶段没有估算进度', () => {
   assert.equal(precheckProgress({ status: 'queued' })?.value, 0)
@@ -61,11 +86,11 @@ test('材料覆盖完整但存在待复核事项时，汇总状态保留复核�
 
 test('独立审核时只累计真正完成的材料，并显示当前步骤的实时耗时', () => {
   const job = { status: 'running', progressStage: 'deepseek', materialReviewTotal: 3,
-    stageStartedAt: '2026-11-30T10:00:00Z', materialReviews: [
+    stageStartedAt: '2026-11-30T10:00:00Z', observedAt: '2026-11-30T10:00:23Z', materialReviews: [
       material, { attachmentId: 'two', fileName: '定级报告.docx', status: 'reviewing' },
       { attachmentId: 'three', fileName: '第二份报告.pdf', status: 'pending' },
     ] }
-  const progress = precheckProgress(job, Date.parse('2026-11-30T10:00:25Z'))
+  const progress = precheckProgress(job, 2_000)
   assert.equal(progress?.value, 1)
   assert.deepEqual(progress?.count, { processed: 1, total: 3 })
   assert.equal(progress?.elapsedSeconds, 25)
@@ -85,15 +110,50 @@ test('耗时未满一分钟显示秒，达到一分钟后显示分钟和秒', ()
   assert.equal(formatPrecheckDuration(489_000), '8分钟9秒')
 })
 
-test('总用时累计排队、已记录阶段及当前执行时间，任务结束后固定', () => {
-  const started = '2026-11-30T10:00:00Z'
-  const now = Date.parse(started) + 20_000
-  const running = { status: 'running', progressStage: 'deepseek_summary', stageStartedAt: started,
-    stageDurationsMs: { queued: 150, deepseek: 60_000, deepseek_compare: 500 } }
-  assert.equal(precheckTotalDuration({ status: 'queued', stageStartedAt: started }, now), 20_000)
-  assert.equal(precheckTotalDuration(running, now), 80_650)
-  assert.equal(precheckTotalDuration({ ...running, status: 'succeeded',
-    stageDurationsMs: { ...running.stageDurationsMs, deepseek_summary: 22_000 } }, now + 60_000), 82_650)
-  assert.equal(precheckTotalDuration({ ...running, stale: true }, now), undefined)
-  assert.equal(precheckTotalDuration({ status: 'succeeded' }, now), undefined)
+test('总用时包括退避和调度等待，并随服务端观测和本地经过时间更新', () => {
+  const createdAt = '2026-11-30T09:58:00Z'
+  const observedAt = '2026-11-30T10:00:05Z'
+  const queued = { status: 'queued', createdAt, observedAt }
+  assert.equal(precheckTotalDuration(queued, 1_000), 126_000)
+  const waiting = { ...queued, status: 'running', resumeWaitStartedAt: '2026-11-30T09:59:50Z',
+    resumeWaitDurationMs: 10_000, stageDurationsMs: { queued: 150, deepseek: 60_000 } }
+  assert.equal(precheckTotalDuration(waiting, 1_000), 126_000)
+  assert.equal(precheckResumeWaitDuration(waiting, 1_000), 26_000)
+  assert.equal(precheckProgress(waiting, 1_000)?.message, '等待自动续审')
+  assert.equal(precheckProgress(waiting, 1_000)?.elapsedSeconds, 16)
+  const resumed = { ...waiting, resumeWaitStartedAt: undefined, resumeWaitDurationMs: 28_000 }
+  assert.equal(precheckResumeWaitDuration(resumed, 5_000), 28_000)
+})
+
+test('终态在结束时间冻结，旧终态缺时间时不使用阶段用时猜测', () => {
+  const observed = { createdAt: '2026-11-30T09:58:00Z', observedAt: '2026-11-30T10:00:34Z',
+    finishedAt: '2026-11-30T10:00:12Z', resumeWaitDurationMs: 15_000,
+    stageDurationsMs: { queued: 150, deepseek: 60_000, deepseek_summary: 22_000 } }
+  for (const status of ['succeeded', 'failed', 'cancelled']) {
+    assert.equal(precheckTotalDuration({ ...observed, status }, 60_000), 132_000)
+    assert.equal(precheckResumeWaitDuration({ ...observed, status }, 60_000), 15_000)
+  }
+  assert.equal(precheckTotalDuration({ ...observed, status: 'succeeded', stale: true }), undefined)
+  assert.equal(precheckTotalDuration({ ...observed, status: 'succeeded', finishedAt: undefined }), undefined)
+})
+
+test('规则覆盖完整但有模型技术缺项时，明确提示规则未出结论', () => {
+  const result = precheckProgress({ status: 'succeeded', checkSource: 'deepseek',
+    coverage: { status: 'complete' }, recommendation: { action: 'manual_review',
+      ruleCounts: { verified: 8, pending: 2, notApplicable: 0, withoutResult: 1 } } })
+  assert.match(result?.message, /未出结论/)
+  assert.equal(result?.complete, false)
+})
+
+test('同一在途任务收到略滞后的观测时总用时保持单调，终态使用真实时刻', () => {
+  const oldJob = { id: 'batch', status: 'running', createdAt: '2026-12-02T00:00:00Z',
+    observedAt: '2026-12-02T00:00:05.000Z', resumeWaitStartedAt: '2026-12-02T00:00:04Z' }
+  const next = { ...oldJob, observedAt: '2026-12-02T00:00:06.000Z' }
+  const offset = precheckObservationOffset(oldJob, next, 1200)
+  assert.equal(precheckTotalDuration(next, offset), 6200)
+  assert.equal(precheckResumeWaitDuration(next, offset), 2200)
+  const terminal = { ...next, status: 'succeeded', finishedAt: '2026-12-02T00:00:06.100Z' }
+  assert.equal(precheckObservationOffset(oldJob, terminal, 1200), 0)
+  assert.equal(precheckTotalDuration(terminal), 6100)
+  assert.equal(precheckObservationOffset(oldJob, { ...next, id: 'new-batch' }, 1200), 0)
 })

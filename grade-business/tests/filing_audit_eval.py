@@ -7,6 +7,9 @@ from pathlib import Path, PureWindowsPath
 
 
 KEY_FIELDS = ("ruleId", "subject", "field", "attachmentId", "location")
+SUBCHECK_FIELDS = ("caseId", "ruleId", "key", "scopeKey")
+SUBCHECK_STATUSES = ("checked", "issue_found", "not_applicable",
+                     "insufficient_evidence", "execution_failed")
 
 
 def case_index(data):
@@ -279,13 +282,151 @@ def counts_by_stratum(groups, labels, results, final_started):
     return summary
 
 
+def subcheck_records(cases, *, observed):
+    """用途 按样本、规则、子项和范围索引覆盖记录。
+    参数 cases 为待评分样本，observed 表示从批次覆盖回执读取。
+    返回值 子项身份到原始记录列表的映射，允许保留观测重复以便报告。
+    """
+    records = {}
+    for case_id, case in cases.items():
+        collection = case.get("coverage") if observed else case
+        if collection is None:
+            continue
+        if not isinstance(collection, dict):
+            raise ValueError("子项覆盖回执必须是对象")
+        rows = collection.get("subchecks", [])
+        if not isinstance(rows, list):
+            raise ValueError("子项记录必须放在 subchecks 列表中")
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("子项记录必须是对象")
+            if observed and row.get("scopeKey") in (None, ""):
+                continue
+            identity = (case_id, *(row.get(name) for name in SUBCHECK_FIELDS[1:]))
+            if any(not isinstance(value, str) or not value.strip() for value in identity):
+                raise ValueError("子项必须有明确规则、子项键和范围键")
+            if observed and row.get("status") not in SUBCHECK_STATUSES:
+                raise ValueError("观测子项状态不符合审核接口约定")
+            if not observed and identity in records:
+                raise ValueError("标注集中同一子项范围必须只出现一次")
+            records.setdefault(identity, []).append(row)
+    return records
+
+
+def subcheck_details(keys):
+    """用途 将子项身份变为报表中可定位的明细。
+    参数 keys 为样本、规则、子项和范围的身份键集合。
+    返回值 按身份排序的明细，不包含原文引用。
+    """
+    return [dict(zip(SUBCHECK_FIELDS, key)) for key in sorted(keys)]
+
+
+def precise_evidence_anchor(ref):
+    """用途 确定用于精确评分的脱敏原件位置及 Word 表格坐标。
+    参数 ref 为黄金证据或已观测证据，保留归档成员及分册范围。
+    返回值 精确位置键，原件位置缺失或类型不符时抛出 ValueError。
+    """
+    if not isinstance(ref, dict) or not isinstance(ref.get("fileName", ""), str):
+        raise ValueError("证据必须是带有效文件名的对象")
+    attachment, location, archive_member = evidence_anchor(ref)
+    member = ref.get("memberPath", archive_member)
+    scope, region = ref.get("scopeId", ""), ref.get("visualRegionId", "")
+    if any(not isinstance(value, str) or not value.strip() for value in (attachment, location)):
+        raise ValueError("精确证据缺少附件或原件位置")
+    member_conflicts = archive_member and member != archive_member
+    if (member != "" and not valid_member_path(member)) or member_conflicts:
+        raise ValueError("精确证据的归档成员路径无效或与文件名不一致")
+    if not isinstance(scope, str) or not isinstance(region, str):
+        raise ValueError("证据材料范围和图像区域必须是字符串")
+
+    word = ref.get("wordAnchor")
+    if word is None:
+        return attachment, location, member, scope, region, ()
+    if not isinstance(word, dict):
+        raise ValueError("Word 精确证据坐标必须是对象")
+    coordinates = tuple(word.get(name, 0) for name in ("paragraph", "table", "row", "column"))
+    if any(type(value) is not int or value < 0 for value in coordinates) or not coordinates[0]:
+        raise ValueError("Word 精确证据缺少有效段落或表格坐标")
+    cell = coordinates[1:]
+    if any(cell) and not all(cell):
+        raise ValueError("Word 单元格须同时标记表、行和列")
+    return attachment, location, member, scope, region, coordinates
+
+
+def precise_evidence_set(rows):
+    """用途 将同一子项的全部证据合并为原件位置集合。
+    参数 rows 为该子项未经提取或筛选的证据列表。
+    返回值 原件位置集合，输入无效时抛出 ValueError。
+    """
+    if not isinstance(rows, list):
+        raise ValueError("子项证据必须是列表")
+    return {precise_evidence_anchor(row) for row in rows}
+
+
+def subcheck_evidence_scores(expected, observed, recorded):
+    """用途 衡量已标注的子项是否返回完整且精确的原件位置集合。
+    参数 expected、observed 为标注及观测记录索引，recorded 为有唯一有效回执的身份集合。
+    返回值 原件精确匹配数、分母、比例和诊断，未标注证据时返回 None。
+    """
+    matched, mismatched, missing = set(), set(), set()
+    for key, (label,) in expected.items():
+        if "evidence" not in label:
+            continue
+        gold = precise_evidence_set(label["evidence"])
+        if not gold:
+            raise ValueError("黄金证据若提供就必须包含可核对的原件位置")
+        if key not in recorded:
+            missing.add(key)
+            continue
+        try:
+            actual = precise_evidence_set(observed[key][0].get("evidence", []))
+        except ValueError:
+            actual = set()
+        (matched if gold == actual else mismatched).add(key)
+    total = len(matched) + len(mismatched) + len(missing)
+    if not total:
+        return None
+    return {"expected": total, "matched": len(matched), "rate": ratio(len(matched), total),
+            "mismatched": subcheck_details(mismatched),
+            "missingSubchecks": subcheck_details(missing)}
+
+
+def subcheck_metrics(gold_cases, results):
+    """用途 汇总可选的子项覆盖回执与原件精确匹配，保留历史报告协议。
+    参数 gold_cases、results 分别为已索引的标注和未转换的观测样本。
+    返回值 需追加到原报告的指标对象。
+    """
+    selected = {key: case for key, case in gold_cases.items() if "subchecks" in case}
+    if not selected:
+        return {}
+    expected = subcheck_records(selected, observed=False)
+    actual = subcheck_records({key: results.get(key, {}) for key in selected}, observed=True)
+    duplicates = {key for key, entries in actual.items() if len(entries) > 1}
+    recorded = (expected.keys() & actual.keys()) - duplicates
+    counts = Counter(actual[key][0]["status"] for key in recorded)
+    verified = counts["checked"] + counts["issue_found"]
+    coverage = {"expected": len(expected), "recorded": len(recorded), "verified": verified,
+                "recordedRate": ratio(len(recorded), len(expected)),
+                "verifiedRate": ratio(verified, len(expected)),
+                "byStatus": {status: counts[status] for status in SUBCHECK_STATUSES},
+                "missing": subcheck_details(expected.keys() - actual.keys()),
+                "duplicates": subcheck_details(duplicates),
+                "unexpected": subcheck_details(actual.keys() - expected.keys())}
+    evidence = subcheck_evidence_scores(expected, actual, recorded)
+    report = {"subcheckCoverage": coverage}
+    if evidence is not None:
+        report["evidenceExactMatch"] = evidence
+    return report
+
+
 def evaluate(gold, observed):
     """用途 对同一份标注分别计算自动预审与最终复核的业绩。
     参数 gold 为标注集，observed 为逐样本结果，可带脱敏的版本元数据。
-    返回值 两阶段评测结果，无最终记录时端到端结果为 None。
+    返回值 两阶段评测结果及可选子项指标，无最终记录时端到端结果为 None。
     """
     labels, groups = {}, {}
-    for case_id, case in case_index(gold).items():
+    gold_cases = case_index(gold)
+    for case_id, case in gold_cases.items():
         keys = [defect_key(record) for record in case["defects"]]
         if len(set(keys)) != len(keys):
             raise ValueError("标注集中同一缺陷必须只出现一次")
@@ -298,6 +439,7 @@ def evaluate(gold, observed):
     results = case_index(observed)
     if results.keys() - labels.keys():
         raise ValueError("结果集含未标注样本")
+    subchecks = subcheck_metrics(gold_cases, results)
     issue_inputs = {}
     for case_id, case in results.items():
         if "issuePages" in case:
@@ -312,6 +454,7 @@ def evaluate(gold, observed):
         report["byStratum"] = counts_by_stratum(groups, labels, results, final is not None)
     if issue_inputs:
         report["issuePageInputs"] = issue_inputs
+    report.update(subchecks)
     return report
 
 

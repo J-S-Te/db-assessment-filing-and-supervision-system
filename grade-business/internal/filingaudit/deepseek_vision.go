@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -38,9 +39,19 @@ const topologyFormatRefocusPrompt = `仅核对这张网络拓扑原图。图中�
 
 const topologyOCRHintCheckpoint = "拓扑图 OCR 待核线索"
 
+type topologyRefocusState string
+
+const (
+	topologyFocusPending       topologyRefocusState = "pending"
+	topologyFocusPendingFormat topologyRefocusState = "pending_after_format"
+	topologyFocusStarted       topologyRefocusState = "started"
+	topologyFocusFinished      topologyRefocusState = "finished"
+)
+
 type visualObservation struct {
 	Status      string `json:"status"`
 	Value       string `json:"value"`
+	refocus     topologyRefocusState
 	ocrFallback bool
 }
 
@@ -118,70 +129,102 @@ func (d *DeepSeek) observeImage(ctx context.Context, doc Document, image Image, 
 	store ReviewCheckpoints,
 ) (*preparedSource, error) {
 	topology := isReportTopology(doc, image)
-	key, cached, refocusLegacy, err := d.visualCheckpoint(ctx, store, doc, image, topology)
+	key, cached, err := d.visualCheckpoint(ctx, store, doc, image, topology)
 	if err != nil {
 		return nil, err
 	}
-	if cached != nil && !refocusLegacy {
+	if cached != nil && cached.refocus != topologyFocusPending && cached.refocus != topologyFocusPendingFormat {
 		return imageObservationSource(doc, image, ordinal, *cached), nil
 	}
+	group := "visual"
+	if topology {
+		group = "topology-vision"
+	}
+	ctx = withUsageScope(withUsageImage(ctx, image, group), key, "")
 	observed, formatFallback, err := d.initialVisualObservation(ctx, image, store, topology, cached)
 	if err != nil {
 		return nil, err
 	}
-	var saved visualObservation
+	save := func(state visualObservation) error {
+		return saveVisualObservation(ctx, store, key, imageObservationSource(doc, image, ordinal, state), state.refocus)
+	}
 	if topology && observed.Status == topologyPartial && observed.Value != "" {
-		// 在定焦前保存待核线索，自动续领时沿用其核验性质。
-		partial := imageObservationSource(doc, image, ordinal, observed)
-		if err := saveVisualObservation(ctx, store, key, partial); err != nil {
-			return nil, err
-		}
-		saved = observed
-		observed, err = d.refocusTopology(ctx, image, store, observed, formatFallback)
+		observed, err = d.continueTopologyObservation(ctx, image, store, observed, formatFallback, save)
 		if err != nil {
 			return nil, err
 		}
 	}
-	source := imageObservationSource(doc, image, ordinal, observed)
-	if observed.Value != "" && observed != saved {
-		if err := saveVisualObservation(ctx, store, key, source); err != nil {
+	if observed.Value != "" {
+		if err := save(observed); err != nil {
 			return nil, err
 		}
 	}
-	return source, nil
+	return imageObservationSource(doc, image, ordinal, observed), nil
 }
 
-// visualCheckpoint 用途为复用已有图像核验，只允许旧拓扑局部线索进入新版定焦。
+// continueTopologyObservation 用途为在保留已有线索后继续定焦，并在外送前持久化开始标记。
+// 参数 ctx、image、store 为当前任务、批准的原图和租约，prior、formatFallback 为前序观察，save 写入当前图像检查点。
+// 返回值 定焦核验后的观察或失败原因。
+func (d *DeepSeek) continueTopologyObservation(ctx context.Context, image Image, store ReviewCheckpoints,
+	prior visualObservation, formatFallback bool, save func(visualObservation) error,
+) (visualObservation, error) {
+	if prior.refocus == "" {
+		prior.refocus = topologyFocusPending
+		if formatFallback {
+			prior.refocus = topologyFocusPendingFormat
+		}
+	}
+	if err := save(prior); err != nil {
+		return prior, err
+	}
+	markStarted := func() error {
+		// 外送前先占用本图的定焦机会。中断后无法证明未外送时保留局部线索。
+		started := prior
+		started.refocus = topologyFocusStarted
+		return save(started)
+	}
+	focused, err := d.refocusTopology(ctx, image, store, prior, prior.refocus == topologyFocusPendingFormat, markStarted)
+	if err == nil {
+		focused.refocus = topologyFocusFinished
+	}
+	return focused, err
+}
+
+// visualCheckpoint 用途为按相同原件及裁切数据复用观察，识别可证明未定焦的记录。
 // 参数 ctx、store、doc、image、topology 为任务、存储、所属材料、图像和拓扑标识。
-// 返回值 当前保存键、既有观察、是否需要为旧观察补取，以及访问错误。
+// 返回值 当前保存键、既有观察以及访问错误。
 func (d *DeepSeek) visualCheckpoint(ctx context.Context, store ReviewCheckpoints,
 	doc Document, image Image, topology bool,
-) (string, *visualObservation, bool, error) {
-	if store == nil {
-		return "", nil, false, nil
-	}
+) (string, *visualObservation, error) {
 	legacy, err := materialFingerprint(doc.ScopeID, checkpointProtocol, visualPrompt,
 		d.config.Model, d.config.DocumentReasoningEffort, d.config.MaxTokens,
 		doc.AttachmentID, doc.FileName, image)
 	if err != nil {
-		return "", nil, false, err
+		return "", nil, err
 	}
 	key := legacy
 	if topology {
 		key, err = fingerprint(legacy, topologyAssetPrompt, topologyRefocusPrompt)
 		if err != nil {
-			return "", nil, false, err
+			return "", nil, err
 		}
+	}
+	if store == nil {
+		return key, nil, nil
 	}
 	cached, err := loadVisualObservation(ctx, store, key)
 	if err != nil || cached != nil || !topology {
-		return key, cached, false, err
+		return key, cached, err
 	}
 	cached, err = loadVisualObservation(ctx, store, legacy)
-	return key, cached, cached != nil && cached.Status == topologyPartial, err
+	if cached != nil && cached.Status == topologyPartial {
+		// 该旧键早于定焦功能。现行键的无标记局部结果无法证明定焦未开始。
+		cached.refocus = topologyFocusPending
+	}
+	return key, cached, err
 }
 
-// loadVisualObservation 用途为读取图像检查点保留的内容和核验性质。
+// loadVisualObservation 用途为读取图像检查点保留的内容、核验性质和定焦进度。
 // 参数 ctx、store、key 为当前任务、检查点和图像输入键。
 // 返回值 有效的已保存观察或检查点访问错误。
 func loadVisualObservation(ctx context.Context, store ReviewCheckpoints, key string) (*visualObservation, error) {
@@ -197,13 +240,16 @@ func loadVisualObservation(ctx context.Context, store ReviewCheckpoints, key str
 		return nil, nil
 	}
 	return &visualObservation{Status: cached.TopologyStatus, Value: ref.Quote,
-		ocrFallback: partialObservation && cached.Message == topologyOCRHintCheckpoint}, nil
+		ocrFallback: partialObservation && cached.Message == topologyOCRHintCheckpoint,
+		refocus:     cached.visualRefocus}, nil
 }
 
-// saveVisualObservation 用途为保存来自当前图像的观察性质、内容和原件定位。
-// 参数 ctx、store、key、source 为任务、检查点、当前图像键和经过校验的观察。
+// saveVisualObservation 用途为保存当前受控图像的观察、原件定位和定焦进度。
+// 参数 ctx、store、key、source、state 为任务、存储、图像键、已校验观察及定焦状态。
 // 返回值 可选检查点的访问错误。
-func saveVisualObservation(ctx context.Context, store ReviewCheckpoints, key string, source *preparedSource) error {
+func saveVisualObservation(ctx context.Context, store ReviewCheckpoints,
+	key string, source *preparedSource, state topologyRefocusState,
+) error {
 	if store == nil {
 		return nil
 	}
@@ -212,7 +258,7 @@ func saveVisualObservation(ctx context.Context, store ReviewCheckpoints, key str
 		message = topologyOCRHintCheckpoint
 	}
 	check := Result{RuleID: source.Prompt.RuleID, Status: "manual", Message: message,
-		Evidence: []Evidence{source.Ref}, TopologyStatus: source.VisualStatus}
+		Evidence: []Evidence{source.Ref}, TopologyStatus: source.VisualStatus, visualRefocus: state}
 	return store.Save(ctx, key, BatchResult{Checks: []Result{check}})
 }
 
@@ -256,10 +302,10 @@ func (d *DeepSeek) initialVisualObservation(ctx context.Context, image Image, st
 
 // refocusTopology 用途为对已有局部线索的拓扑图进行一次以资产为重点的独立核证。
 // 参数 ctx、image、store、prior 为任务、原来的已授权图像、租约及已有局部线索。
-// 参数 formatFallback 表示此前两次视觉响应格式均未通过校验。
+// 参数 formatFallback 表示此前两次视觉响应格式均未通过校验，markStarted 保存外送前的开始标记。
 // 返回值 完整图像观察、保留人工核验状态的线索，或任务错误。
 func (d *DeepSeek) refocusTopology(ctx context.Context, image Image, store ReviewCheckpoints,
-	prior visualObservation, formatFallback bool,
+	prior visualObservation, formatFallback bool, markStarted func() error,
 ) (visualObservation, error) {
 	prompt := visualPrompt + topologyAssetPrompt + topologyRefocusPrompt
 	if formatFallback {
@@ -269,19 +315,26 @@ func (d *DeepSeek) refocusTopology(ctx context.Context, image Image, store Revie
 	if err != nil {
 		return prior, err
 	}
+	slotStarted := time.Now()
 	select {
 	case d.slots <- struct{}{}:
 		defer func() { <-d.slots }()
 	case <-ctx.Done():
 		return prior, ctx.Err()
 	}
+	waited := time.Since(slotStarted)
 	if store != nil {
 		if err := store.BeforeRequest(ctx); err != nil {
 			return prior, err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return prior, err
+	}
 	var focused visualObservation
-	_, err = d.complete(withUsageStage(ctx, ObservingImages), wire, func(raw []byte) (bool, error) {
+	callCtx := withUsageAttempt(withUsageStage(ctx, ObservingImages), wire, 1, "visual_refocus", waited)
+	callCtx = withModelBeforeSend(callCtx, markStarted)
+	_, err = d.complete(callCtx, wire, func(raw []byte) (bool, error) {
 		result, validationErr := decodeVisualObservation(raw)
 		focused = result
 		return false, validationErr
@@ -374,9 +427,22 @@ func imageObservationSource(doc Document, image Image, ordinal int, observed vis
 	source.Prompt.CertificateTechnology = image.CertificateTechnology
 	source.Prompt.Text, source.Prompt.Kind, source.Prompt.RuleID = observed.Value, kind, image.RuleID
 	source.Ref.Kind, source.Ref.Quote = kind, observed.Value
+	if isReportTopology(doc, image) {
+		source.Ref.VisualRegionID = visualRegionID(image)
+	}
 	source.VisualStatus = observed.Status
 	source.ocrFallback = observed.ocrFallback
 	return &source
+}
+
+// visualRegionID 用途为区分同一原件位置的不同批准图像内容。
+// 参数 image 为已经按当前部署审批裁切和脱敏的图像。
+// 返回值 裁切内容的摘要，无图像数据时为空。
+func visualRegionID(image Image) string {
+	if len(image.Data) == 0 {
+		return ""
+	}
+	return usageDigest(image.Data)
 }
 
 // unreadableTextChecks 用途为保留有批准视觉区域但无文字层的材料，以便进入后续局部核验。
@@ -401,12 +467,9 @@ func unreadableTextChecks(doc Document) ([]Result, error) {
 // 返回值 已批准区域涉及待复核规则且仍无图像观察时为真。
 func hasPendingVisualEvidence(file reviewedDocument) bool {
 	for _, image := range pendingVisualImages(file) {
-		for _, check := range file.checks {
-			if check.RuleID == image.RuleID && !slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
-				return ref.Kind == "image" && ref.Location == image.Location
-			}) {
-				return true
-			}
+		if slices.ContainsFunc(file.checks, func(check Result) bool { return check.RuleID == image.RuleID }) &&
+			!hasApprovedImageEvidence(file.doc, image, file.checks) {
+			return true
 		}
 	}
 	return false

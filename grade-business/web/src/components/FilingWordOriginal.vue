@@ -1,13 +1,16 @@
 <script setup lang="ts">
+import type { Options } from 'docx-preview'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { wordLayoutParagraphIndex, wordParagraphKey, type FilingTextDocument } from '../lib/filingReviewEvidence'
 import { wordLayoutParagraphText, wordLayoutRenderElement } from '../lib/filingWordLayout'
-import { fitWordCellPictures, prepareWordCellPictures } from '../lib/filingWordPictures'
+import { fitWordCellPictures, markWordCitationPictures, prepareWordCellPictures,
+  wordCitationPicturePlan } from '../lib/filingWordPictures'
 
+type LayoutCitation = { document: FilingTextDocument; paragraph: number; quote?: string; pictureName?: string }
 const props = defineProps<{
   url: string
   active: boolean
-  citation?: { document: FilingTextDocument; paragraph: number; quote?: string }
+  citation?: LayoutCitation
 }>()
 const emit = defineEmits<{ failed: []; located: [found: boolean]; geometry: [] }>()
 const documentHTML = ref('')
@@ -27,7 +30,7 @@ async function read() {
   documentHTML.value = ''
   anchorPrefix = ''
   try {
-    const [response, { defaultOptions, renderAsync }] = await Promise.all([
+    const [response, { defaultOptions, parseAsync, renderDocument }] = await Promise.all([
       fetch(props.url, { signal: current.signal, redirect: 'error' }),
       import('docx-preview'),
     ])
@@ -37,14 +40,22 @@ async function read() {
     const data = await response.blob()
     if (current.signal.aborted) return
     const page = document.createElement('div')
-    await renderAsync(data, page, page, {
+    const options: Partial<Options> = {
       breakPages: true, ignoreLastRenderedPageBreak: false, renderAltChunks: false,
       renderComments: false, useBase64URL: true,
       h: value => wordLayoutRenderElement(value, defaultOptions.h, legacy),
-    })
+    }
+    const word = await parseAsync(data, options)
+    // 分页可能拆分正文树。先记录原始段落与图片关系，再生成页面。
+    const pictures = wordCitationPicturePlan(prefix, word)
+    page.append(...await renderDocument(word, options))
     if (current.signal.aborted) return
     if (!page.querySelector('section.docx')) throw new Error('Word 原件没有可预览的页面')
-    if (/^filing_review_[a-f0-9]{16}_$/.test(prefix)) anchorPrefix = prefix
+    if (/^filing_review_[a-f0-9]{16}_$/.test(prefix)) {
+      await markWordCitationPictures(page, pictures)
+      if (current.signal.aborted) return
+      anchorPrefix = prefix
+    }
     prepareWordCellPictures(page)
     page.querySelectorAll('script,iframe,object,embed,link,meta,base,form').forEach(node => node.remove())
     page.querySelectorAll('a[href]').forEach(link => link.removeAttribute('href'))
@@ -55,7 +66,7 @@ async function read() {
     documentHTML.value = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
       <meta http-equiv="Content-Security-Policy" content="${policy}">
       <style>body{margin:0;background:#e9f0f8}.docx-wrapper{min-width:max-content}
-      p[data-word-layout-citation]{outline:2px solid #8a5c14;outline-offset:2px}
+      [data-word-layout-citation]{outline:2px solid #8a5c14;outline-offset:2px}
       p[data-word-layout-citation]:not(td p,th p){background-color:#fff0ac!important}
       [data-word-layout-symbol="☑"],[data-word-layout-symbol="□"]{
         position:relative;display:inline-block;box-sizing:border-box;width:.9em;height:.9em;
@@ -77,7 +88,7 @@ async function read() {
 }
 
 /**
- * 用途 让原版中可靠对应的段落居中并标出当前批注。
+ * 用途 让原版中可靠对应的图片或段落居中并标出当前批注。
  * 参数 无，目标来自附件的已核验段号及解析正文。
  * 返回值 无，通知父组件是否定位成功。
  */
@@ -92,6 +103,33 @@ function revealCitation() {
     emit('geometry')
     return
   }
+  const match = layoutCitationElement(content, citation)
+  const anchor = match?.getClientRects().length ? match : undefined
+  emit('located', Boolean(anchor))
+  if (anchor) {
+    anchor.dataset.wordLayoutCitation = wordParagraphKey(citation.document.member, citation.paragraph)
+    const bounds = anchor.getBoundingClientRect()
+    const left = bounds.left < 0 || bounds.right > view.innerWidth ? view.scrollX + bounds.left - 16 : view.scrollX
+    view.scrollTo({ top: view.scrollY + bounds.top - view.innerHeight / 3, left })
+    if (matchMedia('(max-width: 860px)').matches) frame.value?.scrollIntoView({ block: 'nearest' })
+  }
+  emit('geometry')
+}
+
+/**
+ * 用途 为当前引用查找同段同媒体的原图或对应的正文段落。
+ * 参数 content 为隔离的原文版式，citation 为已核引文及解析后的文档。
+ * 返回值 可可靠定位的原版节点，证据不足时为空。
+ */
+function layoutCitationElement(content: Document, citation: LayoutCitation) {
+  if (citation.pictureName) {
+    const pictures = Array.from(content.querySelectorAll<HTMLImageElement>(
+      'img[data-word-picture-paragraph][data-word-picture-name]',
+    )).filter(picture => picture.dataset.wordPictureParagraph === String(citation.paragraph) &&
+      picture.dataset.wordPictureName === citation.pictureName)
+    const picture = pictures.length === 1 ? pictures[0] : undefined
+    return picture?.complete && picture.naturalWidth > 0 && picture.naturalHeight > 0 ? picture : undefined
+  }
   const paragraphs = Array.from(content.querySelectorAll<HTMLElement>('section.docx > article p'))
   const pages = Array.from(content.querySelectorAll('section.docx'))
   const pageNumbers = new Map<Element | null, number>(pages.map((page, index) => [page, index]))
@@ -104,17 +142,7 @@ function revealCitation() {
       quote: citation.quote,
       anchorIndexes,
     })
-  const paragraph = match === undefined ? undefined : paragraphs[match]
-  const anchor = paragraph?.getClientRects().length ? paragraph : undefined
-  emit('located', Boolean(anchor))
-  if (anchor) {
-    anchor.dataset.wordLayoutCitation = wordParagraphKey(citation.document.member, citation.paragraph)
-    const bounds = anchor.getBoundingClientRect()
-    const left = bounds.left < 0 || bounds.right > view.innerWidth ? view.scrollX + bounds.left - 16 : view.scrollX
-    view.scrollTo({ top: view.scrollY + bounds.top - view.innerHeight / 3, left })
-    if (matchMedia('(max-width: 860px)').matches) frame.value?.scrollIntoView({ block: 'nearest' })
-  }
-  emit('geometry')
+  return match === undefined ? undefined : paragraphs[match]
 }
 
 /**

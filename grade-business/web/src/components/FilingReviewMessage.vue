@@ -8,9 +8,9 @@ const review = computed(() => filingReviewMessage(props.message, props.status))
 
 <template>
   <div v-if="message.trim()" class="review-message">
-    <ol v-if="review.numbered && review.points.length" class="message-points message-issues" aria-label="审核问题">
+    <ul v-if="review.numbered && review.points.length" class="message-points" aria-label="规则级预审说明">
       <li v-for="point in review.points" :key="point">{{ point }}</li>
-    </ol>
+    </ul>
     <p v-else-if="review.points.length" class="message-conclusion">{{ review.points.join('。') }}</p>
     <div v-if="review.advice.length" class="message-advice">
       <strong>怎么处理</strong>
@@ -30,8 +30,6 @@ const review = computed(() => filingReviewMessage(props.message, props.status))
 .message-points { display: grid; gap: .25rem; margin: 0; padding-inline-start: 1.15rem; }
 .message-points li { overflow-wrap: anywhere; }
 .message-points li::marker { color: #527ba9; }
-.message-issues { padding-inline-start: 1.75rem; }
-.message-issues li::marker { content: counter(list-item) "、"; font-weight: 600; }
 .message-conclusion { margin: 0; overflow-wrap: anywhere; }
 .message-advice { display: grid; gap: .2rem; padding: .45rem .6rem; border-radius: 6px; background: #f2f6fb; }
 .message-advice > strong { font-size: .875rem; color: #264668; }

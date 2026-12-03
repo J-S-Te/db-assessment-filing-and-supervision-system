@@ -1,4 +1,4 @@
-import type { Attachment, FilingReviewItem, FilingRuleCheck, FilingRuleEvidence } from './domain'
+import type { Attachment, FilingReviewItem, FilingRuleCheck, FilingRuleEvidence, FilingTopologyComparison } from './domain'
 import { filingDocumentKind } from './materialIssues.ts'
 
 export interface FilingTextDocument {
@@ -20,6 +20,7 @@ export interface WordEvidenceTarget {
   member?: string
   paragraph?: number
   quote?: string
+  pictureName?: string
 }
 
 const rulesByMaterial = new Map<string, readonly string[]>([
@@ -52,6 +53,44 @@ export function reviewRows<T extends FilingReviewItem>(items: readonly T[],
   })
 }
 
+type IndexedCitation = { evidence: FilingRuleEvidence; index: number }
+type CitationGroup = { comparison?: FilingTopologyComparison; citations: IndexedCitation[] }
+
+/**
+ * 用途 将同一设备的图像和正文出处放在一起，沿用原有的跳转索引。
+ * 参数 citations 为当前材料可见的引用，comparisons 为资产规则的逐项结果。
+ * 返回值 逐项图文依据与其他未绑定的审核依据。
+ */
+export function groupTopologyCitations(citations: IndexedCitation[],
+  comparisons: FilingTopologyComparison[] = [],
+): CitationGroup[] {
+  const groups: CitationGroup[] = []
+  const groupedIndexes = new Set<number>()
+  for (const comparison of comparisons) {
+    const references = comparison.evidence.flatMap(evidence => {
+      const citation = citations.find(item => sameCitation(item.evidence, evidence))
+      return citation ? [citation] : []
+    })
+    if (!references.length || references.length !== comparison.evidence.length) continue
+    groups.push({ comparison, citations: references })
+    for (const reference of references) groupedIndexes.add(reference.index)
+  }
+  const remaining = citations.filter(item => !groupedIndexes.has(item.index))
+  if (remaining.length) groups.push({ citations: remaining })
+  return groups
+}
+
+/**
+ * 用途 核对两条引用是否指向同一个原件区域和同一摘录。
+ * 参数 first、second 为需要匹配的原件引用。
+ * 返回值 引用可共用跳转索引时为真。
+ */
+function sameCitation(first: FilingRuleEvidence, second: FilingRuleEvidence) {
+  return first.attachmentId === second.attachmentId && first.fileName === second.fileName &&
+    first.scopeId === second.scopeId && first.location === second.location && first.quote === second.quote &&
+    first.kind === second.kind && first.visualRegionId === second.visualRegionId
+}
+
 /**
  * 用途 判断所选材料是否支持现有 Word 文字预览。
  * 参数 attachment 为备案附件，member 为可选的备案包成员路径。
@@ -79,10 +118,18 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const position = image
     ? /^第\s*([1-9]\d*)\s*段 · (?:内嵌图像 |旧版内嵌图像(?:$| · ))/
     : /^第\s*([1-9]\d*)\s*段$/
-  const found = position.exec(evidence.location)
-  const paragraph = found && (!evidence.kind || image || embeddedProof) && (attachment.kind !== 'filing_package' || member) &&
-    canPreviewWord(attachment, member) ? Number(found[1]) : undefined
-  return { attachment, member, paragraph, quote: paragraph && !image && !embeddedProof ? evidence.quote : undefined }
+  const anchored = evidence.wordAnchor?.paragraph
+  const found = anchored !== undefined && Number.isSafeInteger(anchored) && anchored > 0
+    ? anchored : Number(position.exec(evidence.location)?.[1])
+  const paragraph = found > 0 && (!evidence.kind || image || embeddedProof) &&
+    (attachment.kind !== 'filing_package' || member) && canPreviewWord(attachment, member) ? found : undefined
+  const pictureName = image && paragraph
+    ? /^第\s*[1-9]\d*\s*段 · 内嵌图像 (.+)$/u.exec(evidence.location)?.[1]
+      ?.replace(/ · [a-z_]+ 图像区域 \(\d+,\d+ \d+×\d+\)$/u, '') : undefined
+  return {
+    attachment, member, paragraph, quote: paragraph && !image && !embeddedProof ? evidence.quote : undefined,
+    ...(pictureName ? { pictureName } : {}),
+  }
 }
 
 /**

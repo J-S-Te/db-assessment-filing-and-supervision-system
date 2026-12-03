@@ -39,7 +39,7 @@ func TestFilingDataCaptionUsesOrdinal(t *testing.T) {
 	doc.Lines[1].FormRow = fixtureFormRow(doc, 6, 1, 2)
 	doc.Lines[4].FormRow = fixtureFormRow(doc, 6, 4, 5)
 	doc.Lines[4].FormRow.Page++
-	facts := filingFormFindings(doc)["carried_data"]
+	facts := filingFormFinding(doc, "carried_data")
 	if len(facts.Failed) != 0 {
 		t.Fatalf("每张的 /1 不代表总张数：%v", facts.Failed)
 	}
@@ -58,7 +58,7 @@ func TestFilingDataCaptionUsesOrdinal(t *testing.T) {
 		t.Fatalf("旧式总张数判断应由原标题复核：%+v", got)
 	}
 	doc.Lines[3].Text = "表六（2/2）数据摸底调查表"
-	facts = filingFormFindings(doc)["carried_data"]
+	facts = filingFormFinding(doc, "carried_data")
 	if len(facts.Failed) != 1 || !strings.Contains(facts.Failed[0], "标题应为（2/1）") {
 		t.Fatalf("第二张的错误编号应明确指出：%+v", facts)
 	}

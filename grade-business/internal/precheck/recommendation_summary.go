@@ -9,48 +9,35 @@ import (
 	"grade-business/internal/privacy"
 )
 
-type auditIssueSummary struct {
-	defects, pending             []string
-	confirmedRules, pendingRules map[string]bool
-}
-
-// summarizeAuditIssues 用途 从批次快照提炼独立缺陷和待核事项，兼容旧版规则结果。
-// 参数 job 为已保存的预审批次及其证据。
-// 返回值 按问题编号去重后的两类描述及已具备明细的规则。
-func summarizeAuditIssues(job Job) auditIssueSummary {
-	result := auditIssueSummary{confirmedRules: make(map[string]bool), pendingRules: make(map[string]bool)}
-	issues := job.Issues
-	if issues == nil {
-		issues = filingaudit.AuditIssues(job.Checks, nil)
-	}
+// recommendationIssues 用途 按存档标识去重并区分明确缺陷与人工待核。
+// 参数 issues 为已持久化的逐条快照。
+// 返回值 保留原证据和顺序的已确认问题及待核事项，覆盖缺口独立展示。
+func recommendationIssues(issues []filingaudit.Issue) (confirmed, pending []filingaudit.Issue) {
 	seen := make(map[string]bool, len(issues))
 	for _, issue := range issues {
-		if issue.Kind == "coverage" || seen[issue.ID] ||
+		if issue.ID == "" || issue.Kind == "coverage" || seen[issue.ID] ||
 			issue.Status == "pending" && filingaudit.IsIncompleteRuleMessage(issue.Message) {
 			continue
 		}
-		detail := shortConclusion(issue.Message)
-		if detail == "" {
+		if shortConclusion(issue.Message) == "" {
 			continue
 		}
 		seen[issue.ID] = true
 		switch issue.Status {
 		case "confirmed":
-			result.defects = append(result.defects, detail)
-			result.confirmedRules[issue.RuleID] = true
+			confirmed = append(confirmed, issue)
 		case "pending":
-			result.pending = append(result.pending, detail)
-			result.pendingRules[issue.RuleID] = true
+			pending = append(pending, issue)
 		}
 	}
-	return result
+	return confirmed, pending
 }
 
 // recommendationSummary 用途 将当前建议的实际依据汇总为一句话。
 // 参数 rec、job 为当前审核建议和任务，coverageUncertain 表示覆盖范围待确认，
-// defects、pending 为已确认问题和待核事项。
+// legacy 表示此批次仅有规则级结果。
 // 返回值 可直接显示的审核结论。
-func recommendationSummary(rec *Recommendation, job Job, coverageUncertain bool, defects, pending []string) string {
+func recommendationSummary(rec *Recommendation, job Job, coverageUncertain, legacy bool) string {
 	if rec.Action == "pass" {
 		return "必传材料齐全，适用的审核项均通过。"
 	}
@@ -58,47 +45,38 @@ func recommendationSummary(rec *Recommendation, job Job, coverageUncertain bool,
 	if len(rec.MissingMaterials) > 0 {
 		parts = append(parts, "缺少"+conclusionList(rec.MissingMaterials, 3, "份必传材料"))
 	}
-	if len(defects) > 0 {
-		parts = append(parts, "已确认"+conclusionList(defects, 3, "项需补正问题"))
+	if len(rec.ConfirmedIssues) > 0 {
+		parts = append(parts, "已确认"+issueConclusionList(rec.ConfirmedIssues, 3, "项需补正问题"))
 	}
-	if len(pending) > 0 {
-		parts = append(parts, "需人工核实"+conclusionList(pending, 2, "项"))
+	if len(rec.PendingIssues) > 0 {
+		parts = append(parts, "需人工核实"+issueConclusionList(rec.PendingIssues, 2, "项"))
+	}
+	if legacy && len(rec.FailedChecks) > 0 {
+		parts = append(parts, "规则级补正提示为"+conclusionList(rec.FailedChecks, 3, "项规则"))
+	}
+	if legacy && len(rec.ManualChecks) > 0 {
+		parts = append(parts, "规则级人工复核提示为"+conclusionList(rec.ManualChecks, 2, "项规则"))
 	}
 	switch {
 	case coverageUncertain:
 		parts = append(parts, "材料审核覆盖情况待核实")
 	case rec.Incomplete || job.MaterialReviewTotal > 0 && job.Source != "deepseek":
 		parts = append(parts, "部分材料或审核项尚待核验")
+	case len(parts) == 0:
+		parts = append(parts, "请查阅规则级记录并人工复核")
 	}
 	return privacy.MaskIdentityNumbers(strings.Join(parts, "，")) + "。"
 }
 
-// conclusionDetail 用途 提取与该项最终状态一致的简短事实。
-// 参数 check 为已核验的规则结论，fallback 为没有可概括内容时的审核项说明。
-// 返回值 优先使用带对应标签的问题，兼容历史无标签说明。
-func conclusionDetail(check filingaudit.Result, fallback string) string {
-	prefixes := []string{"【待核实】", "【新增待核实】", "【待比对】"}
-	if check.Status == "fail" {
-		prefixes = []string{"【明确缺陷】", "【跨材料缺陷】", "【前后不一致】"}
+// issueConclusionList 用途 使用和公开明细相同的逐条快照概括问题。
+// 参数 issues 为相同状态的明细，limit 为展示数量，suffix 为计数单位和说明。
+// 返回值 保留明细总数的简短结论。
+func issueConclusionList(issues []filingaudit.Issue, limit int, suffix string) string {
+	details := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		details = append(details, shortConclusion(issue.Message))
 	}
-	var plain string
-	for line := range strings.SplitSeq(check.Message, "\n") {
-		line = strings.TrimSpace(line)
-		for _, prefix := range prefixes {
-			if detail, ok := strings.CutPrefix(line, prefix); ok {
-				if summary := shortConclusion(detail); summary != "" {
-					return summary
-				}
-			}
-		}
-		if plain == "" && !strings.HasPrefix(line, "【") && !strings.HasPrefix(line, "建议") {
-			plain = shortConclusion(line)
-		}
-	}
-	if plain == "" || filingaudit.IsIncompleteRuleMessage(plain) {
-		return fallback
-	}
-	return plain
+	return conclusionList(details, limit, suffix)
 }
 
 // shortConclusion 用途 从审核说明取第一句并限制面板中单项的长度。

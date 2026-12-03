@@ -64,6 +64,9 @@ func comparisonPriorityDocuments(rule string, formText, reportText []string) (Do
 	formDoc := auditFixture(form, "合成材料.docx", formText...)
 	var reportLines []string
 	if rule == "classification_date" {
+		const object = "定级对象名称：合成日期核对系统"
+		formDoc.Lines = append(formDoc.Lines, Line{Text: object})
+		reportLines = append(reportLines, object)
 		for range 18 {
 			reportLines = append(reportLines, "评审日期："+strings.Repeat("长", 300))
 		}

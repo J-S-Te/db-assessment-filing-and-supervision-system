@@ -11,6 +11,7 @@ import (
 
 const summaryInputLimit = 240 << 10
 const summaryMessageLimit = 800
+const protectionSummaryOutputTokens = 32 << 10
 
 type boundedSummaryGroup struct {
 	group     ruleGroup
@@ -172,7 +173,7 @@ func (d *DeepSeek) summarizeSeparateRules(ctx context.Context, review boundedSum
 			})
 		checks = append(checks, items...)
 		if err != nil {
-			if !recoverableGroupError(err) {
+			if !errors.Is(err, ErrModelBatchBudget) && !recoverableGroupError(err) {
 				return checks, err
 			}
 			deferred = errors.Join(deferred, err)
@@ -203,7 +204,7 @@ func (d *DeepSeek) summarizeMaterialParts(ctx context.Context, review boundedSum
 		items, err := d.summarizeMaterialPart(ctx, part, rules)
 		checks = append(checks, items...)
 		if err != nil {
-			if !recoverableGroupError(err) {
+			if !errors.Is(err, ErrModelBatchBudget) && !recoverableGroupError(err) {
 				return checks, err
 			}
 			deferred = errors.Join(deferred, err)
@@ -235,28 +236,34 @@ func (d *DeepSeek) summarizeMaterialPart(ctx context.Context, part boundedSummar
 		})
 }
 
-// requestBoundedSummaryGroup 用途为执行组内终审并核验结果，单项截断时允许扩大输出后重试一次。
+// requestBoundedSummaryGroup 用途为执行组内终审并核验证据，等级核对可使用较充足的首发额度。
 // 参数 ctx、input、sources、rules、scope、store 为任务、限长输入、真实原文、规则、来源范围及租约存储。
 // 返回值 通过本轮校验的检查项或请求错误，截断前全组已核验时可完成本组。
 func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
 	sources []preparedSource, rules []Rule, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
-	instructions := groupedSystemPrompt(auditSystemPrompt + summaryPromptForRules(rules))
-	wire, err := json.Marshal(completionInput{d.config.Model, d.reasoningForRules(SummarizingReview, rules),
-		d.outputBudget(SummarizingReview), []aiMessage{{"system", instructions}, {"user", string(input)}},
+	instructions, budget := d.initialRuleOutput(SummarizingReview, rules,
+		groupedSystemPrompt(auditSystemPrompt+summaryPromptForRules(rules)))
+	effort := d.reasoningForRules(SummarizingReview, rules)
+	if len(rules) == 1 && rules[0].ID == "protection_level" && effort == "max" &&
+		d.config.SummaryMaxTokens == 0 && budget == defaultDeepSeekConfig().MaxTokens {
+		budget = max(budget, min(protectionSummaryOutputTokens, d.retryOutputBudget()))
+	}
+	wire, err := json.Marshal(completionInput{d.config.Model, effort,
+		budget, []aiMessage{{"system", instructions}, {"user", string(input)}},
 		map[string]string{"type": "json_object"}})
 	if err != nil {
 		return nil, err
 	}
-	complete := func(body []byte) ([]Result, error) {
-		checks, err := d.completeScopedReview(ctx, SummarizingReview, body, sources, rules, store)
-		if errors.Is(err, modelOutputLimit) && ctx.Err() == nil && reusableRuleChecks(checks, rules) {
+	complete := func(callCtx context.Context, body []byte) ([]Result, error) {
+		checks, err := d.completeScopedReview(callCtx, SummarizingReview, body, sources, rules, store)
+		if errors.Is(err, modelOutputLimit) && callCtx.Err() == nil && reusableRuleChecks(checks, rules) {
 			return checks, nil
 		}
 		return checks, err
 	}
 	if len(rules) != 1 {
-		return complete(wire)
+		return complete(ctx, wire)
 	}
 	return d.resumeSingleSummaryOutput(ctx, scope, wire, store, complete)
 }
@@ -265,8 +272,9 @@ func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
 // 参数 ctx、scope、wire、store、complete 为任务、规则来源范围、原始请求、检查点与证据校验回调。
 // 返回值 已核验的单项结论或模型、取消与存储错误。
 func (d *DeepSeek) resumeSingleSummaryOutput(ctx context.Context, scope string, wire []byte,
-	store ReviewCheckpoints, complete func([]byte) ([]Result, error),
+	store ReviewCheckpoints, complete func(context.Context, []byte) ([]Result, error),
 ) ([]Result, error) {
+	ctx = withUsageAttempt(ctx, wire, 0, "", 0)
 	var expanded []byte
 	var key string
 	if jobID, _ := ctx.Value(summaryOutputResumeJobKey{}).(string); jobID != "" && store != nil {
@@ -282,10 +290,10 @@ func (d *DeepSeek) resumeSingleSummaryOutput(ctx context.Context, scope string, 
 		if _, hit, err := store.Load(ctx, key); err != nil {
 			return nil, err
 		} else if hit {
-			return complete(expanded)
+			return complete(withUsageAttempt(ctx, wire, 1, "output_checkpoint", 0), expanded)
 		}
 	}
-	checks, err := complete(wire)
+	checks, err := complete(ctx, wire)
 	if !errors.Is(err, modelOutputLimit) || ctx.Err() != nil {
 		return checks, err
 	}
@@ -300,7 +308,7 @@ func (d *DeepSeek) resumeSingleSummaryOutput(ctx context.Context, scope string, 
 			return checks, err
 		}
 	}
-	return complete(expanded)
+	return complete(withUsageAttempt(ctx, wire, 1, "output_limit", 0), expanded)
 }
 
 // summaryMaterialSources 用途为保留属于材料子批的原文和已核验的跨材料引用。

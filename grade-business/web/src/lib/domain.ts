@@ -86,6 +86,19 @@ export const filingAuditScopeLabels = {
   classification_report: '定级报告',
 } satisfies Record<FilingAuditMaterialScope, string>
 
+export type FilingRuleExecutionStatus = 'checked' | 'issue_found' | 'insufficient_evidence' |
+  'execution_failed' | 'not_applicable'
+
+export interface FilingAuditSubcheck {
+  ruleId: string
+  key: string
+  scopeKey?: string
+  title: string
+  status: FilingRuleExecutionStatus
+  message?: string
+  evidence?: FilingRuleEvidence[]
+}
+
 export interface Precheck {
   id: string
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
@@ -106,12 +119,18 @@ export interface Precheck {
     ruleExecutions?: {
       ruleId: string
       title: string
-      status: 'checked' | 'issue_found' | 'insufficient_evidence' | 'execution_failed' | 'not_applicable'
+      status: FilingRuleExecutionStatus
     }[]
+    subchecks?: FilingAuditSubcheck[]
   }
   fallbackReason?: string
   failure?: string
   progressStage?: 'materials' | 'deepseek' | 'deepseek_compare' | 'deepseek_vision' | 'deepseek_summary' | 'local_rules' | 'fallback'
+  createdAt?: string
+  finishedAt?: string
+  observedAt?: string
+  resumeWaitStartedAt?: string
+  resumeWaitDurationMs?: number
   stageStartedAt?: string
   stageDurationsMs?: Partial<Record<NonNullable<Precheck['progressStage']> | 'queued', number>>
   materialReviewTotal?: number
@@ -137,6 +156,8 @@ export interface Precheck {
     ruleCounts?: { verified: number; pending: number; notApplicable: number; withoutResult: number }
     confirmedIssueCount?: number
     pendingIssueCount?: number
+    confirmedIssues?: FilingAuditIssue[]
+    pendingIssues?: FilingAuditIssue[]
   }
 }
 
@@ -147,6 +168,15 @@ export interface FilingRuleEvidence {
   location: string
   quote: string
   kind?: 'image' | 'image_location' | 'embedded_certificate_image_cloud' | 'embedded_certificate_image_bigdata'
+  visualRegionId?: string
+  wordAnchor?: { paragraph: number; table?: number; row?: number; column?: number }
+}
+
+export interface FilingTopologyComparison {
+  subject: string
+  status: 'matched' | 'different' | 'pending'
+  message: string
+  evidence: FilingRuleEvidence[]
 }
 
 export interface FilingRuleCheck {
@@ -155,6 +185,7 @@ export interface FilingRuleCheck {
   message: string
   crossMaterial?: boolean
   topologyStatus?: 'pending' | 'observed' | 'partial' | 'unreadable' | 'failed'
+  topologyComparisons?: FilingTopologyComparison[]
   evidence?: FilingRuleEvidence[]
   industry?: { status: 'verified' | 'manual'; code?: string; label?: string; evidence?: FilingRuleEvidence }
 }
@@ -188,6 +219,7 @@ export interface FilingAuditIssue {
   issueId: string
   ruleId?: string
   code?: string
+  place?: string
   kind: string
   status: 'confirmed' | 'pending'
   message: string

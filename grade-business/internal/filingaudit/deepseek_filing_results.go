@@ -107,13 +107,15 @@ func finalizeFilingResults(results []Result, sources []preparedSource) {
 					finding = verified
 				}
 			}
-			if finding.Kind != "checked" {
+			if finding.Kind != "checked" || result.RuleID == "assets" && topologyCheckedFinding(finding) ||
+				result.RuleID == "classification_date" && verifiedCrossDateFinding(finding) {
 				findings = append(findings, finding)
 			}
 		}
 		result.findings = mergeReviewFindings(nil, findings)
 		changes = append(changes, unstructuredFilingAdjustments(result, index, true)...)
 		result = reconcileFilingResult(result, changes)
+		clearResolvedDatePending(&result)
 		result.Message = strings.Join(deduplicateAuditLines(protectionMessageLines(result.Message)), "\n")
 		results[i] = guardFilingCertificateStatus(guardUnusedBigData(result, index), index)
 	}

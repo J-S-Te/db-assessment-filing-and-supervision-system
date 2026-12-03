@@ -9,15 +9,17 @@ import (
 
 // Recommendation 汇总当前预审的审核建议及可核对的待办项。
 type Recommendation struct {
-	Action              string     `json:"action"`
-	Summary             string     `json:"summary"`
-	MissingMaterials    []string   `json:"missingMaterials,omitempty"`
-	FailedChecks        []string   `json:"failedChecks,omitempty"`
-	ManualChecks        []string   `json:"manualChecks,omitempty"`
-	Incomplete          bool       `json:"incomplete,omitempty"`
-	RuleCounts          RuleCounts `json:"ruleCounts"`
-	ConfirmedIssueCount int        `json:"confirmedIssueCount"`
-	PendingIssueCount   int        `json:"pendingIssueCount"`
+	Action              string              `json:"action"`
+	Summary             string              `json:"summary"`
+	MissingMaterials    []string            `json:"missingMaterials,omitempty"`
+	FailedChecks        []string            `json:"failedChecks,omitempty"`
+	ManualChecks        []string            `json:"manualChecks,omitempty"`
+	Incomplete          bool                `json:"incomplete,omitempty"`
+	RuleCounts          RuleCounts          `json:"ruleCounts"`
+	ConfirmedIssueCount int                 `json:"confirmedIssueCount"`
+	PendingIssueCount   int                 `json:"pendingIssueCount"`
+	ConfirmedIssues     []filingaudit.Issue `json:"confirmedIssues,omitempty"`
+	PendingIssues       []filingaudit.Issue `json:"pendingIssues,omitempty"`
 }
 
 // RuleCounts 分别记录有确定结论、待复核、不适用及缺少结论的规则数量。
@@ -28,7 +30,7 @@ type RuleCounts struct {
 	WithoutResult int `json:"withoutResult"`
 }
 
-// recommendReview 从当前已完成任务的缺件与内容检查得出建议。
+// recommendReview 用途 从当前已完成任务的缺件与核验快照得出建议。
 // 参数 job 为携带结果和过期状态的预审任务。
 // 返回值 当前任务的审核建议及简明结论，未完成或已过期时为空。
 func recommendReview(job Job) *Recommendation {
@@ -48,34 +50,32 @@ func recommendReview(job Job) *Recommendation {
 			recommendation.MissingMaterials = append(recommendation.MissingMaterials, material)
 		}
 	}
-	issues := summarizeAuditIssues(job)
-	recommendation.ConfirmedIssueCount = len(issues.defects)
-	recommendation.PendingIssueCount = len(issues.pending)
+	recommendation.ConfirmedIssues, recommendation.PendingIssues = recommendationIssues(job.Issues)
+	recommendation.ConfirmedIssueCount = len(recommendation.ConfirmedIssues)
+	recommendation.PendingIssueCount = len(recommendation.PendingIssues)
 	var executions []filingaudit.RuleExecution
 	if job.Coverage != nil {
 		executions = job.Coverage.RuleExecutions
 	}
-	otherDefects, otherPending := recommendation.countRules(job.Checks, executions, issues)
+	legacy := job.Issues == nil
+	recommendation.countRules(job.Checks, executions)
 	switch {
-	case len(recommendation.MissingMaterials) > 0 || len(recommendation.FailedChecks) > 0 ||
-		recommendation.ConfirmedIssueCount > 0:
+	case len(recommendation.MissingMaterials) > 0 || recommendation.ConfirmedIssueCount > 0 ||
+		legacy && len(recommendation.FailedChecks) > 0:
 		recommendation.Action = "correct"
-	case recommendation.Incomplete || len(recommendation.ManualChecks) > 0 ||
+	case recommendation.Incomplete || len(recommendation.FailedChecks) > 0 || len(recommendation.ManualChecks) > 0 ||
 		recommendation.PendingIssueCount > 0 ||
 		job.MaterialReviewTotal > 0 && job.Source != "deepseek":
 		recommendation.Action = "manual_review"
 	}
-	recommendation.Summary = recommendationSummary(recommendation, job, coverageUncertain,
-		append(issues.defects, otherDefects...), append(issues.pending, otherPending...))
+	recommendation.Summary = recommendationSummary(recommendation, job, coverageUncertain, legacy)
 	return recommendation
 }
 
-// countRules 用途 按规则目录统计结论并补充仅有规则级信息的旧结果。
-// 参数 results 为批次规则结果，executions 为服务端核验后的执行状态，issues 为已按状态展开的逐条发现。
-// 返回值 两类缺少独立问题明细的规则说明，按补正、待核顺序返回。
-func (recommendation *Recommendation) countRules(results []filingaudit.Result, executions []filingaudit.RuleExecution,
-	issues auditIssueSummary,
-) ([]string, []string) {
+// countRules 用途 按规则目录统计结论并保留需查阅的规则标题。
+// 参数 results 为批次规则结果，executions 为核验后的执行状态。
+// 返回值 无。
+func (recommendation *Recommendation) countRules(results []filingaudit.Result, executions []filingaudit.RuleExecution) {
 	checks := make(map[string]filingaudit.Result, len(results))
 	for _, check := range results {
 		if previous, exists := checks[check.RuleID]; exists {
@@ -90,20 +90,15 @@ func (recommendation *Recommendation) countRules(results []filingaudit.Result, e
 	for _, execution := range executions {
 		states[execution.RuleID] = execution.Status
 	}
-	var otherDefects, otherPending []string
 	for _, rule := range filingaudit.Rules() {
 		check := checks[rule.ID]
-		switch states[rule.ID] {
-		case "execution_failed":
+		state := states[rule.ID]
+		switch {
+		case check.Status == "" || state == "execution_failed",
+			check.Status == "manual" && filingaudit.IsIncompleteRuleMessage(check.Message):
 			check.Status = ""
-		case "insufficient_evidence":
-			if check.Status != "manual" {
-				check.Status, check.Message = "manual", ""
-			}
-		case "":
-			if check.Status == "manual" && filingaudit.IsIncompleteRuleMessage(check.Message) {
-				check.Status = ""
-			}
+		case state == "insufficient_evidence" && check.Status != "manual":
+			check.Status = "manual"
 		}
 		switch check.Status {
 		case "pass":
@@ -113,19 +108,12 @@ func (recommendation *Recommendation) countRules(results []filingaudit.Result, e
 		case "fail":
 			recommendation.RuleCounts.Verified++
 			recommendation.FailedChecks = append(recommendation.FailedChecks, rule.Title)
-			if !issues.confirmedRules[rule.ID] {
-				otherDefects = append(otherDefects, conclusionDetail(check, rule.Title+"存在不符合项"))
-			}
 		case "manual":
 			recommendation.RuleCounts.Pending++
 			recommendation.ManualChecks = append(recommendation.ManualChecks, rule.Title)
-			if !issues.pendingRules[rule.ID] {
-				otherPending = append(otherPending, conclusionDetail(check, rule.Title))
-			}
 		default:
 			recommendation.RuleCounts.WithoutResult++
 			recommendation.Incomplete = true
 		}
 	}
-	return otherDefects, otherPending
 }

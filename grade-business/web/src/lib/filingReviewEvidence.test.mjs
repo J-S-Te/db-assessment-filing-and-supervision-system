@@ -13,8 +13,19 @@ test('本地发现的拓扑图可沿备案包成员和原始段号打开 Word �
   const evidence = { attachmentId: 'package', fileName: '备案.zip / 报告/定级报告.docx',
     kind: 'image_location', location: '第 11 段 · 内嵌图像 image1.png', quote: 'R02 的原图位置' }
   assert.deepEqual(wordEvidenceTarget(evidence, [attachment]), {
-    attachment, member: '报告/定级报告.docx', paragraph: 11, quote: undefined,
+    attachment, member: '报告/定级报告.docx', paragraph: 11, quote: undefined, pictureName: 'image1.png',
   })
+})
+
+test('拓扑图引用保留所指的媒体文件，排除图像区域说明与正文', () => {
+  const attachment = { id: 'report', kind: 'classification_report', fileName: '定级报告.docx' }
+  const evidence = { attachmentId: 'report', fileName: attachment.fileName, location: '第 11 段 · 内嵌图像 image1.png · assets 图像区域 (0,0 1620×1080)',
+    kind: 'image', quote: '可定位的设备观察' }
+  assert.equal(wordEvidenceTarget(evidence, [attachment]).pictureName, 'image1.png')
+  assert.equal(wordEvidenceTarget({ ...evidence,
+    location: '第 11 段 · 内嵌图像 网络 · 拓扑.png · assets 图像区域 (0,0 1620×1080)',
+  }, [attachment]).pictureName, '网络 · 拓扑.png')
+  assert.equal(wordEvidenceTarget({ ...evidence, location: '第 12 段', kind: undefined }, [attachment]).pictureName, undefined)
 })
 
 test('旧版 DOC 的拓扑证据可定位归档批准区域和直传原图的段号', () => {
@@ -37,6 +48,15 @@ test('按附件标识和归档成员完整路径定位同名 Word 的原文段�
   assert.deepEqual(wordEvidenceTarget({ attachmentId: 'b', fileName: '材料.zip / 定稿/备案表.docx',
     location: '第 5 段', quote: '系统名称：平台' }, [first, chosen]),
   { attachment: chosen, member: '定稿/备案表.docx', paragraph: 5, quote: '系统名称：平台' })
+})
+
+test('子项证据以结构锚点定位实际 Word 成员，缺少成员不得猜测', () => {
+  const archive = { id: 'archive', fileName: '材料.zip', kind: 'filing_package' }
+  const evidence = { attachmentId: archive.id, fileName: '材料.zip / 定稿/备案表.docx',
+    location: '表三第 4 行', quote: '2026年10月22日', wordAnchor: { paragraph: 5, table: 3, row: 4, column: 2 } }
+  assert.equal(wordEvidenceTarget(evidence, [archive]).paragraph, 5)
+  assert.equal(wordEvidenceTarget({ ...evidence, fileName: archive.fileName }, [archive]).paragraph, undefined)
+  assert.equal(wordEvidenceTarget({ ...evidence, wordAnchor: { paragraph: 1.2 } }, [archive]).paragraph, undefined)
 })
 
 test('表四的内嵌证明可定位合订原件及归档成员的实际段号', () => {
@@ -167,4 +187,21 @@ test('摘录兜底只选原段已核实且落在相邻原文之间的唯一连�
   assert.equal(wordLayoutParagraphIndex(original, 87, ['业务中断影响', quote, quote, '下节标题'], { quote }), undefined)
   const otherQuote = '当前业务处理功能受服务影响'
   assert.equal(wordLayoutParagraphIndex(original, 87, ['业务中断影响', otherQuote, '下节标题'], { quote: otherQuote }), undefined)
+})
+
+test('逐设备图文依据各自成组并保留原文跳转索引', async () => {
+  const { groupTopologyCitations } = await import('./filingReviewEvidence.ts')
+  const image = { attachmentId: 'report', fileName: '定级报告.docx', kind: 'image',
+    location: '第 11 段 · 内嵌图像 image1.png', quote: '核心交换机', visualRegionId: 'region' }
+  const text = { attachmentId: 'report', fileName: '定级报告.docx',
+    location: '第 12 段', quote: '核心区部署核心交换机' }
+  const other = { ...text, location: '第 16 段', quote: '边界描述' }
+  const matched = { status: 'matched', subject: '核心交换机', message: '均在核心区', evidence: [image, text] }
+  const groups = groupTopologyCitations([
+    { evidence: other, index: 0 }, { evidence: text, index: 1 }, { evidence: image, index: 2 },
+  ], [matched])
+  assert.deepEqual(groups.map(group => group.citations.map(citation => citation.index)), [[2, 1], [0]])
+  assert.equal(groups[0].comparison, matched)
+  assert.equal(groups[1].comparison, undefined)
+  assert.equal(groupTopologyCitations([{ evidence: image, index: 2 }], [matched])[0].comparison, undefined)
 })

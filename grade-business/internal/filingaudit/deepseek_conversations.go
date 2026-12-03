@@ -60,7 +60,7 @@ const correctiveAuditPrompt = `
 const correctiveVisualFollowupPrompt = correctiveAuditPrompt + `
 本轮只关联当前材料及批准的视觉观察，顶层还须返回空数组 comparisons，不生成跨材料结论。`
 
-const comparisonCheckpointVersion = "cross-material-comparisons-v3"
+const comparisonCheckpointVersion = "cross-material-comparisons-v4"
 
 type reviewedFact struct {
 	Field    string `json:"field"`
@@ -72,6 +72,7 @@ type reviewFollowup struct {
 	RuleGroup   string         `json:"ruleGroup,omitempty"`
 	Rules       []Rule         `json:"rules,omitempty"`
 	Stage       string         `json:"stage"`
+	DateFields  []string       `json:"dateFields,omitempty"`
 	FormReviews []summaryFile  `json:"formReviews,omitempty"`
 	FormFacts   []reviewedFact `json:"formFacts,omitempty"`
 	Sources     []promptSource `json:"sources"`
@@ -190,7 +191,8 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 	store ReviewCheckpoints, progress func(string) error,
 ) ([]Result, error) {
 	images := pendingVisualImages(file)
-	if len(forms) == 0 && len(images) == 0 {
+	ocrInputs := topologyOCRSources(file.doc, nil)
+	if len(forms) == 0 && len(images) == 0 && len(ocrInputs) == 0 {
 		return attachTopologyReview(file.doc, file.checks, nil, ""), nil
 	}
 	formInputs := make([]Document, 0, len(forms))
@@ -205,6 +207,9 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 	}
 	if slices.ContainsFunc(images, func(image Image) bool { return isReportTopology(file.doc, image) }) {
 		parts = append(parts, topologyRefocusPrompt)
+	}
+	if len(ocrInputs) != 0 {
+		parts = append(parts, ocrInputs)
 	}
 	key, err := fingerprint(parts...)
 	if err != nil {
@@ -223,7 +228,7 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 	if err != nil {
 		return nil, err
 	}
-	if len(forms) == 0 && len(observations) == 0 {
+	if len(forms) == 0 && len(observations) == 0 && len(ocrInputs) == 0 {
 		return attachTopologyReview(file.doc, file.checks, nil, topology), nil
 	}
 	checks, err := d.continueDocument(ctx, file, forms, unit, observations, store, key, progress)
@@ -239,7 +244,7 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 	return checks, err
 }
 
-// continueDocument 用途为构造可重放的 DeepSeek 多轮请求并校验跨材料结论。
+// continueDocument 用途 先保留可从原件核验的日期，再构造可重放的多轮请求核对其余规则。
 // 参数 ctx、file、forms、unit、observations 为本轮依据，store、key 和 progress 用于续租、区分本轮及进度。
 // 返回值 保留各次核验确认的单件问题，以及跨材料审核结论或执行错误。
 func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, forms []reviewedDocument,
@@ -260,6 +265,13 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	if err := progress(stage); err != nil {
 		return nil, err
 	}
+	if len(forms) == 0 && len(observations) == 0 {
+		// 仅有本机标签时只补审资产项，沿用本报告已有的其他结论。
+		assets := slices.DeleteFunc(Rules(), func(rule Rule) bool { return rule.ID != "assets" })
+		group := selectedAuditRuleGroups(assets)[0]
+		checks, err := d.requestFollowupGroup(ctx, file, nil, unit, nil, stage, store, group, assets)
+		return retainFollowupChecks(file, checks), err
+	}
 	legacyScope, err := fingerprint(checkpointProtocol, "continuation", key, observations)
 	if err != nil {
 		return nil, err
@@ -272,8 +284,12 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 			formDocs = append(formDocs, upstream.doc)
 		}
 		_, formSources := summarySources(forms)
-		scope, err = fingerprint(checkpointProtocol, comparisonCheckpointVersion, d.Profile(), followupPrompt,
-			Rules(), file.doc, formDocs, observations, formSources, unit)
+		parts := []any{checkpointProtocol, comparisonCheckpointVersion, d.Profile(), followupPrompt,
+			Rules(), file.doc, formDocs, observations, formSources, unit}
+		if ocrInputs := topologyOCRSources(file.doc, observations); len(ocrInputs) != 0 {
+			parts = append(parts, ocrInputs)
+		}
+		scope, err = fingerprint(parts...)
 	}
 	if err != nil {
 		return nil, err
@@ -285,6 +301,19 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		if err != nil {
 			return nil, err
 		}
+	}
+	rules := catalog
+	date, dateFocus := plannedFollowupDates(file, forms)
+	if date.RuleID != "" {
+		rules = withoutFollowupDateRule(rules)
+		if len(dateFocus) == 0 {
+			partial.Checks = mergePlannedFollowupDates(partial.Checks, date, catalog)
+		}
+		defer func() {
+			if resultErr != nil {
+				checks = mergePlannedFollowupDates(checks, date, catalog)
+			}
+		}()
 	}
 	legacyComparison := len(forms) > 0 && (strings.EqualFold(path.Ext(file.doc.FileName), ".doc") ||
 		slices.ContainsFunc(forms, func(form reviewedDocument) bool {
@@ -298,24 +327,35 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, partial.Checks)
 	}
 	own, truncated := prepareAISources(file.doc)
-	inputs, sources := comparisonInput(own, observations, forms, file.doc, catalog)
-	inputs.Rules = catalog
+	inputs, sources := comparisonInput(own, observations, forms, file.doc, rules)
+	inputs.Rules = rules
 	body, err := json.Marshal(inputs)
 	if err != nil {
 		return nil, err
 	}
 	if len(forms) > 0 && len(body) > 24<<10 {
-		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, nil)
+		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, partial.Checks)
 	}
-	wire, err := d.followupWire(file, nil, catalog, unit, own, truncated, body, stage)
+	wire, err := d.followupWire(file, nil, rules, unit, own, truncated, body, stage)
+	if err != nil {
+		return nil, err
+	}
+	wire, err = applyTopologyAssetFollowup(wire, file.doc, rules, sources)
 	if err != nil {
 		return nil, err
 	}
 	err = d.runConversationRequestWithCorrection(ctx, stage, wire, store, func(raw []byte) (bool, error) {
 		var validationErr error
-		checks, validationErr = validateFollowupRules(ctx, raw, sources, len(forms) > 0, nil)
+		var scopeRules []Rule
+		if date.RuleID != "" {
+			scopeRules = rules
+		}
+		checks, validationErr = validateFollowupRules(ctx, raw, sources, len(forms) > 0, scopeRules)
 		return hasInvalidReviewEvidence(checks), validationErr
 	}, correctiveVisualFollowupPrompt)
+	if len(dateFocus) == 0 {
+		checks = mergePlannedFollowupDates(checks, date, catalog)
+	}
 	if len(forms) > 0 && (err == nil || recoverableGroupError(err) || IsReviewTimeout(err)) {
 		accepted := make(map[string]Result, len(checks))
 		putRuleResults(accepted, checks)
@@ -385,17 +425,33 @@ func comparisonInput(own, observations []preparedSource, forms []reviewedDocumen
 		}
 	}
 	input := reviewFollowup{Stage: "visual_followup", FormReviews: formReviews}
+	originals := make([]Document, 0, len(forms)+1)
+	originals = append(originals, doc)
 	if len(forms) > 0 {
 		input.Stage = "cross_check"
-		formDocs := make([]Document, 0, len(forms))
 		for _, file := range forms {
-			formDocs = append(formDocs, file.doc)
+			originals = append(originals, file.doc)
 		}
-		own = prioritizeComparisonEvidence(own, []Document{doc}, rules, "C")
-		upstream = prioritizeComparisonEvidence(upstream, formDocs, rules, "FC")
-		input.FormFacts = verifiedFormFacts(forms, upstream)
+		own = prioritizeComparisonEvidence(own, originals[:1], rules, "C")
+		upstream = prioritizeComparisonEvidence(upstream, originals[1:], rules, "FC")
+	}
+	if slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "assets" }) {
+		ocrInputs := topologyOCRSources(doc, observations)
+		hasVisual := slices.ContainsFunc(observations, func(source preparedSource) bool {
+			return source.Ref.materialKey() == doc.materialKey() && topologyImageObservation(source.Ref)
+		})
+		if hasVisual || len(ocrInputs) != 0 {
+			own = slices.Concat(own, topologyAssetTextSources(doc, 0))
+			observations = slices.Concat(observations, ocrInputs)
+		}
 	}
 	sources := slices.Concat(own, observations, upstream)
+	numbers := documentPlatformNumbers(originals...)
+	maskProofReviewNumbers(formReviews, numbers)
+	maskProofSourceNumbers(sources, numbers)
+	if len(forms) > 0 {
+		input.FormFacts = verifiedFormFacts(forms, sources[len(own)+len(observations):])
+	}
 	input.Sources = sourcePrompts(sources)
 	return input, sources
 }
@@ -454,43 +510,58 @@ func historyItems(checks []Result, sources []preparedSource) []aiItem {
 	return items
 }
 
-// validateFollowupRules 用途为在原有续审格式下校验完整批次或分组规则。
+// validateFollowupRules 用途 分别核验续审回包的单件与跨材料条目，并保留有效配对。
 // 参数 ctx 关联当前文档的独立缺陷，raw、sources、cross、rules 为回包、证据、跨材料标记和可选规则子集。
-// 返回值 已核验规则结论或结构错误。
+// 返回值 已核验规则结论及需要限定范围补查的结构或证据错误。
 func validateFollowupRules(ctx context.Context, raw []byte, sources []preparedSource, cross bool,
 	rules []Rule,
 ) ([]Result, error) {
-	var response struct{ Comparisons *[]aiItem }
-	if json.Unmarshal(raw, &response) != nil || response.Comparisons == nil ||
-		len(*response.Comparisons) > 2*len(catalog) || !cross && len(*response.Comparisons) != 0 {
+	var response struct{ Comparisons json.RawMessage }
+	if json.Unmarshal(raw, &response) != nil {
 		return nil, modelInvalid
 	}
-	own := slices.DeleteFunc(slices.Clone(sources), func(item preparedSource) bool { return strings.HasPrefix(item.Prompt.ID, "F") })
-	if !cross && rules == nil {
-		return validateAIItems(raw, own, false)
+	var entries *[]json.RawMessage
+	malformed := json.Unmarshal(response.Comparisons, &entries) != nil || entries == nil ||
+		len(*entries) > 2*len(catalog)
+	own := slices.DeleteFunc(slices.Clone(sources), func(item preparedSource) bool {
+		return strings.HasPrefix(item.Prompt.ID, "F")
+	})
+	if !cross {
+		if malformed || len(*entries) != 0 {
+			return nil, modelInvalid
+		}
+		if rules == nil {
+			return validateAIItems(raw, own, false)
+		}
+		return validateScopedItems(raw, own, rules)
 	}
 	if rules == nil {
 		rules = Rules()
 	}
 	checks, checkErr := validateScopedItems(raw, own, rules)
-	if !cross {
-		return checks, checkErr
+	var comparisons map[string]Result
+	var comparisonErr error
+	if malformed {
+		comparisonErr = modelInvalid
+	} else {
+		comparisons, comparisonErr = validateComparisons(*entries, sources, rules)
 	}
-	comparisons, comparisonErr := validateComparisons(*response.Comparisons, sources, rules)
 	paired := mergeFollowupComparisons(ctx, checks, comparisons)
-	if (checkErr != nil || comparisonErr != nil) && slices.ContainsFunc(paired, func(item Result) bool {
-		return item.Message != invalidEvidenceMessage
-	}) {
-		// 保留可独立核验的配对结果，交由分组只补剩余项。
-		return paired, modelIncomplete
+	for _, check := range paired {
+		if check.Message != invalidEvidenceMessage {
+			if !reusableRuleChecks(paired, rules) {
+				return paired, modelIncomplete
+			}
+			return paired, nil
+		}
 	}
 	return paired, errors.Join(checkErr, comparisonErr)
 }
 
-// validateComparisons 用途 核验本轮每条比较的范围、唯一性及实际引文。
-// 参数 items、sources、rules 为比较回包、已发送的原文出处及本轮目标规则。
-// 返回值 按规则索引的比较结论，以及可独立补审的格式错误。
-func validateComparisons(items []aiItem, sources []preparedSource, rules []Rule) (map[string]Result, error) {
+// validateComparisons 用途 逐条核验回包格式、范围、唯一性及实际引文。
+// 参数 entries、sources、rules 为原始比较条目、已发送的原文出处及本轮目标规则。
+// 返回值 按规则索引的可核验比较，以及影响其他条目的格式错误。
+func validateComparisons(entries []json.RawMessage, sources []preparedSource, rules []Rule) (map[string]Result, error) {
 	index := make(map[string]preparedSource, len(sources))
 	for _, source := range sources {
 		index[source.Prompt.ID] = source
@@ -498,18 +569,20 @@ func validateComparisons(items []aiItem, sources []preparedSource, rules []Rule)
 	seen := make(map[string]bool, len(rules))
 	comparisons := make(map[string]Result, len(rules))
 	var validationErr error
-	for _, item := range items {
+	for _, entry := range entries {
+		var item aiItem
+		decodeErr := json.Unmarshal(entry, &item)
 		allowed := slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == item.RuleID })
-		if !allowed {
-			validationErr = modelInvalid
-			continue
-		}
-		if seen[item.RuleID] {
+		if !allowed || seen[item.RuleID] {
 			delete(comparisons, item.RuleID)
 			validationErr = modelInvalid
 			continue
 		}
 		seen[item.RuleID] = true
+		if decodeErr != nil {
+			validationErr = modelInvalid
+			continue
+		}
 		comparison, err := checkedComparison(item, index)
 		if err != nil {
 			validationErr = err
@@ -552,9 +625,19 @@ func mergeFollowupComparisons(ctx context.Context, checks []Result, comparisons 
 // 参数 check 为报告单件结果，comparison 为已经验证的跨材料结论。
 // 返回值 保留适用缺陷、待核事项和原文出处的规则结论。
 func mergeFollowupRule(check, comparison Result) Result {
+	if comparison.RuleID == "classification_date" && slices.ContainsFunc(comparison.findings, verifiedCrossDateFinding) {
+		if comparison.Status == "fail" {
+			return mergeDateResults(comparison, check)
+		}
+		comparison.Message = "【已核对】" + comparison.Message
+		return mergeDateResults(check, comparison)
+	}
 	if comparison.Status == "fail" {
 		if check.Status == "fail" {
 			return mergeProvenIssues(comparison, check)
+		}
+		if comparison.RuleID == "assets" {
+			preserveMergedTopology(&comparison, check)
 		}
 		return comparison
 	}
@@ -569,22 +652,36 @@ func mergeFollowupRule(check, comparison Result) Result {
 	return mergeProvenIssues(check, comparison)
 }
 
-// retainFollowupFinding 用途 单独保留引文有效、但另一部分尚未核验的单件或跨材料缺陷。
+// retainFollowupFinding 用途 单独保留引文有效的缺陷及图文核对，等待另一部分继续核验。
 // 参数 ctx 关联当前报告的续审过程，finding 为已经通过对应原文核验的结果。
-// 返回值 无，缺陷保留到发布结果，但不填补跨材料检查点的缺项。
+// 返回值 无，留存的局部发现不纳入跨材料检查点的完整覆盖。
 func retainFollowupFinding(ctx context.Context, finding Result) {
 	retained, _ := ctx.Value(followupFindingsKey{}).(map[string]Result)
-	if retained == nil || finding.Status != "fail" || len(finding.Evidence) == 0 {
+	if retained == nil || len(finding.Evidence) == 0 {
 		return
 	}
+	if finding.Status != "fail" {
+		if finding.RuleID != "assets" || !slices.ContainsFunc(finding.findings, func(item reviewFinding) bool {
+			return item.Kind == "checked" && strings.HasPrefix(item.Field, "topology_asset_") &&
+				len(pairedTopologyAssetEvidence(item.Evidence, item.Subject)) != 0
+		}) {
+			return
+		}
+		partial := Result{RuleID: "assets", Status: "manual", Message: "【待比对】资产跨材料核对未完成。"}
+		preserveMergedTopology(&partial, finding)
+		finding = partial
+	}
 	if previous, known := retained[finding.RuleID]; known {
+		if finding.Status == "fail" && previous.Status != "fail" {
+			finding, previous = previous, finding
+		}
 		previous.CrossMaterial = previous.CrossMaterial || finding.CrossMaterial
 		finding = mergeProvenIssues(previous, finding)
 	}
 	retained[finding.RuleID] = finding
 }
 
-// checkedComparison 用途为验证配对依据来自报告与备案表两侧，禁止凭单边证据认定矛盾。
+// checkedComparison 用途 核对配对原文、材料范围和日期是否真正支持比较结论。
 // 参数 item、index 为模型比较及本轮可核验依据。
 // 返回值 已核验的比较结论或不支持的状态错误。
 func checkedComparison(item aiItem, index map[string]preparedSource) (Result, error) {
@@ -603,6 +700,21 @@ func checkedComparison(item aiItem, index map[string]preparedSource) (Result, er
 		item.Status = "manual"
 	default:
 		return Result{}, modelInvalid
+	}
+	if claim != "unresolved" && item.RuleID == "classification_date" {
+		result := verifyBaseAIItem(item, index)
+		message, proof, findings := dateComparisonDetails(
+			verifiedDateResolutions(result.Evidence, index, claim == "conflict"))
+		if result.Message == invalidEvidenceMessage || message == "" {
+			result.Status, result.Message, result.Evidence = "manual", dateComparisonPending, nil
+			if hasUnsentDateEvidence(index) {
+				result.Message = invalidEvidenceMessage
+			}
+			return result, nil
+		}
+		result.Message, result.Evidence, result.CrossMaterial = message, proof, claim == "conflict"
+		result.findings = findings
+		return result, nil
 	}
 	result := verifiedAIItem(item, index)
 	if claim == "unresolved" {
@@ -666,8 +778,21 @@ func preserveInitialChecks(initial, updated []Result) []Result {
 		if index < 0 {
 			continue
 		}
-		updated[index].findings = mergeReviewFindings(updated[index].findings, check.findings)
 		next := updated[index]
+		if check.RuleID == "classification_date" && (slices.ContainsFunc(next.findings, verifiedCrossDateFinding) ||
+			slices.ContainsFunc(check.findings, verifiedCrossDateFinding)) {
+			if check.Status == "fail" && next.Status != "fail" {
+				updated[index] = mergeDateResults(check, next)
+			} else {
+				updated[index] = mergeDateResults(next, check)
+			}
+			continue
+		}
+		if check.RuleID == "assets" {
+			preserveMergedTopology(&next, check)
+		}
+		next.findings = mergeReviewFindings(next.findings, check.findings)
+		updated[index] = next
 		if check.Status != "fail" {
 			continue
 		}
@@ -783,12 +908,24 @@ func (d *DeepSeek) runConversationRequest(ctx context.Context, stage string, wir
 func (d *DeepSeek) runConversationRequestWithCorrection(ctx context.Context, stage string, wire []byte,
 	store ReviewCheckpoints, validate func([]byte) (bool, error), correction string,
 ) error {
+	return d.runConversationRequestWithRepair(ctx, stage, wire, store, validate, correction, nil)
+}
+
+// runConversationRequestWithRepair 用途 在原有重试额度内优先使用可独立核验的证据纠错范围。
+// 参数 ctx、stage、wire、store、validate 为上下文、阶段、请求、检查点和校验。
+// 参数 correction 为常规纠错指令，repair 为可从首轮回包确定的定向纠错方案。
+// 返回值 最终模型、租约或校验错误。
+func (d *DeepSeek) runConversationRequestWithRepair(ctx context.Context, stage string, wire []byte,
+	store ReviewCheckpoints, validate func([]byte) (bool, error), correction string,
+	repair func([]byte) *followupEvidenceRepair,
+) error {
 	callCtx := ctx
 	if deadline, ok := ctx.Value(summaryRequestDeadlineKey).(time.Time); ok && stage == SummarizingReview {
 		var cancel context.CancelFunc
 		callCtx, cancel = context.WithDeadline(ctx, deadline)
 		defer cancel()
 	}
+	waiting := time.Now()
 	select {
 	case d.slots <- struct{}{}:
 		defer func() { <-d.slots }()
@@ -798,7 +935,10 @@ func (d *DeepSeek) runConversationRequestWithCorrection(ctx context.Context, sta
 		}
 		return modelTimeout
 	}
+	waited := time.Since(waiting)
+	firstWire := wire
 	var err error
+	var retryReason string
 	for attempt := range 2 {
 		if callCtx.Err() != nil {
 			if ctx.Err() != nil {
@@ -812,23 +952,43 @@ func (d *DeepSeek) runConversationRequestWithCorrection(ctx context.Context, sta
 			}
 		}
 		var needsEvidence bool
-		_, err = d.complete(withUsageStage(callCtx, stage), wire, func(raw []byte) (bool, error) {
-			var validationErr error
+		var validationErr error
+		current := withUsageAttempt(withUsageStage(callCtx, stage), firstWire, attempt+1, retryReason, waited)
+		waited = 0
+		var raw []byte
+		raw, err = d.complete(current, wire, func(raw []byte) (bool, error) {
 			needsEvidence, validationErr = validate(raw)
 			return needsEvidence, validationErr
 		})
+		if stage == ComparingMaterials && errors.Is(validationErr, modelIncomplete) {
+			// 先由调用方保存已核验配对，再用重新选出的范围发送缺项。
+			return validationErr
+		}
+		if errors.Is(validationErr, errSummaryPartiallyVerified) && errors.Is(err, modelInvalid) {
+			return modelIncomplete
+		}
 		if callCtx.Err() != nil || attempt == 1 ||
 			stage == SummarizingReview && errors.Is(err, modelOutputLimit) {
 			return err
 		}
 		switch {
 		case errors.Is(err, modelOutputLimit):
+			retryReason = "output_limit"
 			var marshalErr error
 			wire, marshalErr = d.increaseOutputBudget(wire)
 			if marshalErr != nil {
 				return marshalErr
 			}
 		case stage == ComparingMaterials && (errors.Is(err, modelInvalid) || err == nil && needsEvidence):
+			retryReason = "evidence"
+			if errors.Is(err, modelInvalid) {
+				retryReason = "format"
+			} else if repair != nil {
+				if scoped := repair(raw); scoped != nil {
+					wire, validate = scoped.wire, scoped.validate
+					continue
+				}
+			}
 			corrected, correctionErr := correctiveFollowupWire(wire, errors.Is(err, modelInvalid))
 			if correctionErr != nil {
 				return correctionErr
@@ -838,6 +998,7 @@ func (d *DeepSeek) runConversationRequestWithCorrection(ctx context.Context, sta
 			}
 			wire = corrected
 		case errors.Is(err, modelInvalid):
+			retryReason = "format"
 			if correction != "" {
 				var marshalErr error
 				wire, marshalErr = correctConversationWire(wire, correction)

@@ -7,6 +7,8 @@ import (
 
 const legacyReportOutputTokens = 24 << 10
 const wideWindowOutputTokens = 20 << 10
+const objectOrDateOutputTokens = 8 << 10
+const systemAndUnitOutputTokens = 12 << 10
 
 const conciseOutputPrompt = "保留要求的完整 JSON 和规则项，理由只写结论、关键依据与待复核事项。证据只引用必要短句，省略重复说明。"
 
@@ -61,6 +63,38 @@ func (d *DeepSeek) outputBudget(phase string) int {
 		}
 	}
 	return d.config.MaxTokens
+}
+
+// initialRuleOutput 用途 精简确定性单项的首发输出，保留显式额度和截断恢复余量。
+// 参数 phase、rules、instructions 分别为材料类别或终审阶段、本轮规则及现有系统指令。
+// 返回值 保留原核验约束的系统指令和首发最大输出 token 数。
+func (d *DeepSeek) initialRuleOutput(phase string, rules []Rule, instructions string) (string, int) {
+	budget := d.outputBudget(phase)
+	if len(rules) != 1 {
+		return instructions, budget
+	}
+
+	var limit int
+	switch rules[0].ID {
+	case "object_number", "classification_date":
+		limit = objectOrDateOutputTokens
+	case "system_and_unit":
+		// 名录是明确输入，名称、区划和单位角色仍可能各有独立引文。
+		limit = systemAndUnitOutputTokens
+	default:
+		return instructions, budget
+	}
+
+	explicitPhase := phase == report && d.config.ReportMaxTokens > 0 ||
+		phase == SummarizingReview && d.config.SummaryMaxTokens > 0
+	if !explicitPhase && !d.config.maxTokensExplicit && budget == defaultDeepSeekConfig().MaxTokens &&
+		d.retryOutputBudget() >= budget {
+		budget = min(budget, limit)
+	}
+	if !strings.HasSuffix(instructions, conciseOutputPrompt) {
+		instructions += "\n输出要求：逐项保留独立差异及其必要出处。" + conciseOutputPrompt
+	}
+	return instructions, budget
 }
 
 // increaseOutputBudget 用途为重试一次输出截断，保留原件及校验协议并精简生成内容。

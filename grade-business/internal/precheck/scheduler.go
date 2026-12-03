@@ -21,6 +21,19 @@ const readyFilingsSQL = `SELECT DISTINCT pending.filing_id::text FROM filing_pre
 	AND NOT EXISTS (SELECT 1 FROM filing_prechecks AS active
 		WHERE active.filing_id=pending.filing_id AND active.status='running' AND active.lease_until>statement_timestamp())`
 
+// 主动移交提供实际起点。非主动中断只有租约失效时刻可证实已公开供接管。
+const resumeWaitStartSQL = `CASE WHEN status='running' THEN COALESCE(resume_wait_started_at,
+	CASE WHEN lease_until<=clock_timestamp() THEN lease_until END) END`
+
+const settledResumeWaitSQL = `CASE WHEN (` + resumeWaitStartSQL + `) IS NOT NULL THEN
+	COALESCE(resume_wait_duration_ms,0) + GREATEST(0,
+	(extract(epoch FROM (clock_timestamp()-(` + resumeWaitStartSQL + `)))*1000)::bigint)
+	ELSE resume_wait_duration_ms END`
+
+const firstQueueDurationSQL = `CASE WHEN status='queued' AND NOT (stage_durations_ms ? 'queued') THEN
+	jsonb_build_object('queued', GREATEST(0, (extract(epoch FROM
+		(clock_timestamp()-created_at))*1000)::bigint)) ELSE '{}'::jsonb END`
+
 type filingClaim struct {
 	run       aiExecution
 	materials []Material
@@ -97,7 +110,7 @@ func (s *Service) claimFiling(ctx context.Context, filing string) (filingClaim, 
 	run := &claim.run
 	err = tx.QueryRow(ctx, claimPrecheckSQL, maxPrecheckAttempts, int(run.lease.Seconds()), filing).
 		Scan(&run.job, &run.filing, &run.revision, &run.claim, &claim.materials, &claim.rules,
-			&run.policy, &run.force, &claim.durations)
+			&run.policy, &run.force, &claim.durations, &run.aiTimeoutsWithoutProgress)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return claim, err
 	}
@@ -126,7 +139,7 @@ func (s *Service) releaseStoppedReview(ctx context.Context, run *aiExecution) {
 	defer cancel()
 	_, err := s.pool.Exec(releaseCtx, `UPDATE filing_prechecks SET attempt=GREATEST(0,attempt-1),
 		claim_token=NULL,lease_until=statement_timestamp(),progress_stage='',progress_started_at=NULL,
-		progress_observed_at=NULL,
+		progress_observed_at=NULL,resume_wait_started_at=clock_timestamp(),
 		fallback_reason='服务重启，等待自动续审',
 		stage_durations_ms=`+stageDurationsThroughSQL("statement_timestamp()")+`
 		`+currentPrecheckClaim,
