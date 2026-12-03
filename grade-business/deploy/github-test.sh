@@ -86,9 +86,9 @@ matching_registry_reference() {
 
 # 用途 从实际运行镜像的本机记录中核验可用于回滚的受信仓库固定摘要。
 # 参数 image 为实际容器记录的不可变镜像 ID。
-# 返回值 输出解析到同一镜像 ID 的受信摘要，缺少证据或查询异常时失败。
+# 返回值 输出解析到同一镜像 ID 的受信摘要，缺少摘要返回 2，证据冲突或查询异常返回 1。
 trusted_running_digest() {
-  local image=$1 digests item suffix resolved
+  local image=$1 digests item suffix resolved status conflicting=false
   digests=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image") || return 1
   while IFS= read -r item; do
     suffix=$(trusted_reference_suffix "$item") || continue
@@ -96,22 +96,28 @@ trusted_running_digest() {
     if resolved=$(matching_registry_reference "$suffix" "$image" "$item"); then
       printf '%s\n' "$resolved"
       return 0
-    elif (($? == 3)); then
-      return 1
+    else
+      status=$?
+      ((status != 3)) || return 1
+      if ((status == 1)); then
+        conflicting=true
+      fi
     fi
   done <<< "$digests"
   echo '运行镜像缺少受信镜像库的不可变摘要。' >&2
-  return 1
+  [[ "$conflicting" == false ]] || return 1
+  return 2
 }
 
 # 用途 用实际容器镜像绑定历史引用和源码修订，并为回滚选取固定摘要。
 # 参数 reference、image、revision 为发布记录中的镜像、实际镜像 ID 和记录的 Git 修订。
 # 参数 launch_reference 为 Docker 记录的实际容器启动镜像引用。
 # 参数 verified_runtime_record 为 true 时，允许按实际容器的可信发布目录补证历史别名。
+# 参数 mode 为 recover 时，在已核实历史容器来源后允许报告缺少回滚摘要。
 # 返回值 输出同一镜像可用的受信固定摘要，缺少身份或出处证明时失败。
 pinned_running_reference() {
   local reference=$1 image=$2 revision=$3 launch_reference=$4 verified_runtime_record=${5:-false}
-  local suffix resolved actual_revision status=0
+  local mode=${6:-strict} suffix resolved actual_revision status=0
   suffix=$(trusted_reference_suffix "$reference") || {
     if [[ "$verified_runtime_record" != true ]]; then
       echo '历史发布镜像不是受信仓库中的有效引用。' >&2
@@ -129,9 +135,15 @@ pinned_running_reference() {
     return 1
   fi
   if [[ -z "$suffix" ]]; then
-    resolved=$(trusted_running_digest "$image") || return 1
-    echo '已从实际容器核验历史发布记录及受信固定镜像摘要。' >&2
-    printf '%s\n' "$resolved"
+    if resolved=$(trusted_running_digest "$image"); then
+      echo '已从实际容器核验历史发布记录及受信固定镜像摘要。' >&2
+      printf '%s\n' "$resolved"
+      return 0
+    else
+      status=$?
+    fi
+    [[ "$mode" == recover && "$status" == 2 ]] || return 1
+    printf 'needs-cache\n'
     return 0
   fi
   resolved=$(matching_registry_reference "$suffix" "$image" "$reference") || status=$?
@@ -348,10 +360,10 @@ read_release_record() {
 }
 
 # 用途 在当前记录落后时，从实际 Compose 容器验证可用于回滚的发布记录。
-# 参数 container、image、launch_reference 为当前容器、不可变镜像 ID 和启动镜像引用。
+# 参数 container、image、launch_reference 为当前容器、不可变镜像 ID 和启动引用，mode 为探测模式。
 # 返回值 输出真实运行的修订、摘要和 Compose 发布目录，证据不一致时拒绝。
 resolve_running_release() {
-  local container=$1 image=$2 launch_reference=$3
+  local container=$1 image=$2 launch_reference=$3 mode=$4
   local config directory record revision expected pinned
   config=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$container") ||
     return 1
@@ -361,7 +373,7 @@ resolve_running_release() {
   }
   record=$(read_release_record "$directory") || return 1
   read -r revision expected <<< "$record"
-  if ! pinned=$(pinned_running_reference "$expected" "$image" "$revision" "$launch_reference" true); then
+  if ! pinned=$(pinned_running_reference "$expected" "$image" "$revision" "$launch_reference" true "$mode"); then
     echo 'Compose 发布引用无法证实为受信镜像库中的实际运行镜像。' >&2
     return 1
   fi
@@ -370,9 +382,11 @@ resolve_running_release() {
 
 # 用途 核对当前 Compose 应用与发布记录，建立后续发布的回滚依据。
 # 参数 recorded 为当前发布目录，recorded_revision 和 expected 为其中记录的修订及镜像。
+# 参数 mode 控制是否允许返回受信历史容器的缓存缺失状态。
 # 返回值 输出运行修订、引用、目录、容器和镜像 ID，无法确认时拒绝发布。
 running_release_image() {
-  local recorded=$1 recorded_revision=$2 expected=$3 container state running launch_reference image verified pinned
+  local recorded=$1 recorded_revision=$2 expected=$3 mode=$4
+  local container state running launch_reference image verified pinned
   container=$(compose_release "$recorded" ps --all --quiet app) || return 1
   if [[ -z "$container" ]]; then
     echo '当前发布的 Compose app 容器不存在。' >&2
@@ -396,7 +410,7 @@ running_release_image() {
     printf '%s %s %s %s %s\n' "$recorded_revision" "$pinned" "$recorded" "$container" "$image"
     return 0
   fi
-  verified=$(resolve_running_release "$container" "$image" "$launch_reference") || {
+  verified=$(resolve_running_release "$container" "$image" "$launch_reference" "$mode") || {
     echo '运行容器的镜像 ID 与发布记录不一致，且未找到可验证的运行发布目录。' >&2
     return 1
   }
@@ -404,9 +418,10 @@ running_release_image() {
 }
 
 # 用途 同时读取发布指针和实际运行应用的可信状态。
-# 参数 无，从当前专用部署目录读取。
+# 参数 mode 默认为严格核验，recover 仅允许只读识别历史回滚缓存缺失。
 # 返回值 输出记录修订及实际运行详情，首次发布返回 none，无法核对时失败。
 current_runtime() {
+  local mode=${1:-strict}
   local current="$deploy_dir/current" link directory record revision expected runtime unmanaged
   local running_revision pinned previous unused
   if [[ ! -e "$current" && ! -L "$current" ]]; then
@@ -430,28 +445,66 @@ current_runtime() {
   }
   record=$(read_release_record "$directory") || return 1
   read -r revision expected <<< "$record"
-  runtime=$(running_release_image "$directory" "$revision" "$expected") || return 1
+  runtime=$(running_release_image "$directory" "$revision" "$expected" "$mode") || return 1
   read -r running_revision pinned previous unused <<< "$runtime"
-  verify_rollback_image "$previous" "$pinned" || return 1
+  if [[ "$pinned" != needs-cache ]]; then
+    verify_rollback_image "$previous" "$pinned" || return 1
+  fi
   printf '%s %s\n' "$revision" "$runtime"
 }
 
 # 用途 给流水线返回候选历史需要包含的记录版本与实际运行版本。
-# 参数 path 为当前测试部署目录。
-# 返回值 只输出两个修订及运行镜像引用，不写入测试环境。
+# 参数 path 为测试发布目录，mode 为严格或缓存恢复探测模式。
+# 返回值 输出两个修订及镜像引用，待缓存时附运行镜像 ID，不写入测试环境。
 probe_current_runtime() {
-  local path=$1 runtime recorded running reference unused
+  local path=$1 mode=${2:-strict} runtime recorded running reference directory container image
   unset GRADE_TEST_APP_IMAGE GRADE_TEST_DB_PASSWORD
   if ! valid_deploy_directory "$path"; then
     echo '无法读取测试环境的专用发布目录。' >&2
     return 1
   fi
-  runtime=$(current_runtime) || {
+  runtime=$(current_runtime "$mode") || {
     echo '读取实际运行版本快照失败，本次部署尚未开始。' >&2
     return 1
   }
-  read -r recorded running reference unused <<< "$runtime"
-  printf '%s %s %s\n' "$recorded" "$running" "$reference"
+  read -r recorded running reference directory container image <<< "$runtime"
+  if [[ "$reference" == needs-cache ]]; then
+    printf '%s %s %s %s\n' "$recorded" "$running" "$reference" "$image"
+  else
+    printf '%s %s %s\n' "$recorded" "$running" "$reference"
+  fi
+}
+
+# 用途 在发布锁内补齐已匹配运行镜像 ID 的受信 ACR 回滚缓存。
+# 参数 expected 为流水线核验的只读快照，rollback_image 为匹配的 ACR 固定摘要。
+# 返回值 输出补齐后通过严格核验的快照，容器变化、摘要或镜像 ID 不一致时失败。
+cache_rollback_image() {
+  local expected=$1 rollback_image=$2 before after cached_id
+  local recorded running reference directory container image
+  local after_recorded after_running after_reference after_directory after_container after_image
+  valid_image_reference "$rollback_image" || return 1
+  before=$(current_runtime recover) || return 1
+  read -r recorded running reference directory container image <<< "$before"
+  if [[ "$reference" != needs-cache || "$recorded $running $reference $image" != "$expected" ]]; then
+    echo '补齐回滚缓存前运行版本已变化，发布已中止。' >&2
+    return 1
+  fi
+  verify_rollback_image "$directory" "$rollback_image" || return 1
+  docker pull "$rollback_image" >&2 || return 1
+  cached_id=$(docker image inspect --format '{{.Id}}' "$rollback_image") || return 1
+  if [[ "$cached_id" != "$image" ]]; then
+    echo '补齐的回滚镜像与已核验的运行镜像 ID 不一致。' >&2
+    return 1
+  fi
+  after=$(current_runtime) || return 1
+  read -r after_recorded after_running after_reference after_directory after_container after_image <<< "$after"
+  if [[ "$after_recorded $after_running $after_directory $after_container $after_image" != \
+    "$recorded $running $directory $container $image" ]]; then
+    echo '补齐回滚缓存后运行容器或发布记录已变化，发布已中止。' >&2
+    return 1
+  fi
+  echo '已按实际运行镜像 ID 核验并补齐可信回滚缓存。' >&2
+  printf '%s\n' "$after"
 }
 
 # 用途 独立应用已通过隔离演练的候选数据库迁移。
@@ -512,14 +565,15 @@ restore_application() {
 
 # 用途 备份并演练升级后迁移数据库，通过内外探针后切换当前发布记录。
 # 参数 依次为部署目录、ACR 摘要、Compose 配置、候选提交和已核验的线上快照。
+# 参数 可选第六项为流水线匹配到当前运行镜像 ID 的回滚 ACR 摘要。
 # 返回值 发布实际健康时成功，失败时返回非零。
 deploy_test() {
-  if [[ $# != 5 ]] || ! valid_deploy_directory "$1"; then
+  if [[ $# != 5 && $# != 6 ]] || ! valid_deploy_directory "$1"; then
     echo '需要管理员预先创建由部署账号拥有的独立 /opt 目录。' >&2
     return 1
   fi
 
-  local image=$2 payload=$3 revision=$4 expected_runtime=$5
+  local image=$2 payload=$3 revision=$4 expected_runtime=$5 rollback_image=${6:-}
   local candidate previous='' previous_image='' database_release snapshot
   local recorded_revision running_revision running_reference current_app review_enabled
   local digest=${image#"$image_repository@sha256:"}
@@ -530,16 +584,20 @@ deploy_test() {
   exec 9>>"$deploy_dir/.deploy.lock"
   flock -w 60 9
   [[ ! -L "$deploy_dir/releases" && ! -L "$deploy_dir/backups" ]] || return 1
-  mkdir -p -- "$deploy_dir/releases" "$deploy_dir/backups"
-  snapshot=$(current_runtime) || {
-    echo '无法确认实际运行的上一版应用镜像，发布已中止。' >&2
-    return 1
-  }
+  if [[ -n "$rollback_image" ]]; then
+    snapshot=$(cache_rollback_image "$expected_runtime" "$rollback_image") || return 1
+  else
+    snapshot=$(current_runtime) || {
+      echo '无法确认实际运行的上一版应用镜像，发布已中止。' >&2
+      return 1
+    }
+  fi
   read -r recorded_revision running_revision running_reference previous current_app previous_image <<< "$snapshot"
-  if [[ "$recorded_revision $running_revision $running_reference" != "$expected_runtime" ]]; then
+  if [[ -z "$rollback_image" && "$recorded_revision $running_revision $running_reference" != "$expected_runtime" ]]; then
     echo '线上修订已变化，发布必须重新核对提交历史。' >&2
     return 1
   fi
+  mkdir -p -- "$deploy_dir/releases" "$deploy_dir/backups"
 
   docker pull "$image"
   if [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" != "$revision" ]]; then
@@ -599,8 +657,8 @@ deploy_test() {
   return 1
 }
 
-if [[ $# == 2 && "$1" == probe-current ]]; then
-  probe_current_runtime "$2"
+if [[ ( $# == 2 || ( $# == 3 && "$3" == recover ) ) && "$1" == probe-current ]]; then
+  probe_current_runtime "$2" "${3:-strict}"
 else
   deploy_test "$@"
 fi

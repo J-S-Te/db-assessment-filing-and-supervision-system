@@ -36,7 +36,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Test release gates with isolated fixtures
-        run: bash grade-business/deploy/github-test_test.sh
+        run: |
+          bash grade-business/deploy/github-test_test.sh
+          bash grade-business/deploy/github-test-registry_test.sh
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: grade-business/go.mod
@@ -144,6 +146,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: test
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -160,6 +165,10 @@ jobs:
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
           IMAGE_REF: ${{ needs.image.outputs.image_ref }}
+          ACR_PUSH_REGISTRY: ${{ vars.ACR_PUSH_REGISTRY }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
           GRADE_SMOKE_BASE_URL: ${{ vars.GRADE_SMOKE_BASE_URL }}
           GRADE_SMOKE_USERNAME: ${{ secrets.GRADE_SMOKE_USERNAME }}
           GRADE_SMOKE_PASSWORD: ${{ secrets.GRADE_SMOKE_PASSWORD }}
@@ -194,12 +203,19 @@ jobs:
             -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null
             -o ConnectTimeout=10)
           target="$DEPLOY_USER@$DEPLOY_HOST"
-          printf -v revision_command 'bash -s -- probe-current %q' "$DEPLOY_PATH"
+          printf -v revision_command 'bash -s -- probe-current %q recover' "$DEPLOY_PATH"
           previous_snapshot=$(ssh "${ssh_options[@]}" -- "$target" "$revision_command" \
             < grade-business/deploy/github-test.sh)
-          read -r recorded_revision running_revision running_reference extra <<< "$previous_snapshot"
+          read -r recorded_revision running_revision running_reference running_id extra <<< "$previous_snapshot"
+          rollback_image=''
           if [[ "$previous_snapshot" != 'none none none' ]]; then
-            if [[ -n "$extra" || ! "$running_reference" =~ @sha256:[0-9a-f]{64}$ ]]; then
+            if [[ "$previous_snapshot" == *$'\n'* || -n "$extra" ]]; then
+              echo '测试环境返回的发布快照无效。' >&2
+              exit 1
+            fi
+            if [[ "$running_reference" == needs-cache ]]; then
+              [[ "$running_id" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+            elif [[ -n "$running_id" || ! "$running_reference" =~ @sha256:[0-9a-f]{64}$ ]]; then
               echo '测试环境返回的发布快照无效。' >&2
               exit 1
             fi
@@ -211,9 +227,33 @@ jobs:
               fi
             done
           fi
+          if [[ "$running_reference" == needs-cache ]]; then
+            : "${ACR_PUSH_REGISTRY:?missing ACR_PUSH_REGISTRY}"
+            : "${ACR_USERNAME:?missing ACR_USERNAME}"
+            : "${ACR_PASSWORD:?missing ACR_PASSWORD}"
+            pull_repository=${IMAGE_REF%@*}
+            public_repository=${pull_repository/-vpc./.}
+            [[ "$public_repository" != "$pull_repository" &&
+              "${public_repository%%/*}" == "$ACR_PUSH_REGISTRY" ]] || exit 1
+            printf '按 GitHub 发布历史核验运行修订 %s 的回滚镜像。\n' "$running_revision"
+            printf '%s\n' "$ACR_PASSWORD" | docker login "$ACR_PUSH_REGISTRY" \
+              --username "$ACR_USERNAME" --password-stdin >/dev/null
+            recovery_status=0
+            rollback_image=$(timeout 180s bash grade-business/deploy/github-test-registry.sh \
+              "$running_revision" "$running_id" "$public_repository" "$pull_repository") || recovery_status=$?
+            docker logout "$ACR_PUSH_REGISTRY" >/dev/null
+            if ((recovery_status == 124)); then
+              echo '查找可信回滚镜像超时，发布已中止。' >&2
+            fi
+            ((recovery_status == 0))
+          fi
+          unset ACR_PASSWORD ACR_USERNAME GH_TOKEN
           compose_payload=$(base64 < grade-business/deploy/compose.github-test.yaml | tr -d '\n')
           printf -v remote_command 'bash -s -- %q %q %q %q %q' \
             "$DEPLOY_PATH" "$IMAGE_REF" "$compose_payload" "$GITHUB_SHA" "$previous_snapshot"
+          if [[ -n "$rollback_image" ]]; then
+            printf -v remote_command '%s %q' "$remote_command" "$rollback_image"
+          fi
           # 密钥只经受信 SSH 标准输入进入部署进程，避免进入命令参数或配置文件。
           {
             for name in DEEPSEEK_API_KEY GRADE_SMOKE_BASE_URL GRADE_SMOKE_USERNAME \
