@@ -235,6 +235,60 @@ func TestSummarySeparatesContactFromUnscopedExpertSignature(t *testing.T) {
 	}
 }
 
+// TestSummaryKeepsMatchedNamesWhenFindingCitesDataOfficer 用途 防止表六负责人的
+// 引文覆盖已依据备案表一 08 和报告 R05 核对的主管人员姓名。
+// 参数 t 为双边原文和终审模型的回归测试上下文。
+// 返回值 无。
+func TestSummaryKeepsMatchedNamesWhenFindingCitesDataOfficer(t *testing.T) {
+	for _, tc := range []struct {
+		name, extra, subject string
+		otherRef, legacy     bool
+		want                 string
+	}{
+		{name: "错引已填表六05", want: "pass"},
+		{name: "旧 Word 分段且无物理单元格", legacy: true, want: "pass"},
+		{name: "另有职责待核", extra: "；主管人员应急职责未填写。", want: "manual"},
+		{name: "未定位同一表六角色", otherRef: true, want: "manual"},
+		{name: "明确是另一套原件的姓名", subject: "另一定级对象", want: "manual"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := personnelReviewFiles()
+			formDoc := &files[0].doc
+			formDoc.Lines = append(formDoc.Lines, Line{Location: "第 40 段", Text: "表六（1/1）数据摸底调查表"},
+				Line{Location: "第 41 段", Text: "05 数据安全负责人"},
+				Line{Location: "第 42 段", Text: "钱样"})
+			last := len(formDoc.Lines) - 1
+			if !tc.legacy {
+				formDoc.Lines[last-1].FormRow = &filingFormRow{Table: 6, Cells: []filingFormCell{
+					{Text: "05 数据安全负责人", Line: last - 1, End: last - 1, Location: "第 41 段"},
+					{Text: "钱样", Line: last, End: last, Location: "第 42 段"},
+				}}
+			}
+			ref := filingLineEvidence(*formDoc, formDoc.Lines[last], "钱样")
+			if tc.otherRef {
+				ref.Location = "第 77 段"
+			}
+			subject := tc.subject
+			if subject == "" {
+				subject = "合成档案系统（备案对象）"
+			}
+			finding := reviewFinding{Kind: "pending", Field: personnelContactField, Subject: subject,
+				Text:     "双方姓名均未提供，无法核对一致；表六05数据安全负责人钱样不能替代。" + tc.extra,
+				Evidence: []Evidence{ref}}
+			files[0].checks[0].findings = append(files[0].checks[0].findings, finding)
+			check := runPersonnelSummary(t, files, "pass",
+				"【已核对】表一 08 联系人与报告 R05 直接负责的主管人员姓名一致。")
+			if check.Status != tc.want {
+				t.Fatalf("主管人员状态 %s，期望 %s。保留事项数 %d", check.Status, tc.want, len(check.findings))
+			}
+			if tc.want == "pass" && (!slices.ContainsFunc(check.Evidence, func(e Evidence) bool { return e.AttachmentID == "form" && e.Location != ref.Location }) ||
+				!slices.ContainsFunc(check.Evidence, func(e Evidence) bool { return e.AttachmentID == "report" })) {
+				t.Fatal("已核对姓名缺少两侧可引用原文")
+			}
+		})
+	}
+}
+
 // personnelReviewFiles 用途 构造已完成逐件审核、主管人员姓名一致的同对象主材料。
 // 参数 无。
 // 返回值 一份备案表和一份定级报告。
