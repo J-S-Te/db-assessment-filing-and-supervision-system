@@ -173,6 +173,15 @@ valid_deploy_directory() {
     "$(realpath -e -- "$path")" == "$path" ]]
 }
 
+# 用途 校验发布记录属于当前部署账号或系统管理员。
+# 参数 path 为已经定位的目录或发布文件。
+# 返回值 受信属主返回零，无法读取或归属其他账号时失败。
+trusted_release_owner() {
+  local owner
+  owner=$(stat -c '%u' -- "$1") || return 1
+  [[ "$owner" == 0 || "$owner" == "$EUID" ]]
+}
+
 # 用途 从 Compose 文件位置识别专用发布目录下的一次完整发布。
 # 参数 config 为当前指针或 Docker Compose 标记中的配置文件路径。
 # 返回值 输出可信发布目录，路径越界、存在软链或缺少发布文件时失败。
@@ -181,11 +190,12 @@ release_directory() {
   leaf=${directory#"$deploy_dir/releases/"}
   [[ "$config" == "$directory/compose.yaml" && "$directory" == "$deploy_dir/releases/$leaf" &&
     "$leaf" =~ ^[a-zA-Z0-9._-]+$ && "$leaf" != . && "$leaf" != .. &&
-    -O "$directory" &&
     "$(realpath -e -- "$directory")" == "$directory" ]] || return 1
+  trusted_release_owner "$directory" || return 1
   local name
   for name in compose.yaml image.env platform.revision; do
-    [[ -f "$directory/$name" && -O "$directory/$name" && ! -L "$directory/$name" ]] || return 1
+    [[ -f "$directory/$name" && ! -L "$directory/$name" ]] &&
+      trusted_release_owner "$directory/$name" || return 1
   done
   printf '%s\n' "$directory"
 }
@@ -197,7 +207,14 @@ read_release_record() {
   local directory=$1 revision reference
   revision=$(cat -- "$directory/platform.revision") || return 1
   reference=$(sed -n 's/^GRADE_TEST_APP_IMAGE=//p' "$directory/image.env") || return 1
-  [[ "$revision" =~ ^[0-9a-f]{40}$ ]] && valid_image_reference "$reference" || return 1
+  if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+    echo '发布记录的源码修订缺失或格式无效。' >&2
+    return 1
+  fi
+  if ! valid_image_reference "$reference"; then
+    echo '发布记录的镜像引用不是部署镜像库的固定摘要。' >&2
+    return 1
+  fi
   printf '%s %s\n' "$revision" "$reference"
 }
 
@@ -209,14 +226,23 @@ resolve_running_release() {
   local config directory record revision expected configured_id actual_revision
   config=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$container") ||
     return 1
-  directory=$(release_directory "$config") || return 1
+  directory=$(release_directory "$config") || {
+    echo '实际容器的 Compose 配置无法定位到可信发布目录。' >&2
+    return 1
+  }
   record=$(read_release_record "$directory") || return 1
   read -r revision expected <<< "$record"
   configured_id=$(docker image inspect --format '{{.Id}}' "$expected") || return 1
-  [[ "$configured_id" == "$image" ]] || return 1
+  if [[ "$configured_id" != "$image" ]]; then
+    echo '实际容器镜像 ID 与其 Compose 发布记录中的摘要不对应。' >&2
+    return 1
+  fi
   actual_revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") ||
     return 1
-  [[ "$actual_revision" == "$revision" ]] || return 1
+  if [[ "$actual_revision" != "$revision" ]]; then
+    echo '实际容器镜像的 OCI 修订与其发布记录不对应。' >&2
+    return 1
+  fi
   printf '%s %s %s\n' "$revision" "$expected" "$directory"
 }
 
@@ -240,7 +266,10 @@ running_release_image() {
     echo '当前发布的 Compose app 容器未运行。' >&2
     return 1
   fi
-  [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+  if [[ ! "$image" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo '无法从实际 Compose app 容器读取有效的不可变镜像 ID。' >&2
+    return 1
+  fi
   if [[ "$reference" == "$expected" ||
     "$(docker image inspect --format '{{.Id}}' "$expected" 2>/dev/null)" == "$image" ]]; then
     printf '%s %s %s %s %s\n' "$recorded_revision" "$expected" "$recorded" "$container" "$image"
@@ -268,9 +297,15 @@ current_runtime() {
     printf 'none none none\n'
     return 0
   fi
-  [[ -L "$current" ]] || return 1
+  if [[ ! -L "$current" ]]; then
+    echo '当前发布入口不是有效的软链接。' >&2
+    return 1
+  fi
   link=$(realpath -e -- "$current") || return 1
-  directory=$(release_directory "$link/compose.yaml") || return 1
+  directory=$(release_directory "$link/compose.yaml") || {
+    echo '当前发布目录缺少完整的发布记录，或其归属超出部署账号和系统管理员。' >&2
+    return 1
+  }
   record=$(read_release_record "$directory") || return 1
   read -r revision expected <<< "$record"
   runtime=$(running_release_image "$directory" "$revision" "$expected") || return 1
@@ -282,8 +317,14 @@ current_runtime() {
 # 返回值 只输出两个修订及运行镜像引用，不写入测试环境。
 probe_current_runtime() {
   local path=$1 runtime recorded running reference unused
-  valid_deploy_directory "$path" || return 1
-  runtime=$(current_runtime) || return 1
+  if ! valid_deploy_directory "$path"; then
+    echo '无法读取测试环境的专用发布目录。' >&2
+    return 1
+  fi
+  runtime=$(current_runtime) || {
+    echo '读取实际运行版本快照失败，本次部署尚未开始。' >&2
+    return 1
+  }
   read -r recorded running reference unused <<< "$runtime"
   printf '%s %s %s\n' "$recorded" "$running" "$reference"
 }

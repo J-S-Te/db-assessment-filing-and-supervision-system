@@ -11,10 +11,23 @@ export PATH="$scratch/bin:$PATH"
 
 if [[ $(uname -s) == Darwin ]]; then
   ln -s "$(command -v grealpath)" "$scratch/bin/realpath"
-  ln -s "$(command -v gstat)" "$scratch/bin/stat"
+  export RELEASE_FIXTURE_STAT="$(command -v gstat)"
   ln -s "$(command -v gmv)" "$scratch/bin/mv"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$scratch/bin/flock"
+else
+  export RELEASE_FIXTURE_STAT="$(command -v stat)"
 fi
+cat > "$scratch/bin/stat" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1 ${2:-}" == '-c %u' && "${@: -1}" == */releases/previous* ]]; then
+  case "${FAIL_GATE:-}" in
+    root_owned_release) echo 0; exit 0 ;;
+    untrusted_release_owner) echo 65534; exit 0 ;;
+  esac
+fi
+exec "$RELEASE_FIXTURE_STAT" "$@"
+BASH
 printf '#!/usr/bin/env bash\nexit 0\n' > "$scratch/bin/curl"
 cat > "$scratch/bin/docker" <<'BASH'
 #!/usr/bin/env bash
@@ -182,6 +195,10 @@ run_scenario() {
     expected_runtime="$PREVIOUS_REVISION $PREVIOUS_REVISION $PREVIOUS_REF"
     touch "$deploy_dir/releases/previous/compose.yaml"
     ln -s "$deploy_dir/releases/previous" "$deploy_dir/current"
+    if [[ "$scenario" == invalid_recorded_reference ]]; then
+      printf 'GRADE_TEST_APP_IMAGE=unrecognized.example/service:mutable\n' \
+        > "$deploy_dir/releases/previous/image.env"
+    fi
   fi
   sed "s|^deploy_dir=.*|deploy_dir='$deploy_dir'|" "$script_dir/github-test.sh" > "$deploy_dir/script"
   export TRACE="$deploy_dir/trace" FAIL_GATE="$scenario"
@@ -200,7 +217,7 @@ run_scenario() {
   local GRADE_SMOKE_ATTACHMENT_ID=$GRADE_SMOKE_ATTACHMENT_ID
   [[ "$scenario" != config ]] || GRADE_SMOKE_ATTACHMENT_ID=''
   if [[ "$scenario" == success || "$scenario" == previous_alias || "$scenario" == verified_drift ||
-    "$scenario" == first ]]; then
+    "$scenario" == first || "$scenario" == root_owned_release ]]; then
     local probe
     probe=$(bash -s -- probe-current "$deploy_dir" < "$deploy_dir/script")
     if [[ "$probe" != "$expected_runtime" || -s "$TRACE" ]]; then
@@ -252,10 +269,18 @@ run_scenario() {
       expected_current=''
       previous_problem='找不到当前发布记录，但已有 Compose app 容器'
       ;;
+    untrusted_release_owner)
+      expected=''
+      previous_problem='其归属超出部署账号和系统管理员'
+      ;;
+    invalid_recorded_reference)
+      expected=''
+      previous_problem='发布记录的镜像引用不是部署镜像库的固定摘要'
+      ;;
     verified_drift_rollback)
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nstart-incumbent'
       ;;
-    success|review_ready|previous_alias|verified_drift|verified_drift_alias)
+    success|review_ready|previous_alias|verified_drift|verified_drift_alias|root_owned_release)
       publishes=true
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
       if [[ "$scenario" == review_ready ]]; then
@@ -285,6 +310,7 @@ run_scenario() {
 
 for scenario in previous_alias no_previous_app two_previous_apps previous_stopped previous_drift change_after_backup \
   verified_drift verified_drift_alias verified_drift_rollback runtime_changed invalid_runtime_revision missing_current \
+  root_owned_release untrusted_release_owner invalid_recorded_reference \
   stale wrong_image review_missing review_ready config previous cleanup migrate public success first first_public; do
   run_scenario "$scenario"
 done
