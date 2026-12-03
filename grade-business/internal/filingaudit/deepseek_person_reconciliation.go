@@ -1,0 +1,218 @@
+package filingaudit
+
+import (
+	"slices"
+	"strings"
+)
+
+const personnelContactField = "responsibility_contact_name"
+
+// preserveVerifiedPersonnel 用途 在终审中保留可由两份原件直接确认的主管人员姓名比对。
+// 参数 checks 为已合并的终审结果，files 为本轮原件及其逐件检查。
+// 返回值 无。保留其他职责与签字事项，并将前序引文留在规则证据中。
+func preserveVerifiedPersonnel(checks []Result, files []reviewedDocument) {
+	position := slices.IndexFunc(checks, func(check Result) bool { return check.RuleID == "responsible_person" })
+	if position < 0 {
+		return
+	}
+	check := &checks[position]
+	if !slices.Contains([]string{"pass", "manual", "fail"}, check.Status) {
+		return
+	}
+	var docs []Document
+	for _, file := range files {
+		docs = append(docs, file.doc)
+	}
+	var contact evaluation
+	evaluateResponsibilityContact(&contact, docs)
+	if len(contact.Notes) != 1 || len(contact.Manual) != 0 || len(contact.Failed) != 0 || len(contact.Evidence) != 2 ||
+		!separateMaterialSources(contact.Evidence[0], contact.Evidence[1]) || slices.ContainsFunc(contact.Evidence,
+		func(ref Evidence) bool { return ref.Location == "" || ref.Quote == "" || ref.Kind != "" }) {
+		return
+	}
+	formDoc, _ := uniqueFilingReportPair(docs)
+	formContacts := filingContactNames(*formDoc)
+	keys, formRefs := obsoleteFilingPersonnel(files, *formDoc)
+	signature := hasPersonnelSignatureScope(docs, check.Evidence, check.findings)
+	reconcilePersonnelCheck(check, contact.Evidence, formRefs, formContacts[0], keys, signature)
+}
+
+// obsoleteFilingPersonnel 用途 定位备案表单件给出的无关表一 06 结论和单边比较待核。
+// 参数 files 为逐件结论及原件，formDoc 为已经核对姓名的唯一备案表。
+// 返回值 可移除的旧说明文本键，以及必须留存的前序原文引用。
+func obsoleteFilingPersonnel(files []reviewedDocument, formDoc Document) (map[string]bool, []Evidence) {
+	obsolete := make(map[string]bool)
+	var refs []Evidence
+	for _, file := range files {
+		if file.doc.materialKey() != formDoc.materialKey() {
+			continue
+		}
+		for _, check := range file.checks {
+			if check.RuleID != "responsible_person" || len(check.Evidence) == 0 ||
+				slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
+					return ref.materialKey() != formDoc.materialKey()
+				}) {
+				continue
+			}
+			addRefs := false
+			for _, line := range personnelMessageLines(check.Message) {
+				text := auditIssueTextKey(line)
+				if containsOne(text, []string{"表一06", "06负责人"}) && strings.Contains(text, "负责人") &&
+					!containsOne(text, []string{"r05", "08", "主管人员", "专家"}) ||
+					text == "请核对本项实际字段与原件依据" {
+					obsolete[text] = true
+					addRefs = true
+				}
+			}
+			if addRefs {
+				refs = append(refs, check.Evidence...)
+			}
+		}
+	}
+	return obsolete, refs
+}
+
+// reconcilePersonnelCheck 用途 分开姓名比对、独立职责缺陷与专家签字。
+// 参数 check 为终审规则，paired 与 prior 为双边证据和既有逐件引文。
+// 参数 formContact 为实读的表一 08 联系人原文。
+// 参数 obsolete、signature 分别为可消除的单件说明和是否有适用签字范围。
+// 返回值 无。只有剩余项已知且没有独立待核时才确认通过。
+func reconcilePersonnelCheck(check *Result, paired, prior []Evidence, formContact value,
+	obsolete map[string]bool, signature bool,
+) {
+	check.findings = slices.Clone(check.findings)
+	before := len(check.findings)
+	check.findings = slices.DeleteFunc(check.findings, func(finding reviewFinding) bool {
+		return resolvedPersonnelFinding(finding, paired, formContact) ||
+			!signature && (finding.Kind == "pending" || finding.Kind == "compare") &&
+				finding.Subject == "" && len(finding.Evidence) == 0 && personnelExpertSignOnly(finding.Text)
+	})
+	removed := before != len(check.findings)
+	lines, recovered := retainedPersonnelLines(check, obsolete, signature)
+	removed = removed || recovered
+	check.Evidence = slices.Clone(check.Evidence)
+	for _, ref := range slices.Concat(paired, prior) {
+		if !slices.Contains(check.Evidence, ref) {
+			check.Evidence = append(check.Evidence, ref)
+		}
+	}
+	checkedText := "【已核对】" + filingFactFields[personnelContactField].success
+	check.Message = strings.Join(append([]string{checkedText}, lines...), "\n")
+	if removed && !signature && !slices.ContainsFunc(lines, func(line string) bool {
+		return !strings.HasPrefix(line, "【已核对】")
+	}) &&
+		!slices.ContainsFunc(check.findings, func(finding reviewFinding) bool { return finding.Kind != "checked" }) {
+		check.Status = "pass"
+	}
+}
+
+// resolvedPersonnelFinding 用途 关闭同一原件组合中已被双边原文解决的单件姓名待核。
+// 参数 finding、paired 为旧待核事项以及完成姓名核验的两侧原件。
+// 参数 formContact 为实读的表一 08 联系人原文。
+// 返回值 仅属于已完成的姓名比对且没有独立未核事项时为真。
+func resolvedPersonnelFinding(finding reviewFinding, paired []Evidence, formContact value) bool {
+	if (finding.Kind != "pending" && finding.Kind != "compare") || finding.Field != personnelContactField ||
+		len(finding.Evidence) == 0 || containsOne(finding.Text, []string{"职责", "分工", "专家", "签字", "签名"}) {
+		return false
+	}
+	if finding.Subject != "" {
+		return resolvedMissingReportContact(finding, formContact)
+	}
+	return !slices.ContainsFunc(finding.Evidence, func(ref Evidence) bool {
+		return !slices.ContainsFunc(paired, func(known Evidence) bool { return ref.materialKey() == known.materialKey() })
+	})
+}
+
+// resolvedMissingReportContact 用途 以已经读取的报告关闭带有模型名称的单边缺报告说明。
+// 参数 finding 为早期待核，formContact 为已比对的备案表姓名实填值和位置。
+// 返回值 明确只缺报告且原引文确实引自本次同一姓名字段时为真。
+func resolvedMissingReportContact(finding reviewFinding, formContact value) bool {
+	text := comparable(finding.Text)
+	if len(finding.Evidence) != 1 || len(personnelMessageLines(finding.Text)) != 1 ||
+		!personnelContactClause(text) ||
+		!containsOne(text, []string{"定级报告未提供", "未提供定级报告", "缺少定级报告原件"}) ||
+		containsOne(text+comparable(finding.Subject), []string{"其他对象", "另一对象", "另一个对象",
+			"其他系统", "另一系统", "另一个系统"}) {
+		return false
+	}
+	ref := finding.Evidence[0]
+	actual := formContact.source
+	citation, fullQuote, name := comparable(ref.Quote), comparable(actual.Quote), comparable(formContact.text)
+	return ref.Kind == "" && ref.materialKey() == actual.materialKey() && ref.Location == actual.Location &&
+		name != "" && strings.Contains(citation, name) &&
+		(strings.Contains(fullQuote, citation) || strings.Contains(citation, fullQuote))
+}
+
+// retainedPersonnelLines 用途 从规则说明中去除已有原文结论覆盖的旧事项。
+// 参数 check、obsolete、signature 为终审规则、备案表单件误读及实际签字范围。
+// 返回值 保留的说明及是否已清除待核来源。
+func retainedPersonnelLines(check *Result, obsolete map[string]bool, signature bool) ([]string, bool) {
+	var lines []string
+	var removed bool
+	for _, line := range personnelMessageLines(check.Message) {
+		if obsolete[auditIssueTextKey(line)] || personnelContactClause(comparable(line)) ||
+			!signature && personnelExpertSignOnly(line) {
+			removed = true
+			continue
+		}
+		lines = append(lines, line+"。")
+	}
+	if removed && len(lines) == 1 && lines[0] == "原件内有独立事项需继续核实。" {
+		return nil, true
+	}
+	return lines, removed
+}
+
+// personnelMessageLines 用途 将姓名比对与同段中职责或签字的并列说明按句切开。
+// 参数 message 为合并前或合并后的模型规则说明。
+// 返回值 保留原顺序的独立说明。
+func personnelMessageLines(message string) []string {
+	lines := strings.FieldsFunc(message, func(r rune) bool { return strings.ContainsRune("。；;\n", r) })
+	for i := range lines {
+		lines[i] = strings.TrimSpace(lines[i])
+	}
+	return slices.DeleteFunc(lines, func(line string) bool { return line == "" })
+}
+
+// personnelContactClause 用途 识别仅描述或要求核对表一 08 与 R05 姓名的说明。
+// 参数 text 为已统一空格及字母大小写的单句说明。
+// 返回值 属于主管人员姓名这一子事项且未混入独立职责时为真。
+func personnelContactClause(text string) bool {
+	if !strings.Contains(text, "姓名") || !containsOne(text, []string{"r05", "主管人员"}) ||
+		containsOne(text, []string{"职责", "分工", "专家", "签字", "签名"}) {
+		return false
+	}
+	return containsOne(text, []string{"08", "联系人"}) ||
+		strings.Count(text, "姓名") >= 2 && containsOne(text, []string{"相同", "一致"}) &&
+			!containsOne(text, []string{"不同", "不相同", "不一致"})
+}
+
+// hasPersonnelSignatureScope 用途 判断终审是否有实际纳入或定位的专家签字材料。
+// 参数 docs、refs、findings 为原件、规则证据和已有结构化发现。
+// 返回值 有专家意见附件、实际图像位置或可定位专家签字原文时为真。
+func hasPersonnelSignatureScope(docs []Document, refs []Evidence, findings []reviewFinding) bool {
+	if slices.ContainsFunc(docs, func(doc Document) bool { return doc.Kind == ExpertOpinion }) {
+		return true
+	}
+	hasSignRef := func(ref Evidence) bool {
+		return ref.Kind == "image" || ref.Kind == "image_location" || mentionsExpertSignature(ref.Quote)
+	}
+	return slices.ContainsFunc(refs, hasSignRef) || slices.ContainsFunc(findings, func(finding reviewFinding) bool {
+		return slices.ContainsFunc(finding.Evidence, hasSignRef)
+	})
+}
+
+// personnelExpertSignOnly 用途 区分只讨论专家签字的说明与同时讨论报告职责的说明。
+// 参数 text 为一条模型说明或定位在原件中的实际引文。
+// 返回值 单独讨论专家签名且没有明确要求或已附签字陈述时为真。
+func personnelExpertSignOnly(text string) bool {
+	return mentionsExpertSignature(text) &&
+		!containsOne(text, []string{"r05", "R05", "职责", "姓名", "已附", "应提供", "应提交", "必须"})
+}
+
+// mentionsExpertSignature 用途 识别专家签名的明确角色词和动作词。
+// 参数 text 为一段可定位原文或审核说明。
+// 返回值 同时提及专家及签名动作时为真。
+func mentionsExpertSignature(text string) bool {
+	return strings.Contains(text, "专家") && containsOne(text, []string{"签字", "签名"})
+}

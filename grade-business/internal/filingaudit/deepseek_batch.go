@@ -766,6 +766,8 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	preserveTopologyReviews(results, files)
 	guardReportedLevelComparison(results, files)
 	finalizeFilingResults(results, sources)
+	preserveVerifiedFilingDateCoverage(results, files)
+	preserveVerifiedPersonnel(results, files)
 	return results, err
 }
 

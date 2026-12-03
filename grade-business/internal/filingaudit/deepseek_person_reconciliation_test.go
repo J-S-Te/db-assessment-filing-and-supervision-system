@@ -1,0 +1,257 @@
+package filingaudit
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// TestSummaryKeepsVerifiedPersonnelAfterWindowReview 用途 验证终审保留表一 08 与 R05
+// 的实证姓名比对，并留存前序备案表窗口的六条引文。
+// 参数 t 为测试上下文。
+// 返回值 无。
+func TestSummaryKeepsVerifiedPersonnelAfterWindowReview(t *testing.T) {
+	files := personnelReviewFiles()
+	formDoc := files[0].doc
+	refs := make([]Evidence, 0, 6)
+	for _, line := range formDoc.Lines[2:8] {
+		refs = append(refs, filingLineEvidence(formDoc, line, line.Text))
+	}
+	files[0].checks = append(files[0].checks, Result{
+		RuleID: "responsible_person", Status: "fail", Evidence: refs,
+		Message: "表一 06 未见单位负责人实际职务；表一 06 单位负责人需进一步确认；" +
+			"表一 06 单位负责人职务待核；请确认 06 负责人职责；" +
+			"表一 08 姓名待凭 R05 核对。【待核实】请核对本项实际字段与原件依据。",
+	})
+	got := runPersonnelSummary(t, files, "pass",
+		"【已核对】表一 08 联系人与报告 R05 直接负责的主管人员姓名一致。")
+	if got.Status != "pass" || strings.Contains(got.Message, "单位负责人") ||
+		strings.Contains(got.Message, "证据") || !strings.Contains(got.Message, "姓名一致") {
+		t.Fatalf("备案表 06 不应覆盖已经核对的姓名比对：%s / %s", got.Status, got.Message)
+	}
+	for _, ref := range refs {
+		if !slices.Contains(got.Evidence, ref) {
+			t.Errorf("丢失备案表窗口引文 %s", ref.Location)
+		}
+	}
+	if !slices.ContainsFunc(got.Evidence, func(ref Evidence) bool { return ref.AttachmentID == "report" }) {
+		t.Fatal("丢失报告侧姓名引文")
+	}
+}
+
+// TestSummaryKeepsOnlyApplicablePersonnelChecks 用途 区分未检出专家附件、
+// 已纳入核验的专家签字和报告职责问题。
+// 参数 t 为测试上下文。
+// 返回值 无。
+func TestSummaryKeepsOnlyApplicablePersonnelChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name, expected, separateFinding string
+		expert                          bool
+	}{
+		{name: "无专家附件", expected: "pass"},
+		{name: "已纳入专家附件", expert: true, expected: "manual"},
+		{name: "独立职责缺陷", expected: "fail", separateFinding: "安全工作应急巡检职责未明确"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := personnelReviewFiles()
+			if tc.expert {
+				files = append(files, reviewedDocument{doc: auditFixture(
+					ExpertOpinion, "专家意见.docx", "专家意见书签字位置不可辨。")})
+			}
+			if tc.separateFinding != "" {
+				ref := filingLineEvidence(files[1].doc, files[1].doc.Lines[3], files[1].doc.Lines[3].Text)
+				issue := reviewFinding{Kind: "defect", Field: "incident_duty", Code: "R05",
+					Text: tc.separateFinding, Evidence: []Evidence{ref}}
+				files[1].checks = append(files[1].checks,
+					Result{RuleID: "responsible_person", Status: "fail", Message: tc.separateFinding,
+						Evidence: []Evidence{ref}, findings: []reviewFinding{issue}})
+			}
+			got := runPersonnelSummary(t, files, "manual",
+				"专家签字未见原件图像支撑，需人工核验。专家意见的签字位置需查看原件。"+
+					"【已核对】表一 08 联系人与报告 R05 直接负责的主管人员姓名一致。")
+			if got.Status != tc.expected || !strings.Contains(got.Message, "姓名一致") {
+				t.Errorf("主管人员结论不正确：%s / %s", got.Status, got.Message)
+			}
+			if !tc.expert && strings.Contains(got.Message, "专家签字") {
+				t.Errorf("无专家附件仍留下无源签字待核：%s", got.Message)
+			}
+			if tc.expert && len(issuesForCheck(got)) == 0 {
+				t.Error("已纳入的专家意见仍应有单独的签字待核")
+			}
+			if tc.separateFinding != "" && !slices.ContainsFunc(got.findings, func(finding reviewFinding) bool {
+				return finding.Kind == "defect" && finding.Field == "incident_duty"
+			}) {
+				t.Fatal("丢失独立的报告职责缺陷")
+			}
+			if slices.ContainsFunc(got.findings, func(finding reviewFinding) bool {
+				return finding.Field == "responsibility_contact_name" && finding.Kind == "pending"
+			}) {
+				t.Error("仅备案表缺另一侧材料的旧待核覆盖了双边核对结论")
+			}
+		})
+	}
+}
+
+// TestPreserveVerifiedPersonnelKeepsIndependentPending 用途 保留定位在其他材料、
+// 适用原图或尚无法对应字段的真正待核。
+// 参数 t 为测试上下文。
+// 返回值 无。
+func TestPreserveVerifiedPersonnelKeepsIndependentPending(t *testing.T) {
+	other := Evidence{AttachmentID: "other", FileName: "other.docx", Location: "第 2 段", Quote: "其他对象"}
+	image := Evidence{AttachmentID: "report", FileName: "report.docx", Location: "第 3 段",
+		Quote: "专家签字位置局部不可辨", Kind: "image_location"}
+	for _, tc := range []struct {
+		name, message string
+		evidence      []Evidence
+		findings      []reviewFinding
+	}{
+		{name: "其他对象的姓名待核", message: "另有人员信息待核。",
+			findings: []reviewFinding{{Kind: "pending", Field: personnelContactField,
+				Subject: "其他对象", Evidence: []Evidence{other}}}},
+		{name: "同份报告中实际签字位置", message: "专家签字局部不可辨。",
+			evidence: []Evidence{image}},
+		{name: "无逐件出处的通用证据待核", message: "【待核实】请核对本项实际字段与原件依据。"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checks := []Result{{RuleID: "responsible_person", Status: "manual", Message: tc.message,
+				Evidence: tc.evidence, findings: tc.findings}}
+			preserveVerifiedPersonnel(checks, personnelReviewFiles())
+			check := checks[0]
+			if check.Status != "manual" || !strings.Contains(check.Message, tc.message) || len(check.findings) != len(tc.findings) {
+				t.Fatalf("独立待核被错误清理：%s / %s", check.Status, check.Message)
+			}
+			for _, evidence := range tc.evidence {
+				if !slices.Contains(check.Evidence, evidence) {
+					t.Fatal("丢失独立待核的原图依据")
+				}
+			}
+		})
+	}
+}
+
+// TestPreserveVerifiedPersonnelClosesMissingReportFinding 用途 验证有名称的旧单件待核
+// 只能由同一备案表同一姓名单元格和已读报告精确消除。
+// 参数 t 为测试上下文。
+// 返回值 无。
+func TestPreserveVerifiedPersonnelClosesMissingReportFinding(t *testing.T) {
+	files := personnelReviewFiles()
+	formDoc := files[0].doc
+	contact := formDoc.Lines[2]
+	ref := filingLineEvidence(formDoc, contact, "姓名 赵样")
+	for _, tc := range []struct {
+		name, attachment, location, quote, extra string
+		closed                                   bool
+	}{
+		{name: "同一备案表的同一姓名已补齐报告", closed: true},
+		{name: "其他附件", attachment: "other-form"},
+		{name: "同表其他位置", location: "第 26 段"},
+		{name: "只引栏目未引用姓名", quote: "网络安全责任部门联系人"},
+		{name: "还包含独立职责待核", extra: "主管人员的巡检职责也待核。"},
+		{name: "同名但明确是另一对象", extra: "另一对象仍待确认。"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := ref
+			if tc.attachment != "" {
+				old.AttachmentID = tc.attachment
+			}
+			if tc.location != "" {
+				old.Location = tc.location
+			}
+			if tc.quote != "" {
+				old.Quote = tc.quote
+			}
+			finding := reviewFinding{Kind: "pending", Code: "R05", Field: personnelContactField,
+				Subject: "模型沿用的系统名称", Evidence: []Evidence{old},
+				Text: "表一08为赵样，定级报告未提供，待核对R05直接负责的主管人员姓名是否相同。" + tc.extra}
+			checks := []Result{{RuleID: "responsible_person", Status: "manual",
+				Message:  "【已核对】表一 08 联系人与报告 R05 直接负责的主管人员姓名一致。",
+				findings: []reviewFinding{finding}, Evidence: []Evidence{old}}}
+			preserveVerifiedPersonnel(checks, files)
+			reconciled := checks[0]
+			if got := reconciled.Status == "pass" && len(reconciled.findings) == 0; got != tc.closed {
+				t.Errorf("旧待核关闭状态 %v，期望 %v；规则状态 %s，待核数 %d",
+					got, tc.closed, reconciled.Status, len(reconciled.findings))
+			}
+			if !slices.Contains(reconciled.Evidence, old) {
+				t.Error("旧原文引文丢失")
+			}
+		})
+	}
+}
+
+// personnelReviewFiles 用途 构造已完成逐件审核、主管人员姓名一致的同对象主材料。
+// 参数 无。
+// 返回值 一份备案表和一份定级报告。
+func personnelReviewFiles() []reviewedDocument {
+	formDoc := auditFixture(form, "form.docx", "定级对象名称：合成档案系统", "本次备案的定级对象数量：1个",
+		"网络安全责任部门联系人 姓名 赵样", "单位负责人姓名：钱样", "主管部门名称：合成单位",
+		"单位负责人职务：部门领导", "对接部门名称：合成保障室", "日常联系电话：空白")
+	reportDoc := auditFixture(report, "report.docx", "定级对象名称：合成档案系统", "（五）安全责任",
+		"由赵样为直接负责的主管人员。", "安全工作应急巡检职责未明确。")
+	formDoc.AttachmentID, reportDoc.AttachmentID = "form", "report"
+	ref := filingLineEvidence(formDoc, formDoc.Lines[2], formDoc.Lines[2].Text)
+	return []reviewedDocument{
+		{doc: formDoc, checks: []Result{
+			{RuleID: "responsible_person", Status: "manual", Evidence: []Evidence{ref},
+				findings: []reviewFinding{{Kind: "pending", Field: "responsibility_contact_name",
+					Text: "仅有备案表，无法与定级报告 R05 核对姓名。", Evidence: []Evidence{ref}}}},
+		}},
+		{doc: reportDoc, checks: []Result{{RuleID: "responsible_person", Status: "pass",
+			Message: "报告已填写主管人员。"}}},
+	}
+}
+
+// runPersonnelSummary 用途 通过回环模型服务执行真实终审入口。
+// 参数 t、files、status、message 为测试上下文、原件和模型主管人员回包。
+// 返回值 服务端落定的主管人员规则结论。
+func runPersonnelSummary(t *testing.T, files []reviewedDocument, status, message string) Result {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var wire completionInput
+		if json.NewDecoder(r.Body).Decode(&wire) != nil || len(wire.Messages) != 2 {
+			t.Error("无法读取终审请求")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var input summaryInput
+		payload, _ := wire.Messages[1].Content.(string)
+		if json.Unmarshal([]byte(payload), &input) != nil {
+			t.Error("无法读取终审规则和来源")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		items := make([]aiItem, 0, len(input.Rules))
+		for _, rule := range input.Rules {
+			item := aiItem{RuleID: rule.ID, Status: "manual", Message: "需核实原件。"}
+			if rule.ID == "responsible_person" {
+				item.Status, item.Message = status, message
+				for _, source := range input.Sources {
+					if strings.Contains(source.Text, "联系人 姓名 赵样") ||
+						strings.Contains(source.Text, "赵样为直接负责的主管人员") {
+						item.Evidence = append(item.Evidence, aiCitation{SourceID: source.ID, Quote: source.Text})
+					}
+				}
+			}
+			items = append(items, item)
+		}
+		body, _ := json.Marshal(map[string][]aiItem{"items": items})
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{
+			"finish_reason": "stop", "message": map[string]string{"content": string(body)},
+		}}})
+	}))
+	defer server.Close()
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	model.endpoint = server.URL
+	results, err := model.summarizeReviews(t.Context(), files, Unit{}, nil)
+	if err != nil {
+		t.Fatalf("终审回归没有完成：%v", err)
+	}
+	index := slices.IndexFunc(results, func(result Result) bool { return result.RuleID == "responsible_person" })
+	if index < 0 {
+		t.Fatal("终审漏掉主管人员")
+	}
+	return results[index]
+}
