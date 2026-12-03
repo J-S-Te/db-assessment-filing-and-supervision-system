@@ -115,7 +115,8 @@ case "$command" in
           [[ "${GRADE_TEST_APP_IMAGE:-}" == "$PREVIOUS_REF" ]] || exit 17
           echo 'rollback-pinned' >> "$TRACE"
         fi
-        if [[ "$phase:$FAIL_GATE" == incumbent:legacy_unknown_rollback ]]; then
+        if [[ "$phase" == incumbent && ( "$FAIL_GATE" == legacy_unknown_rollback ||
+          "$FAIL_GATE" == legacy_unknown_cache_rollback ) ]]; then
           [[ "${GRADE_TEST_APP_IMAGE:-}" == "$RUNTIME_REF" ]] || exit 17
           echo 'rollback-pinned' >> "$TRACE"
         fi
@@ -178,7 +179,14 @@ case "$command" in
       case "${@: -1}" in
         "sha256:$(printf '%064d' 8)")
           printf 'unrecognized.example/service@sha256:%064d\n' 5
-          [[ "$FAIL_GATE" == legacy_unknown_no_digest ]] || printf '%s\n' "$RUNTIME_REF"
+          case "$FAIL_GATE" in
+            legacy_unknown_no_digest) ;;
+            legacy_unknown_cache_*)
+              if grep -qx 'pull-recovery' "$TRACE"; then
+                printf '%s\n' "$RUNTIME_REF"
+              fi ;;
+            *) printf '%s\n' "$RUNTIME_REF" ;;
+          esac
           ;;
         "$PREVIOUS_TAG"|"sha256:$(printf '%064d' 3)")
           printf 'unrecognized.example/service@sha256:%064d\n' 1
@@ -211,11 +219,16 @@ case "$command" in
             *) fixture_image_missing "$PREVIOUS_PUBLIC_TAG" ;;
           esac ;;
         "$RUNTIME_REF")
-          if [[ "$FAIL_GATE" == legacy_unknown_wrong_digest_id ]]; then printf 'sha256:%064d\n' 9
-          else printf 'sha256:%064d\n' 8; fi ;;
+          if [[ "$FAIL_GATE" == legacy_unknown_cache_* ]] && ! grep -qx 'pull-recovery' "$TRACE"; then
+            fixture_image_missing "$RUNTIME_REF"
+          fi
+          case "$FAIL_GATE" in
+            legacy_unknown_wrong_digest_id|legacy_unknown_cache_wrong_pulled_id) printf 'sha256:%064d\n' 9 ;;
+            *) printf 'sha256:%064d\n' 8 ;;
+          esac ;;
         *) fixture_image_missing "${@: -1}" ;;
       esac
-    elif [[ "$*" == *"sha256:$(printf '%064d' 8)"* ]]; then
+    elif [[ "$*" == *"sha256:$(printf '%064d' 8)"* || "${@: -1}" == "$RUNTIME_REF" ]]; then
       if [[ "$FAIL_GATE" == invalid_runtime_revision || "$FAIL_GATE" == legacy_unknown_wrong_oci ]]; then
         printf '%s\n' "$PREVIOUS_REVISION"
       else
@@ -267,7 +280,8 @@ case "$command" in
           echo smoke-public >> "$TRACE"
           [[ "$FAIL_GATE" != public && "$FAIL_GATE" != first_public &&
             "$FAIL_GATE" != verified_drift_rollback && "$FAIL_GATE" != mutable_previous_rollback &&
-            "$FAIL_GATE" != tag_digest_rollback && "$FAIL_GATE" != legacy_unknown_rollback ]] || exit 17
+            "$FAIL_GATE" != tag_digest_rollback && "$FAIL_GATE" != legacy_unknown_rollback &&
+            "$FAIL_GATE" != legacy_unknown_cache_rollback ]] || exit 17
         fi ;;
       sha256:*)
         [[ " $* " == *' --network container:'* && " $* " == *'GRADE_BUSINESS_COOKIE_SECURE=false'* ]]
@@ -283,6 +297,12 @@ case "$command" in
     fi ;;
   pull)
     case "$FAIL_GATE" in
+      legacy_unknown_cache_*)
+        case "${@: -1}" in
+          "$RUNTIME_REF") echo 'pull-recovery' >> "$TRACE" ;;
+          "$CANDIDATE_REF") echo 'pull-candidate' >> "$TRACE" ;;
+          *) echo 'pull-unapproved-image' >> "$TRACE"; exit 18 ;;
+        esac ;;
       historical_literal_tag|previous_incorrect_tag_digest|previous_incorrect_pin|missing_tag_different_container|\
       previous_missing_pin_other_digest|previous_tag_moved|previous_public_tag_moved|previous_registry_unavailable|\
       legacy_unknown_wrong_launch|legacy_unknown_no_label|legacy_unknown_direct_path|legacy_unknown_no_digest|\
@@ -324,7 +344,7 @@ export GRADE_SMOKE_ATTACHMENT_ID=00000000-0000-4000-8000-000000000002
 # 返回值 实际发布退出状态、操作顺序及当前版本与预期一致时成功。
 run_scenario() {
   local scenario=$1 expected deploy_dir="$scratch/$1" status=0 current
-  local expected_runtime='none none none' publishes=false
+  local expected_runtime='none none none' publishes=false cache_reference=''
   mkdir "$deploy_dir"
   printf 'GRADE_TEST_DB_PASSWORD=%064d\n' 8 > "$deploy_dir/.env"
   if [[ "$scenario" != first && "$scenario" != first_public && "$scenario" != missing_current ]]; then
@@ -387,6 +407,39 @@ run_scenario() {
       ;;
   esac
   touch "$TRACE"
+  case "$scenario" in
+    missing_trusted_digest|legacy_unknown_wrong_launch|legacy_unknown_wrong_oci|legacy_unknown_no_label|\
+    legacy_unknown_direct_path|legacy_unknown_wrong_digest_id)
+      if bash -s -- probe-current "$deploy_dir" recover < "$deploy_dir/script" > "$deploy_dir/probe-recover.log" 2>&1 ||
+        [[ -s "$TRACE" ]]; then
+        printf 'scenario %s must reject recovery without complete provenance\n' "$scenario" >&2
+        cat "$TRACE" "$deploy_dir/probe-recover.log" >&2
+        return 1
+      fi ;;
+  esac
+  if [[ "$scenario" == legacy_unknown_cache_* ]]; then
+    if bash -s -- probe-current "$deploy_dir" < "$deploy_dir/script" > "$deploy_dir/probe-strict.log" 2>&1 ||
+      ! grep -Fq '运行镜像缺少受信镜像库的不可变摘要' "$deploy_dir/probe-strict.log"; then
+      printf 'scenario %s did not reject the legacy version without recovery opt-in\n' "$scenario" >&2
+      cat "$TRACE" "$deploy_dir/probe-strict.log" >&2
+      return 1
+    fi
+    local recover_probe
+    expected_runtime="$PREVIOUS_REVISION $RUNTIME_REVISION needs-cache sha256:$(printf '%064d' 8)"
+    if ! recover_probe=$(bash -s -- probe-current "$deploy_dir" recover < "$deploy_dir/script") ||
+      [[ "$recover_probe" != "$expected_runtime" || -s "$TRACE" ]]; then
+      printf 'scenario %s failed to return the read-only recovery evidence\n' "$scenario" >&2
+      printf 'expected: %s\nactual: %s\n' "$expected_runtime" "$recover_probe" >&2
+      return 1
+    fi
+    cache_reference=$RUNTIME_REF
+    case "$scenario" in
+      legacy_unknown_cache_without_proof) cache_reference='' ;;
+      legacy_unknown_cache_untrusted_pin) cache_reference=$RUNTIME_LEGACY_REF ;;
+      legacy_unknown_cache_identity_mismatch)
+        expected_runtime="$PREVIOUS_REVISION $RUNTIME_REVISION needs-cache sha256:$(printf '%064d' 9)" ;;
+    esac
+  fi
   local GRADE_SMOKE_ATTACHMENT_ID=$GRADE_SMOKE_ATTACHMENT_ID
   [[ "$scenario" != config ]] || GRADE_SMOKE_ATTACHMENT_ID=''
   if [[ "$scenario" == success || "$scenario" == previous_alias || "$scenario" == verified_drift ||
@@ -400,12 +453,19 @@ run_scenario() {
       printf 'scenario %s returned an invalid or mutating probe\n' "$scenario" >&2
       return 1
     fi
+    if [[ "$scenario" == legacy_unknown_verified || "$scenario" == first ]]; then
+      probe=$(bash -s -- probe-current "$deploy_dir" recover < "$deploy_dir/script")
+      if [[ "$probe" != "$expected_runtime" || -s "$TRACE" ]]; then
+        printf 'scenario %s returned an invalid or mutating opt-in probe\n' "$scenario" >&2
+        return 1
+      fi
+    fi
   fi
   [[ "$scenario" != stale ]] || expected_runtime="$CANDIDATE_REVISION $PREVIOUS_REVISION $PREVIOUS_REF"
   [[ "$scenario" != runtime_changed ]] || expected_runtime="$PREVIOUS_REVISION $RUNTIME_REVISION $PREVIOUS_REF"
-  bash -s -- "$deploy_dir" "$CANDIDATE_REF" Zml4dHVyZQo= \
-    "$CANDIDATE_REVISION" "$expected_runtime" < "$deploy_dir/script" \
-    > "$deploy_dir/output" 2>&1 || status=$?
+  local -a args=("$deploy_dir" "$CANDIDATE_REF" Zml4dHVyZQo= "$CANDIDATE_REVISION" "$expected_runtime")
+  [[ -z "$cache_reference" ]] || args+=("$cache_reference")
+  bash -s -- "${args[@]}" < "$deploy_dir/script" > "$deploy_dir/output" 2>&1 || status=$?
   current=$(readlink "$deploy_dir/current" || true)
   local before_public first_public expected_current previous_problem=''
   before_public=$'smoke-config\nrestore-db\nmigrate-clone\nserve-previous\nsmoke-previous'
@@ -496,6 +556,29 @@ run_scenario() {
     legacy_unknown_rollback)
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nrollback-pinned\nstart-incumbent'
       ;;
+    legacy_unknown_cache_repair)
+      publishes=true
+      expected=$'pull-recovery\npull-candidate\n'"$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
+      ;;
+    legacy_unknown_cache_rollback)
+      expected=$'pull-recovery\npull-candidate\n'"$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
+      expected+=$'\nrollback-pinned\nstart-incumbent'
+      ;;
+    legacy_unknown_cache_wrong_pulled_id)
+      expected='pull-recovery'
+      previous_problem='补齐的回滚镜像与已核验的运行镜像 ID 不一致'
+      ;;
+    legacy_unknown_cache_identity_mismatch)
+      expected=''
+      previous_problem='补齐回滚缓存前运行版本已变化'
+      ;;
+    legacy_unknown_cache_without_proof)
+      expected=''
+      previous_problem='运行镜像缺少受信镜像库的不可变摘要'
+      ;;
+    legacy_unknown_cache_untrusted_pin)
+      expected=''
+      ;;
     mutable_previous_rollback|tag_digest_rollback)
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nrollback-pinned\nstart-previous'
       ;;
@@ -542,6 +625,8 @@ for scenario in previous_alias no_previous_app two_previous_apps previous_stoppe
   missing_tag_alias missing_tag_different_container previous_registry_unavailable \
   legacy_unknown_verified legacy_unknown_rollback legacy_unknown_wrong_launch legacy_unknown_no_label \
   legacy_unknown_direct_path legacy_unknown_no_digest legacy_unknown_wrong_oci legacy_unknown_wrong_digest_id \
+  legacy_unknown_cache_repair legacy_unknown_cache_rollback legacy_unknown_cache_identity_mismatch \
+  legacy_unknown_cache_wrong_pulled_id legacy_unknown_cache_without_proof legacy_unknown_cache_untrusted_pin \
   stale wrong_image review_missing review_ready config previous cleanup migrate public success first first_public; do
   run_scenario "$scenario"
 done
