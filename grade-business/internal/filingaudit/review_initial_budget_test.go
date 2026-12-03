@@ -52,13 +52,13 @@ func TestReviewWindowInitialOutputBudget(t *testing.T) {
 		commonCap, reportCap, retryCap int
 		want, heavyWant                int
 	}{
-		{name: "报告全规则窗口", kind: report, want: 20480, heavyWant: 24576},
-		{name: "备案表全规则窗口", kind: form, want: 20480},
+		{name: "报告全规则窗口", kind: report, want: 20480},
+		{name: "备案表全规则窗口", kind: form, want: 20480, heavyWant: 24576},
 		{name: "显式通用额度优先", kind: form, commonCap: 18000, want: 18000},
 		{name: "显式报告额度优先", kind: report, reportCap: 17500, want: 17500},
 		{name: "等于通用默认值的报告专用额度仍优先", kind: report, reportCap: 16384, want: 16384},
 		{name: "受到重试额度限制", kind: report, retryCap: 19200, want: 19200},
-		{name: "报告五规则额外余量仍受重试上限限制", kind: report, retryCap: 22528, want: 20480, heavyWant: 22528},
+		{name: "备案表五规则额外余量仍受重试上限限制", kind: form, retryCap: 22528, want: 20480, heavyWant: 22528},
 		{name: "不得降低原通用额度", kind: report, retryCap: 14000, want: 16384},
 		{name: "报告已缩小规则范围", kind: report, covered: true, want: 16384},
 		{name: "保持旧报告窗口检查点", kind: report, cached: true, want: 16384},
@@ -111,7 +111,7 @@ func TestReviewWindowInitialOutputBudget(t *testing.T) {
 
 // newReviewBudgetFixture 用途 记录实际送出的推理与额度，然后返回本轮声明的完整规则项。
 // 参数 t、calls、wantBudget、wantRules 为测试上下文、调用计数、首次额度及每次规则数。
-// 参数 wantHeavyBudget 为报告五规则组的首发额度，零时沿用 wantBudget。
+// 参数 wantHeavyBudget 为备案表五规则组的首发额度，零时沿用 wantBudget。
 // 返回值 回环模型服务。
 func newReviewBudgetFixture(t *testing.T, calls *atomic.Int32, wantBudget, wantRules, wantHeavyBudget int) *httptest.Server {
 	t.Helper()

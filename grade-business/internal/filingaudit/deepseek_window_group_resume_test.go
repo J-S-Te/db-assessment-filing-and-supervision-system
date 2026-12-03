@@ -27,9 +27,9 @@ func TestDocumentWindowGroupResumesOnlyTimedOutGroup(t *testing.T) {
 	defer cancel()
 	var mu sync.Mutex
 	var pending, afterResume [][]Rule
-	server := newWindowGroupResumeServer(t, doc, meta, func(windowCoverageFixture) int {
-		// 整个超时半组未产出结果，续领补发该半组仍使用宽窗额度。
-		return 20480
+	server := newWindowGroupResumeServer(t, doc, meta, func(payload windowCoverageFixture) int {
+		// 整个超时半组未产出结果，续领补发该半组仍使用其原有额度。
+		return wantFullFormWindowTestBudget(payload.Rules)
 	}, func(w http.ResponseWriter, payload windowCoverageFixture) {
 		if !resumed.Load() {
 			if arrivals.Add(1) == 2 {
@@ -101,7 +101,7 @@ func TestDocumentWindowGroupRetriesOnlyMissingRule(t *testing.T) {
 		if len(payload.Rules) == 1 {
 			return 16384
 		}
-		return 20480
+		return wantFullFormWindowTestBudget(payload.Rules)
 	}, func(w http.ResponseWriter, payload windowCoverageFixture) {
 		mu.Lock()
 		scopes = append(scopes, payload.Rules)
@@ -151,9 +151,9 @@ func TestDocumentWindowGroupKeepsCheckpointWhenCoverageChanges(t *testing.T) {
 	var mu sync.Mutex
 	var requests [3][][]Rule
 	var retained, timedOut []Rule
-	server := newWindowGroupResumeServer(t, doc, meta, func(windowCoverageFixture) int {
+	server := newWindowGroupResumeServer(t, doc, meta, func(payload windowCoverageFixture) int {
 		if claim.Load() == 0 {
-			return 20480
+			return wantFullFormWindowTestBudget(payload.Rules)
 		}
 		return 16384
 	}, func(w http.ResponseWriter, payload windowCoverageFixture) {
@@ -249,6 +249,16 @@ func windowGroupResumeMaterial() (Document, reviewWindow) {
 	meta := reviewWindow{Number: 2, Total: 2, First: "第 2 段", Last: "第 3 段", Table: 1,
 		TableContext: []tableContextCell{{Column: 1, Text: "字段"}, {Column: 2, Text: "填报值"}}}
 	return doc, meta
+}
+
+// wantFullFormWindowTestBudget 用途 验证完整备案表窗口两组的已知首发额度。
+// 参数 rules 为回环服务收到的一组规则，业务描述只出现在五规则组。
+// 返回值 用例期望的首发 token 上限。
+func wantFullFormWindowTestBudget(rules []Rule) int {
+	if slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "business_description" }) {
+		return 24576
+	}
+	return 20480
 }
 
 // newWindowGroupResumeServer 验证半组复用相同原文和档位，并按分组是否已补部分规则检查额度。

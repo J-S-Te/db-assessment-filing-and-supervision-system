@@ -35,6 +35,29 @@ set -euo pipefail
 
 command=$1
 shift
+
+# 用途 模拟 Compose 读取并规范化测试发布镜像的 dotenv 语法。
+# 参数 file 为已隔离发布目录中的镜像变量文件。
+# 返回值 输出展开的镜像引用，变量缺失或格式不符合测试输入时失败。
+fixture_config_image() {
+  local file=$1 line
+  if [[ "$FAIL_GATE" == historical_literal_tag && "$file" == */previous/image.env ]]; then
+    printf '%s\n' "$PREVIOUS_TAG"
+    return
+  fi
+  if [[ -n "${GRADE_TEST_APP_IMAGE:-}" ]]; then
+    printf '%s\n' "$GRADE_TEST_APP_IMAGE"
+    return
+  fi
+  line=$(sed -n 's/^GRADE_TEST_APP_IMAGE[[:space:]]*=[[:space:]]*//p' "$file")
+  if [[ "$line" == \'* ]]; then
+    line=${line#\'}
+    line=${line%%\'*}
+  fi
+  [[ -n "$line" ]] || return 1
+  printf '%s\n' "$line"
+}
+
 case "$command" in
   compose)
     shift 8
@@ -47,6 +70,7 @@ case "$command" in
     esac
     case "$*" in
       'ps -q postgres') echo database ;;
+      'config --images app') fixture_config_image "$release/image.env" ;;
       'ps -q app'|'ps --all --quiet app')
         if [[ "$phase" == previous ]]; then
           case "$FAIL_GATE" in
@@ -64,7 +88,15 @@ case "$command" in
         echo 'report-review-config' >> "$TRACE"
         [[ "$FAIL_GATE" == review_ready ]] || exit 17 ;;
       'exec -T postgres pg_dump '*) printf 'fixture-database-archive' ;;
-      'up '*" app") printf '%s\n' "start-$phase" >> "$TRACE" ;;
+      'up '*" app")
+        if [[ "$phase:$FAIL_GATE" == previous:public ]]; then
+          [[ "${GRADE_TEST_APP_IMAGE:-}" == "$PREVIOUS_REF" ]] || exit 17
+        fi
+        if [[ "$phase:$FAIL_GATE" == previous:mutable_previous_rollback ]]; then
+          [[ "${GRADE_TEST_APP_IMAGE:-}" == "$PREVIOUS_REF" ]] || exit 17
+          echo 'rollback-pinned' >> "$TRACE"
+        fi
+        printf '%s\n' "start-$phase" >> "$TRACE" ;;
       'up '*" postgres") echo 'start-db' >> "$TRACE" ;;
       'stop app') echo 'stop-candidate' >> "$TRACE" ;;
     esac ;;
@@ -88,6 +120,13 @@ case "$command" in
           verified_drift|verified_drift_rollback|runtime_changed|invalid_runtime_revision)
             echo "true $RUNTIME_REF sha256:$(printf '%064d' 8)" ;;
           previous_stopped) echo "false $PREVIOUS_REF sha256:$(printf '%064d' 3)" ;;
+          previous_public_digest) echo "true $PREVIOUS_PUBLIC_REF sha256:$(printf '%064d' 3)" ;;
+          previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag)
+            previous_ref=$PREVIOUS_TAG
+            if grep -qx 'rollback-pinned' "$TRACE"; then
+              previous_ref=$PREVIOUS_REF
+            fi
+            printf 'true %s sha256:%064d\n' "$previous_ref" 3 ;;
           *) echo "true $PREVIOUS_REF sha256:$(printf '%064d' 3)" ;;
         esac ;;
       candidate-app) echo "true $CANDIDATE_REF" ;;
@@ -97,9 +136,21 @@ case "$command" in
       previous-container) echo true ;;
     esac | if [[ "$2" == '{{.State.Running}} {{.Config.Image}}' ]]; then cut -d ' ' -f 1-2; else cat; fi ;;
   image)
-    if [[ "${3:-}" == '{{.Id}}' ]]; then
+    if [[ "${3:-}" == *'.RepoDigests'* ]]; then
+      [[ "${@: -1}" == "$PREVIOUS_TAG" || "${@: -1}" == "sha256:$(printf '%064d' 3)" ]] || exit 17
+      printf 'unrecognized.example/service@sha256:%064d\n' 1
+      if [[ "$FAIL_GATE" != missing_trusted_digest ]]; then
+        printf '%s\n' "$PREVIOUS_REF"
+      fi
+    elif [[ "${3:-}" == '{{.Id}}' ]]; then
       case "${@: -1}" in
-        "$PREVIOUS_REF") printf 'sha256:%064d\n' 3 ;;
+        "$PREVIOUS_REF")
+          [[ "$FAIL_GATE" != previous_public_digest ]] || exit 17
+          printf 'sha256:%064d\n' 3 ;;
+        "$PREVIOUS_PUBLIC_REF") printf 'sha256:%064d\n' 3 ;;
+        "$PREVIOUS_TAG")
+          if [[ "$FAIL_GATE" == previous_tag_moved ]]; then printf 'sha256:%064d\n' 9
+          else printf 'sha256:%064d\n' 3; fi ;;
         "$RUNTIME_REF") printf 'sha256:%064d\n' 8 ;;
         *) exit 17 ;;
       esac
@@ -108,6 +159,13 @@ case "$command" in
         printf '%s\n' "$PREVIOUS_REVISION"
       else
         printf '%s\n' "$RUNTIME_REVISION"
+      fi
+    elif [[ "${@: -1}" == "sha256:$(printf '%064d' 3)" || "${@: -1}" == "$PREVIOUS_REF" ||
+      "${@: -1}" == "$PREVIOUS_PUBLIC_REF" || "${@: -1}" == "$PREVIOUS_TAG" ]]; then
+      if [[ "$FAIL_GATE" == invalid_recorded_revision ]]; then
+        printf '%s\n' "$RUNTIME_REVISION"
+      else
+        printf '%s\n' "$PREVIOUS_REVISION"
       fi
     elif [[ "$FAIL_GATE" == wrong_image ]]; then
       printf '%s\n' "$PREVIOUS_REVISION"
@@ -147,7 +205,7 @@ case "$command" in
           [[ " $* " == *' --network host '* && "$GRADE_SMOKE_BASE_URL" == 'https://test.invalid' ]]
           echo smoke-public >> "$TRACE"
           [[ "$FAIL_GATE" != public && "$FAIL_GATE" != first_public &&
-            "$FAIL_GATE" != verified_drift_rollback ]] || exit 17
+            "$FAIL_GATE" != verified_drift_rollback && "$FAIL_GATE" != mutable_previous_rollback ]] || exit 17
         fi ;;
       sha256:*)
         [[ " $* " == *' --network container:'* && " $* " == *'GRADE_BUSINESS_COOKIE_SECURE=false'* ]]
@@ -161,14 +219,21 @@ case "$command" in
     if [[ "$FAIL_GATE" == missing_current ]]; then
       echo unmanaged-app
     fi ;;
-  pull|start) ;;
+  pull)
+    if [[ "$FAIL_GATE" == historical_literal_tag ]]; then
+      echo 'pull-candidate' >> "$TRACE"
+    fi ;;
+  start) ;;
   *) exit 2 ;;
 esac
 BASH
 chmod +x "$scratch/bin/"*
 
 repository=jszn666test-registry-vpc.cn-hangzhou.cr.aliyuncs.com/full_lifecycle_management/db-assessment-filing-and-supervision-system
+public_repository=${repository/-vpc./.}
 export PREVIOUS_REF="$repository@sha256:$(printf '%064d' 1)"
+export PREVIOUS_PUBLIC_REF="$public_repository@sha256:$(printf '%064d' 1)"
+export PREVIOUS_TAG="$repository:historical-release"
 export CANDIDATE_REF="$repository@sha256:$(printf '%064d' 2)"
 export RUNTIME_REF="$repository@sha256:$(printf '%064d' 5)"
 export PREVIOUS_REVISION=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -190,15 +255,24 @@ run_scenario() {
   printf 'GRADE_TEST_DB_PASSWORD=%064d\n' 8 > "$deploy_dir/.env"
   if [[ "$scenario" != first && "$scenario" != first_public && "$scenario" != missing_current ]]; then
     mkdir -p "$deploy_dir/releases/previous"
-    printf 'GRADE_TEST_APP_IMAGE=%s\n' "$PREVIOUS_REF" > "$deploy_dir/releases/previous/image.env"
+    local previous_record="$deploy_dir/releases/previous/image.env"
+    printf 'GRADE_TEST_APP_IMAGE=%s\n' "$PREVIOUS_REF" > "$previous_record"
     printf '%s\n' "$PREVIOUS_REVISION" > "$deploy_dir/releases/previous/platform.revision"
     expected_runtime="$PREVIOUS_REVISION $PREVIOUS_REVISION $PREVIOUS_REF"
     touch "$deploy_dir/releases/previous/compose.yaml"
     ln -s "$deploy_dir/releases/previous" "$deploy_dir/current"
-    if [[ "$scenario" == invalid_recorded_reference ]]; then
-      printf 'GRADE_TEST_APP_IMAGE=unrecognized.example/service:mutable\n' \
-        > "$deploy_dir/releases/previous/image.env"
-    fi
+    case "$scenario" in
+      invalid_recorded_reference)
+        printf 'GRADE_TEST_APP_IMAGE=unrecognized.example/service:mutable\n' > "$previous_record" ;;
+      previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag)
+        printf 'GRADE_TEST_APP_IMAGE=%s\n' "$PREVIOUS_TAG" > "$previous_record" ;;
+      previous_public_digest)
+        printf 'GRADE_TEST_APP_IMAGE=%s\n' "$PREVIOUS_PUBLIC_REF" > "$previous_record"
+        expected_runtime="$PREVIOUS_REVISION $PREVIOUS_REVISION $PREVIOUS_PUBLIC_REF" ;;
+      quoted_previous_digest)
+        printf "GRADE_TEST_APP_IMAGE = '%s' # 由 Compose 解析历史环境记录\n" "$PREVIOUS_REF" \
+          > "$previous_record" ;;
+    esac
   fi
   sed "s|^deploy_dir=.*|deploy_dir='$deploy_dir'|" "$script_dir/github-test.sh" > "$deploy_dir/script"
   export TRACE="$deploy_dir/trace" FAIL_GATE="$scenario"
@@ -217,7 +291,8 @@ run_scenario() {
   local GRADE_SMOKE_ATTACHMENT_ID=$GRADE_SMOKE_ATTACHMENT_ID
   [[ "$scenario" != config ]] || GRADE_SMOKE_ATTACHMENT_ID=''
   if [[ "$scenario" == success || "$scenario" == previous_alias || "$scenario" == verified_drift ||
-    "$scenario" == first || "$scenario" == root_owned_release ]]; then
+    "$scenario" == first || "$scenario" == root_owned_release || "$scenario" == previous_mutable_tag ||
+    "$scenario" == previous_public_digest || "$scenario" == quoted_previous_digest ]]; then
     local probe
     probe=$(bash -s -- probe-current "$deploy_dir" < "$deploy_dir/script")
     if [[ "$probe" != "$expected_runtime" || -s "$TRACE" ]]; then
@@ -260,7 +335,7 @@ run_scenario() {
       expected=''
       previous_problem='当前发布的 Compose app 容器未运行'
       ;;
-    previous_drift|invalid_runtime_revision)
+    previous_drift|invalid_runtime_revision|invalid_recorded_reference|previous_tag_moved)
       expected=''
       previous_problem='运行容器的镜像 ID 与发布记录不一致'
       ;;
@@ -273,14 +348,26 @@ run_scenario() {
       expected=''
       previous_problem='其归属超出部署账号和系统管理员'
       ;;
-    invalid_recorded_reference)
+    missing_trusted_digest)
       expected=''
-      previous_problem='发布记录的镜像引用不是部署镜像库的固定摘要'
+      previous_problem='运行镜像缺少受信镜像库的不可变摘要'
+      ;;
+    invalid_recorded_revision)
+      expected=''
+      previous_problem='实际容器镜像的 OCI 修订与其发布记录不对应'
+      ;;
+    historical_literal_tag)
+      expected=''
+      previous_problem='历史 Compose 配置无法使用已核验的回滚镜像摘要'
+      ;;
+    mutable_previous_rollback)
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nrollback-pinned\nstart-previous'
       ;;
     verified_drift_rollback)
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nstart-incumbent'
       ;;
-    success|review_ready|previous_alias|verified_drift|verified_drift_alias|root_owned_release)
+    success|review_ready|previous_alias|verified_drift|verified_drift_alias|root_owned_release|\
+    previous_mutable_tag|previous_public_digest|quoted_previous_digest)
       publishes=true
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
       if [[ "$scenario" == review_ready ]]; then
@@ -293,7 +380,7 @@ run_scenario() {
   esac
   if [[ -n "$previous_problem" ]] && ! grep -Fq -- "$previous_problem" "$deploy_dir/output"; then
     printf 'scenario %s did not diagnose its release mismatch\n' "$scenario" >&2
-    cat "$deploy_dir/output" >&2
+    cat "$TRACE" "$deploy_dir/output" >&2
     return 1
   fi
   if [[ $(cat "$TRACE") != "$expected" ]] ||
@@ -310,7 +397,9 @@ run_scenario() {
 
 for scenario in previous_alias no_previous_app two_previous_apps previous_stopped previous_drift change_after_backup \
   verified_drift verified_drift_alias verified_drift_rollback runtime_changed invalid_runtime_revision missing_current \
-  root_owned_release untrusted_release_owner invalid_recorded_reference \
+  root_owned_release untrusted_release_owner invalid_recorded_reference invalid_recorded_revision \
+  previous_mutable_tag previous_public_digest quoted_previous_digest previous_tag_moved missing_trusted_digest \
+  mutable_previous_rollback historical_literal_tag \
   stale wrong_image review_missing review_ready config previous cleanup migrate public success first first_public; do
   run_scenario "$scenario"
 done

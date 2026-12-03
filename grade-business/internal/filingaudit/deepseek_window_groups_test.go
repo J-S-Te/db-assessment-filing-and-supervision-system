@@ -42,7 +42,7 @@ func TestWideDocumentWindowReviewsDisjointRulesWithExistingSlots(t *testing.T) {
 			return
 		}
 		payload := readWindowCoverageFixture(t, request.Messages[1].Content)
-		if request.Budget != 20480 || request.Effort != "high" {
+		if request.Budget != wantFullFormWindowTestBudget(payload.Rules) || request.Effort != "high" {
 			t.Errorf("宽窗口首发应使用适度额度和原档位：额度 %d，档位 %q", request.Budget, request.Effort)
 		}
 		if !reflect.DeepEqual(payload.Window, &window) ||
