@@ -182,6 +182,46 @@ func TestPreserveVerifiedPersonnelClosesMissingReportFinding(t *testing.T) {
 	}
 }
 
+// TestPreserveVerifiedPersonnelClosesPairedNameReminder 用途 复现已确认的姓名
+// 被单件引用表一 08 的栏名和值格所产生的待比对提示覆盖。
+// 参数 t 为合成同对象双边材料及已保存待比对提示的测试上下文。
+// 返回值 无。
+func TestPreserveVerifiedPersonnelClosesPairedNameReminder(t *testing.T) {
+	files := personnelReviewFiles()
+	line := files[0].doc.Lines[2]
+	actual := filingLineEvidence(files[0].doc, line, "赵样")
+	heading := filingLineEvidence(files[0].doc, line, "网络安全责任部门联系人")
+	for _, tc := range []struct {
+		name, quote, extra string
+		want               string
+	}{
+		{name: "已识别栏名和姓名值", want: "pass"},
+		{name: "另有职责的待核", extra: "安全响应职责也需核实。", want: "manual"},
+		{name: "其他角色的引文", quote: "数据安全管理部门联系人", want: "manual"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			head := heading
+			if tc.quote != "" {
+				head.Quote = tc.quote
+			}
+			checks := []Result{{RuleID: "responsible_person", Status: "manual",
+				Message: "【已核对】表一 08 联系人与报告 R05 直接负责的主管人员姓名一致。",
+				findings: []reviewFinding{{Kind: "pending", Field: personnelContactField,
+					Subject: "合成档案系统", Evidence: []Evidence{head, actual},
+					Text: "表一08姓名为赵样，待与定级报告R05直接负责的主管人员姓名比对。" + tc.extra}}}}
+			PublishVerifiedPersonnel(checks, []Document{files[0].doc, files[1].doc})
+			got := checks[0]
+			if got.Status != tc.want {
+				t.Fatalf("姓名规则状态 %s，期望 %s", got.Status, tc.want)
+			}
+			if tc.want == "pass" && (!slices.Contains(got.Evidence, actual) ||
+				!slices.ContainsFunc(got.Evidence, func(e Evidence) bool { return e.AttachmentID == "report" })) {
+				t.Fatal("应保留双边实际姓名证据")
+			}
+		})
+	}
+}
+
 // TestSummarySeparatesContactFromUnscopedExpertSignature 用途 重现姓名已确认但
 // 模型把缺少未纳入的专家签字图写入同一结构化待核的情况。
 // 参数 t 为测试上下文。

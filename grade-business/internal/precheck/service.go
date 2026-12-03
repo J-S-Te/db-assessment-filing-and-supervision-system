@@ -539,6 +539,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		// 本机原件证据只在发布时补入，避免进入模型请求和检查点。
 		filingaudit.AppendLocalTopologyEvidence(result.checks, docs)
 		filingaudit.ApplyProvenDateSubchecks(result.checks, subcheckPlan, docs)
+		filingaudit.PublishVerifiedPersonnel(result.checks, docs)
 		filingaudit.ApplyProvenFieldSubchecks(result.checks, subcheckPlan)
 		batch.SubcheckPlan = subcheckPlan
 		result.coverage = filingaudit.AuditCoverage(coverageDocs, batch,

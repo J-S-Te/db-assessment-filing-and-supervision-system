@@ -7,6 +7,21 @@ import (
 
 const personnelContactField = "responsibility_contact_name"
 
+// PublishVerifiedPersonnel 用途 发布时用实际原件结清缓存结论中已经完成的姓名比对。
+// 参数 checks 为已取回的终审结论，docs 为当前批次核对过的原件。
+// 返回值 无。有效双边引文随规则发布，适用专家签字和独立待核仍保留。
+func PublishVerifiedPersonnel(checks []Result, docs []Document) {
+	index := slices.IndexFunc(checks, func(check Result) bool { return check.RuleID == "responsible_person" })
+	if index < 0 || (checks[index].Status != "manual" && checks[index].Status != "fail") {
+		return
+	}
+	files := make([]reviewedDocument, 0, len(docs))
+	for _, doc := range docs {
+		files = append(files, reviewedDocument{doc: doc})
+	}
+	preserveVerifiedPersonnel(checks, files)
+}
+
 // preserveVerifiedPersonnel 用途 在终审中保留可由两份原件直接确认的主管人员姓名比对。
 // 参数 checks 为已合并的终审结果，files 为本轮原件及其逐件检查。
 // 返回值 无。保留其他职责与签字事项，并将前序引文留在规则证据中。
@@ -123,7 +138,7 @@ func reconcilePersonnelCheck(check *Result, paired, prior []Evidence, formContac
 		if wrongScopePersonnelAbsence(finding, dataOfficers) {
 			return true
 		}
-		resolved := resolvedPersonnelFinding(finding, paired, formContact) ||
+		resolved := resolvedPersonnelFinding(finding, paired, formContact, object) ||
 			!signature && unscopedExpertSignatureFinding(finding, paired, formContact, object)
 		if resolved {
 			closedRefs = append(closedRefs, finding.Evidence...)
@@ -242,15 +257,15 @@ func personnelSignatureAbsenceNote(text, name string) bool {
 
 // resolvedPersonnelFinding 用途 关闭同一原件组合中已被双边原文解决的单件姓名待核。
 // 参数 finding、paired 为旧待核事项以及完成姓名核验的两侧原件。
-// 参数 formContact 为实读的表一 08 联系人原文。
+// 参数 formContact、object 为实读的表一 08 联系人原文和已核定级对象。
 // 返回值 仅属于已完成的姓名比对且没有独立未核事项时为真。
-func resolvedPersonnelFinding(finding reviewFinding, paired []Evidence, formContact value) bool {
+func resolvedPersonnelFinding(finding reviewFinding, paired []Evidence, formContact value, object string) bool {
 	if (finding.Kind != "pending" && finding.Kind != "compare") || finding.Field != personnelContactField ||
 		len(finding.Evidence) == 0 || containsOne(finding.Text, []string{"职责", "分工", "专家", "签字", "签名"}) {
 		return false
 	}
 	if finding.Subject != "" {
-		return resolvedMissingReportContact(finding, formContact)
+		return resolvedMissingReportContact(finding, formContact, paired, object)
 	}
 	return !slices.ContainsFunc(finding.Evidence, func(ref Evidence) bool {
 		return !slices.ContainsFunc(paired, func(known Evidence) bool { return ref.materialKey() == known.materialKey() })
@@ -258,23 +273,52 @@ func resolvedPersonnelFinding(finding reviewFinding, paired []Evidence, formCont
 }
 
 // resolvedMissingReportContact 用途 以已经读取的报告关闭带有模型名称的单边缺报告说明。
-// 参数 finding 为早期待核，formContact 为已比对的备案表姓名实填值和位置。
-// 返回值 明确只缺报告且原引文确实引自本次同一姓名字段时为真。
-func resolvedMissingReportContact(finding reviewFinding, formContact value) bool {
+// 参数 finding、formContact、paired、object 为早期事项、表一实填值、双边原文和对象。
+// 返回值 只缺报告或只等同一对象比对，且原引文属于本次表一 08 时为真。
+func resolvedMissingReportContact(finding reviewFinding, formContact value, paired []Evidence, object string) bool {
 	text := comparable(finding.Text)
-	if len(finding.Evidence) != 1 || len(personnelMessageLines(finding.Text)) != 1 ||
-		!personnelContactClause(text) ||
-		!containsOne(text, []string{"定级报告未提供", "未提供定级报告", "缺少定级报告原件"}) ||
+	if len(personnelMessageLines(finding.Text)) != 1 || !personnelContactClause(text) ||
 		containsOne(text+comparable(finding.Subject), []string{"其他对象", "另一对象", "另一个对象",
 			"其他系统", "另一系统", "另一个系统"}) {
 		return false
 	}
-	ref := finding.Evidence[0]
+	missing := containsOne(text, []string{"定级报告未提供", "未提供定级报告", "缺少定级报告原件"})
+	if !missing && !matchingPersonnelComparisonReminder(finding, paired, object, formContact.text) {
+		return false
+	}
 	actual := formContact.source
-	citation, fullQuote, name := comparable(ref.Quote), comparable(actual.Quote), comparable(formContact.text)
-	return ref.Kind == "" && ref.materialKey() == actual.materialKey() && ref.Location == actual.Location &&
-		name != "" && strings.Contains(citation, name) &&
-		(strings.Contains(fullQuote, citation) || strings.Contains(citation, fullQuote))
+	fullQuote, name := comparable(actual.Quote), comparable(formContact.text)
+	var valueCited bool
+	for _, ref := range finding.Evidence {
+		if ref.Kind != "" || ref.materialKey() != actual.materialKey() {
+			return false
+		}
+		citation := comparable(ref.Quote)
+		if ref.Location == actual.Location && name != "" && strings.Contains(citation, name) &&
+			(strings.Contains(fullQuote, citation) || strings.Contains(citation, fullQuote)) {
+			valueCited = true
+		} else if !filingContactHeading.MatchString(ref.Quote) {
+			return false
+		}
+	}
+	return valueCited
+}
+
+// matchingPersonnelComparisonReminder 用途 识别已明确属于同一对象的旧单件姓名比对提示。
+// 参数 finding、paired、object、name 为模型说明、双边引文、对象和已经实读的姓名。
+// 返回值 仅要求比对已读的同一姓名且没有声称差异时为真。
+func matchingPersonnelComparisonReminder(finding reviewFinding, paired []Evidence, object, name string) bool {
+	text := comparable(finding.Text)
+	value, next, ok := strings.Cut(strings.TrimPrefix(text, "表一08姓名为"), "待与")
+	if !ok || value != comparable(name) || !strings.HasSuffix(next, "主管人员姓名比对") ||
+		!containsOne(next, []string{"定级报告r05", "报告r05"}) {
+		return false
+	}
+	subject := dateObjectName(finding.Subject)
+	return subject != "" && (subject == object || len([]rune(subject)) >= 4 &&
+		slices.ContainsFunc(paired, func(ref Evidence) bool {
+			return strings.Contains(dateObjectName(ref.FileName), subject)
+		}))
 }
 
 // retainedPersonnelLines 用途 从规则说明中去除已有原文结论覆盖的旧事项。
