@@ -71,6 +71,9 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 	if !structuredField.MatchString(finding.Field) {
 		finding.Field = ""
 	}
+	if rule == "classification_date" && !reportDateFindingInScope(finding.Field, index) {
+		return reviewFinding{}, false
+	}
 	if finding.Code == "" {
 		finding.Code = issueCode.FindString(finding.Text)
 	}
@@ -118,6 +121,27 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 		finding.Text = proof.Message
 	}
 	return finding, true
+}
+
+// reportDateFindingInScope 用途 阻止只送审备案表时生成关于定级报告日期的事项。
+// 参数 field 为结构化字段，index 为该次请求实际送出的原文来源。
+// 返回值 未送报告且已确认送审的是备案表时，仅排除报告日期与双边日期字段。
+func reportDateFindingInScope(field string, index map[string]preparedSource) bool {
+	switch field {
+	case "report_dates", crossDateFieldPrefix + "classification_date", crossDateFieldPrefix + "commission_date":
+	default:
+		return true
+	}
+	formIncluded := false
+	for _, source := range index {
+		switch source.Prompt.Category {
+		case report:
+			return true
+		case form:
+			formIncluded = true
+		}
+	}
+	return !formIncluded
 }
 
 // findingText 用途 清理并限制模型发现中的单行字段。

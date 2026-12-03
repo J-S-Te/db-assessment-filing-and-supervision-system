@@ -18,6 +18,7 @@ type ReviewCheckpoints interface {
 }
 
 const checkpointProtocol = "filing-precheck-evidence-v10"
+const summaryMergeVersion = "verified-form-date-and-person-v1"
 
 // checkpointKeys 用途 按完整输入生成独立的材料及整批指纹。
 // 参数 docs 为按原件位置解析的本批材料，unit 为同次读取的名录信息。
@@ -44,7 +45,8 @@ func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string,
 			topologyInputs = append(topologyInputs, index, hints)
 		}
 	}
-	batchInputs := []any{"batch", common, d.config.ReasoningEffort, summaryReviewPrompt, comparisonCheckpointVersion, keys}
+	batchInputs := []any{"batch", common, d.config.ReasoningEffort, summaryReviewPrompt,
+		comparisonCheckpointVersion, summaryMergeVersion, keys}
 	batch, err := fingerprint(append(batchInputs, topologyInputs...)...)
 	return batch, keys, err
 }
