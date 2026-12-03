@@ -39,6 +39,7 @@ jobs:
         run: |
           bash grade-business/deploy/github-test_test.sh
           bash grade-business/deploy/github-test-registry_test.sh
+          python3 grade-business/deploy/github-test-registry-catalog_test.py
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: grade-business/go.mod
@@ -239,11 +240,17 @@ jobs:
             printf '%s\n' "$ACR_PASSWORD" | docker login "$ACR_PUSH_REGISTRY" \
               --username "$ACR_USERNAME" --password-stdin >/dev/null
             recovery_status=0
-            rollback_image=$(timeout 180s bash grade-business/deploy/github-test-registry.sh \
+            rollback_image=$(timeout 90s bash grade-business/deploy/github-test-registry.sh \
               "$running_revision" "$running_id" "$public_repository" "$pull_repository") || recovery_status=$?
             docker logout "$ACR_PUSH_REGISTRY" >/dev/null
-            if ((recovery_status == 124)); then
-              echo '查找可信回滚镜像超时，发布已中止。' >&2
+            if ((recovery_status != 0)); then
+              echo '历史构建未返回可用摘要，继续按运行镜像 ID 核验 ACR 的历史标签。' >&2
+              recovery_status=0
+              rollback_image=$(timeout 150s python3 grade-business/deploy/github-test-registry-catalog.py \
+                "$running_id" "$public_repository" "$pull_repository") || recovery_status=$?
+              if ((recovery_status == 124)); then
+                echo '核验 ACR 历史标签超时，发布已中止。' >&2
+              fi
             fi
             ((recovery_status == 0))
           fi
