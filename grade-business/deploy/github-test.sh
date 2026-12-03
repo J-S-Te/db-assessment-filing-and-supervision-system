@@ -19,6 +19,18 @@ compose_release() {
     -f "$release/compose.yaml" "$@"
 }
 
+# 用途 确认旧版 Compose 会实际应用已核验的回滚摘要。
+# 参数 release 为历史发布目录，image 为经核验的固定镜像摘要。
+# 返回值 应用生效镜像等于该摘要时成功，否则中止应用切换。
+verify_rollback_image() {
+  local release=$1 image=$2 effective
+  effective=$(GRADE_TEST_APP_IMAGE="$image" compose_release "$release" config --images app) || return 1
+  if [[ "$effective" != "$image" ]]; then
+    echo '历史 Compose 配置无法使用已核验的回滚镜像摘要。' >&2
+    return 1
+  fi
+}
+
 # 用途 核对引用来自部署专用镜像库且固定到摘要。
 # 参数 image 为候选或已发布镜像的完整引用。
 # 返回值 镜像库及 SHA-256 摘要均有效时成功。
@@ -291,7 +303,7 @@ resolve_running_release() {
 # 参数 recorded 为当前发布目录，recorded_revision 和 expected 为其中记录的修订及镜像。
 # 返回值 输出运行修订、引用、目录、容器和镜像 ID，无法确认时拒绝发布。
 running_release_image() {
-  local recorded=$1 recorded_revision=$2 expected=$3 container state running reference image verified pinned
+  local recorded=$1 recorded_revision=$2 expected=$3 container state running image verified pinned
   container=$(compose_release "$recorded" ps --all --quiet app) || return 1
   if [[ -z "$container" ]]; then
     echo '当前发布的 Compose app 容器不存在。' >&2
@@ -302,7 +314,7 @@ running_release_image() {
     return 1
   fi
   state=$(docker inspect --format '{{.State.Running}} {{.Config.Image}} {{.Image}}' "$container") || return 1
-  read -r running reference image <<< "$state"
+  read -r running _ image <<< "$state"
   if [[ "$running" != true ]]; then
     echo '当前发布的 Compose app 容器未运行。' >&2
     return 1
@@ -327,6 +339,7 @@ running_release_image() {
 # 返回值 输出记录修订及实际运行详情，首次发布返回 none，无法核对时失败。
 current_runtime() {
   local current="$deploy_dir/current" link directory record revision expected runtime unmanaged
+  local running_revision pinned previous unused
   if [[ ! -e "$current" && ! -L "$current" ]]; then
     unmanaged=$(docker ps --all --quiet --filter "label=com.docker.compose.project=$project" \
       --filter label=com.docker.compose.service=app) || return 1
@@ -349,6 +362,8 @@ current_runtime() {
   record=$(read_release_record "$directory") || return 1
   read -r revision expected <<< "$record"
   runtime=$(running_release_image "$directory" "$revision" "$expected") || return 1
+  read -r running_revision pinned previous unused <<< "$runtime"
+  verify_rollback_image "$previous" "$pinned" || return 1
   printf '%s %s\n' "$revision" "$runtime"
 }
 
@@ -421,7 +436,8 @@ restore_application() {
     compose_release "$candidate" stop app
     return
   fi
-  GRADE_TEST_APP_IMAGE="$previous_image" compose_release "$previous" up --detach --no-deps --pull never app &&
+  verify_rollback_image "$previous" "$previous_image" &&
+    GRADE_TEST_APP_IMAGE="$previous_image" compose_release "$previous" up --detach --no-deps --pull never app &&
     GRADE_TEST_APP_IMAGE="$previous_image" wait_for_application "$previous" "$previous_image"
 }
 

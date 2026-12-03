@@ -41,6 +41,10 @@ shift
 # 返回值 输出展开的镜像引用，变量缺失或格式不符合测试输入时失败。
 fixture_config_image() {
   local file=$1 line
+  if [[ "$FAIL_GATE" == historical_literal_tag && "$file" == */previous/image.env ]]; then
+    printf '%s\n' "$PREVIOUS_TAG"
+    return
+  fi
   if [[ -n "${GRADE_TEST_APP_IMAGE:-}" ]]; then
     printf '%s\n' "$GRADE_TEST_APP_IMAGE"
     return
@@ -117,7 +121,7 @@ case "$command" in
             echo "true $RUNTIME_REF sha256:$(printf '%064d' 8)" ;;
           previous_stopped) echo "false $PREVIOUS_REF sha256:$(printf '%064d' 3)" ;;
           previous_public_digest) echo "true $PREVIOUS_PUBLIC_REF sha256:$(printf '%064d' 3)" ;;
-          previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest)
+          previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag)
             previous_ref=$PREVIOUS_TAG
             if grep -qx 'rollback-pinned' "$TRACE"; then
               previous_ref=$PREVIOUS_REF
@@ -215,7 +219,11 @@ case "$command" in
     if [[ "$FAIL_GATE" == missing_current ]]; then
       echo unmanaged-app
     fi ;;
-  pull|start) ;;
+  pull)
+    if [[ "$FAIL_GATE" == historical_literal_tag ]]; then
+      echo 'pull-candidate' >> "$TRACE"
+    fi ;;
+  start) ;;
   *) exit 2 ;;
 esac
 BASH
@@ -256,7 +264,7 @@ run_scenario() {
     case "$scenario" in
       invalid_recorded_reference)
         printf 'GRADE_TEST_APP_IMAGE=unrecognized.example/service:mutable\n' > "$previous_record" ;;
-      previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest)
+      previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag)
         printf 'GRADE_TEST_APP_IMAGE=%s\n' "$PREVIOUS_TAG" > "$previous_record" ;;
       previous_public_digest)
         printf 'GRADE_TEST_APP_IMAGE=%s\n' "$PREVIOUS_PUBLIC_REF" > "$previous_record"
@@ -348,6 +356,10 @@ run_scenario() {
       expected=''
       previous_problem='实际容器镜像的 OCI 修订与其发布记录不对应'
       ;;
+    historical_literal_tag)
+      expected=''
+      previous_problem='历史 Compose 配置无法使用已核验的回滚镜像摘要'
+      ;;
     mutable_previous_rollback)
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nrollback-pinned\nstart-previous'
       ;;
@@ -368,7 +380,7 @@ run_scenario() {
   esac
   if [[ -n "$previous_problem" ]] && ! grep -Fq -- "$previous_problem" "$deploy_dir/output"; then
     printf 'scenario %s did not diagnose its release mismatch\n' "$scenario" >&2
-    cat "$deploy_dir/output" >&2
+    cat "$TRACE" "$deploy_dir/output" >&2
     return 1
   fi
   if [[ $(cat "$TRACE") != "$expected" ]] ||
@@ -387,7 +399,7 @@ for scenario in previous_alias no_previous_app two_previous_apps previous_stoppe
   verified_drift verified_drift_alias verified_drift_rollback runtime_changed invalid_runtime_revision missing_current \
   root_owned_release untrusted_release_owner invalid_recorded_reference invalid_recorded_revision \
   previous_mutable_tag previous_public_digest quoted_previous_digest previous_tag_moved missing_trusted_digest \
-  mutable_previous_rollback \
+  mutable_previous_rollback historical_literal_tag \
   stale wrong_image review_missing review_ready config previous cleanup migrate public success first first_public; do
   run_scenario "$scenario"
 done
