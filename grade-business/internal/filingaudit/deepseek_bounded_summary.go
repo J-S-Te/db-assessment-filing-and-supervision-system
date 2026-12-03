@@ -72,10 +72,10 @@ func summaryMessageExcerpt(message string) string {
 	return message[:cut] + "（审核意见摘录）"
 }
 
-// body 用途为按当前规则组选择适用的已核实意见与来源并生成有界输入。
+// scopedInput 用途 按当前待审规则选择已核实意见和原文，并保留双方必要证据。
 // 参数 rules 为本轮实际待审规则。
-// 返回值 输入、可用于本轮校验的原文和编码错误。
-func (review boundedSummaryGroup) body(rules []Rule) ([]byte, []preparedSource, error) {
+// 返回值 组内终审输入与用于本轮校验的原文。
+func (review boundedSummaryGroup) scopedInput(rules []Rule) (summaryInput, []preparedSource) {
 	files, needed := selectGroupReviews(review.files, rules)
 	group := review.group
 	group.rules = make([]string, 0, len(rules))
@@ -83,9 +83,7 @@ func (review boundedSummaryGroup) body(rules []Rule) ([]byte, []preparedSource, 
 		group.rules = append(group.rules, rule.ID)
 	}
 	sources := selectGroupSources(review.sources, group, needed)
-	input, err := marshalSummaryInput(newSummaryInput(review.group.id, rules, review.unit,
-		files, sources, review.confirmed))
-	return input, sources, err
+	return newSummaryInput(review.group.id, rules, review.unit, files, sources, review.confirmed), sources
 }
 
 // summarizeBoundedGroup 用途为在保持证据完整的前提下拆分超限或缺项的终审组。
@@ -109,7 +107,11 @@ func (d *DeepSeek) summarizeBoundedGroup(ctx context.Context, review boundedSumm
 			return d.summarizeSplitGroup(ctx, review, rules, partial, cached.Checks, "")
 		}
 	}
-	input, sources, err := review.body(rules)
+	scoped, sources := review.scopedInput(rules)
+	if shouldSeparateSummaryAssetsData(scoped, d.outputBudget(SummarizingReview)) {
+		return d.summarizeSplitGroup(ctx, review, rules, partial, nil, splitKey)
+	}
+	input, err := marshalSummaryInput(scoped)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +221,8 @@ func (d *DeepSeek) summarizeMaterialParts(ctx context.Context, review boundedSum
 func (d *DeepSeek) summarizeMaterialPart(ctx context.Context, part boundedSummaryGroup,
 	rules []Rule,
 ) ([]Result, error) {
-	input, sources, err := part.body(rules)
+	scoped, sources := part.scopedInput(rules)
+	input, err := marshalSummaryInput(scoped)
 	if err != nil {
 		return nil, err
 	}

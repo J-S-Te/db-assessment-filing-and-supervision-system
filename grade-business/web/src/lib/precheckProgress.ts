@@ -1,5 +1,10 @@
 import type { FilingAuditSubcheck, Precheck } from './domain'
 
+export type PrecheckCoverageGap = NonNullable<NonNullable<Precheck['coverage']>['gaps']>[number]
+
+const approvedTopologyLocation = / · assets 图像区域 \(\d+,\d+ [1-9]\d*×[1-9]\d*\)$/
+const approvedTopologyGapReason = '该处批准的图像区域缺少可复核的结论'
+
 const checkingMessages = {
   materials: '正在读取材料',
   deepseek: 'AI 正在独立审核材料',
@@ -21,6 +26,23 @@ const checkingDetails = {
 }
 
 const secondsFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
+
+/**
+ * 用途 识别当前已完成的 AI 预审中可以单独复核的定级报告拓扑缺口。
+ * 参数 job 为当前批次状态，gap 为该批次已发布的待核验记录。
+ * 返回值 请求所需的原件身份和原始裁切位置，无合格缺口时为空。
+ */
+export function visualRecheckTarget(
+  job: Pick<Precheck, 'status' | 'stale' | 'checkSource'> | undefined, gap: PrecheckCoverageGap,
+) {
+  if (!job || job.stale || job.status !== 'succeeded' || job.checkSource !== 'deepseek') return
+
+  const { attachmentId, fileName, scopeId, location, reason, visualRecheck } = gap
+  if (!attachmentId?.trim() || !location || scopeId === 'filing_form' || visualRecheck === 'unsupported' ||
+      reason !== approvedTopologyGapReason || !approvedTopologyLocation.test(location)) return
+
+  return { attachmentId, location, ...(fileName && { fileName }), ...(scopeId && { scopeId }) }
+}
 
 /**
  * 用途 按规则、字段和材料范围统计可独立核验的字段进度。

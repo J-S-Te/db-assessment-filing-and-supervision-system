@@ -12,12 +12,12 @@ const readBatchFields = `id,filing_id,revision,policy_version,check_profile,crea
 	unit_fingerprint,stage_durations_ms,audit_coverage,audit_issues,industry_type,cancelled_at,
 	finished_at,resume_wait_duration_ms`
 
-const archiveBatchFields = readBatchFields + `,materials,policy_rules,attempt,lease_until,claim_token,force_ai`
+const archiveBatchFields = readBatchFields + `,materials,policy_rules,attempt,lease_until,claim_token,force_ai,visual_recheck`
 
 const insertCurrentBatch = `INSERT INTO filing_prechecks AS current
 	(filing_id,revision,materials,policy_version,policy_rules,check_profile,force_ai) VALUES($1,$2,$3,$4,$5,$6,$7)
 	ON CONFLICT (filing_id,revision,policy_version) DO UPDATE SET force_ai=
-		CASE WHEN current.status='queued' THEN current.force_ai OR EXCLUDED.force_ai ELSE current.force_ai END
+		CASE WHEN current.status='queued' AND current.visual_recheck IS NULL THEN current.force_ai OR EXCLUDED.force_ai ELSE current.force_ai END
 	RETURNING id::text,status,findings,check_results,check_source,fallback_reason,failure,
 		CASE WHEN (` + resumeWaitStartSQL + `) IS NULL THEN progress_stage ELSE '' END,
 		material_reviews,material_review_total,stage_durations_ms,force_ai,
@@ -37,6 +37,9 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 		return Job{}, err
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(`+filingLockKey+`)`, filing); err != nil {
+		return Job{}, err
+	}
 	args := []any{filing, snapshot.Revision, snapshot.Materials, policy.Version,
 		policy.For(filingpolicy.Initial), s.profile(), force}
 	job, activeForce, err := scanBatch(tx.QueryRow(ctx, insertCurrentBatch, args...))
@@ -47,12 +50,12 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 		if err := archiveBatch(ctx, tx, job.ID); err != nil {
 			return Job{}, err
 		}
-		job, _, err = scanBatch(tx.QueryRow(ctx, insertCurrentBatch, args...))
+		job, activeForce, err = scanBatch(tx.QueryRow(ctx, insertCurrentBatch, args...))
 		if err != nil {
 			return Job{}, err
 		}
 	}
-	if job.Status == "running" && force && !activeForce {
+	if (job.Status == "running" || job.Status == "queued") && force && !activeForce {
 		return Job{}, errPrecheckInProgress
 	}
 	return job, tx.Commit(ctx)

@@ -16,6 +16,7 @@ type summaryTimingKey uint8
 const (
 	priorSummaryDurationKey summaryTimingKey = iota
 	summaryRequestDeadlineKey
+	summaryStopAfterTimeoutKey
 )
 
 // ErrSummaryBudgetExhausted 表示同一任务已用完累计终审预算，剩余项需要复核。
@@ -115,6 +116,62 @@ func complexSummaryMaterials(files []summaryFile) bool {
 		}
 	}
 	return false
+}
+
+// shouldSeparateSummaryAssetsData 用途 在常规输出额度内，将有大量独立原文的资产和数据待核项提前拆开。
+// 参数 input 为当前实际待审规则、单件结论和送审出处，outputBudget 为首发最大输出 token 数。
+// 返回值 两项均待审、各有足够原文且合计证据较密集时为真。证据数只用来调度。
+func shouldSeparateSummaryAssetsData(input summaryInput, outputBudget int) bool {
+	if outputBudget > defaultDeepSeekConfig().MaxTokens ||
+		!slices.ContainsFunc(input.Rules, func(rule Rule) bool { return rule.ID == "assets" }) ||
+		!slices.ContainsFunc(input.Rules, func(rule Rule) bool { return rule.ID == "carried_data" }) {
+		return false
+	}
+
+	// 使用出处编号而非消息长度计算密度，重复引用和仅定位图像不增加该计数。
+	refsByRule := map[string]map[string]bool{"assets": {}, "carried_data": {}}
+	sourceRules := make(map[string]string, len(input.Sources))
+	for _, source := range input.Sources {
+		if source.ID == "" || source.Location == "" || strings.TrimSpace(source.Text) == "" ||
+			source.Kind == "image_location" {
+			continue
+		}
+		sourceRules[source.ID] = source.RuleID
+		if refs := refsByRule[source.RuleID]; refs != nil {
+			refs[source.ID] = true
+		}
+	}
+	hasPending := false
+	for _, file := range input.Files {
+		for _, check := range file.Checks {
+			refs := refsByRule[check.RuleID]
+			if refs == nil {
+				continue
+			}
+			if (check.Status == "manual" || check.Status == "fail") && strings.TrimSpace(check.Message) != "" &&
+				!strings.Contains(check.Message, "【本件无对应内容】") {
+				hasPending = true
+			}
+			for _, citation := range check.Evidence {
+				if rule, known := sourceRules[citation.SourceID]; known && (rule == "" || rule == check.RuleID) {
+					refs[citation.SourceID] = true
+				}
+			}
+		}
+	}
+	const minimumRuleSources = 4
+	const denseEvidenceSources = 24
+	assets, data := refsByRule["assets"], refsByRule["carried_data"]
+	if !hasPending || len(assets) < minimumRuleSources || len(data) < minimumRuleSources {
+		return false
+	}
+	uniqueSources := len(assets)
+	for id := range data {
+		if !assets[id] {
+			uniqueSources++
+		}
+	}
+	return uniqueSources >= denseEvidenceSources
 }
 
 type summaryInput struct {

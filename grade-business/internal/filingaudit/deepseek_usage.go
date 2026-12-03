@@ -37,6 +37,7 @@ type ModelCallTrace struct {
 	FocusField          string   `json:"focusField,omitempty"`
 	Attempt             int      `json:"attempt,omitempty"`
 	RetryReason         string   `json:"retryReason,omitempty"`
+	ValidationReason    string   `json:"validationReason,omitempty"`
 	MaxTokens           int      `json:"maxTokens,omitempty"`
 	SlotWaitMS          int64    `json:"slotWaitMs,omitempty"`
 	StartedUnixMS       int64    `json:"startedUnixMs,omitempty"`
@@ -44,6 +45,15 @@ type ModelCallTrace struct {
 	EvidenceSourceCount *int     `json:"evidenceSourceCount,omitempty"`
 	ImageCount          int      `json:"imageCount,omitempty"`
 	ReasoningReported   bool     `json:"reasoningReported,omitempty"`
+}
+
+// recordVisualValidationReason 用途 记录视觉回包的固定校验分类。
+// 参数 reason 为后端定义的分类代码，不含供应商回包或原件内容。
+// 返回值 无。仅对已有计量跟踪的视觉请求记录。
+func (usage *Usage) recordVisualValidationReason(reason string) {
+	if usage.Stage == ObservingImages && usage.Trace != nil {
+		usage.Trace.ValidationReason = reason
+	}
 }
 
 type usageContextKey uint8

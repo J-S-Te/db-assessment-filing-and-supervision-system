@@ -3196,6 +3196,34 @@ paths:
           "$ref": "#/components/responses/Error"
         default:
           "$ref": "#/components/responses/Error"
+  "/filings/{id}/prechecks/{jobId}/visual-recheck":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: recheckFilingTopologyRegion
+      summary: 仅补审当前 AI 批次中一个已批准的拓扑图缺口
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [attachmentId, location]
+              additionalProperties: false
+              properties:
+                attachmentId: {type: string, format: uuid}
+                fileName: {type: string, maxLength: 2048}
+                scopeId: {type: string, maxLength: 128}
+                location: {type: string, maxLength: 2048}
+      responses:
+        '202':
+          description: 已受理的补审批次，保留原批次核验结果和历史记录
+          content: {application/json: {schema: {$ref: "#/components/schemas/Precheck"}}}
+        '409':
+          "$ref": "#/components/responses/Error"
+        default:
+          "$ref": "#/components/responses/Error"
   "/filings/{id}/prechecks/review":
     parameters:
     - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
@@ -18790,6 +18818,7 @@ components:
                   scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
                   location: {type: string}
                   reason: {type: string}
+                  visualRecheck: {type: string, enum: [topology, unsupported]}
         fallbackReason:
           type: string
           description: 等待自动续审、保留部分审核结果或执行本地规则时的说明
