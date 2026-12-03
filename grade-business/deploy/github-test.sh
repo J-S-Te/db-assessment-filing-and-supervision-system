@@ -560,6 +560,18 @@ prepare_local_rollback_release() {
   printf '%s\n' "$release"
 }
 
+# 用途 在恢复发布切换指针前严格核对候选容器的实际镜像。
+# 参数 release、revision、image 分别为候选发布目录、Git 修订及 ACR 摘要。
+# 返回值 容器实际镜像属于该候选发布且通过常规镜像核验时成功。
+verify_recovery_candidate() {
+  local release=$1 revision=$2 image=$3 runtime
+  if ! runtime=$(running_release_image "$release" "$revision" "$image" strict) ||
+    [[ "$runtime" != "$revision $image $release "* ]]; then
+    echo '候选容器的实际镜像未通过严格核验，已中止发布指针切换。' >&2
+    return 1
+  fi
+}
+
 # 用途 独立应用已通过隔离演练的候选数据库迁移。
 # 参数 image 为候选镜像摘要引用。
 # 返回值 业务数据库迁移命令的退出状态。
@@ -718,6 +730,7 @@ deploy_test() {
     verify_deepseek_key "$candidate" &&
     wait_for_application "$candidate" "$image" &&
     run_release_smoke "$image" host false smoke &&
+    { [[ "$runtime_mode" == strict ]] || verify_recovery_candidate "$candidate" "$revision" "$image"; } &&
     ln -s -- "$candidate" "$candidate/.current" &&
     mv -Tf -- "$candidate/.current" "$deploy_dir/current"; then
     echo '公网认证冒烟已通过。'
@@ -725,7 +738,7 @@ deploy_test() {
     return 0
   fi
 
-  echo '候选应用启动、健康检查或公网认证冒烟失败，尝试恢复应用，保留数据库与备份。' >&2
+  echo '候选应用切换未通过，尝试恢复应用，保留数据库与备份。' >&2
   if ! restore_application "$candidate" "${rollback_release:-$previous}" "$running_reference" "$rollback_archive"; then
     echo '应用恢复失败，需人工核查应用和数据库状态。' >&2
   fi

@@ -130,8 +130,7 @@ case "$command" in
     esac ;;
   inspect)
     if [[ "$2" == *'com.docker.compose.project.config_files'* ]]; then
-      if [[ "$FAIL_GATE" == legacy_unknown_snapshot_rollback ]] &&
-        grep -qx start-local-rollback "$TRACE"; then
+      if grep -qx start-local-rollback "$TRACE"; then
         printf '%s\n' "${TRACE%/trace}"/releases/local-rollback.*/compose.yaml
         exit 0
       fi
@@ -154,7 +153,7 @@ case "$command" in
             echo "true $RUNTIME_REF sha256:$(printf '%064d' 8)" ;;
           legacy_unknown_wrong_launch)
             printf 'true %s sha256:%064d\n' "$UNRELATED_LEGACY_REF" 8 ;;
-          legacy_unknown_snapshot_rollback)
+          legacy_unknown_snapshot_*)
             launch=$RUNTIME_LEGACY_REF
             if grep -qx start-local-rollback "$TRACE"; then
               launch=$RUNTIME_ID
@@ -183,7 +182,12 @@ case "$command" in
             printf 'true %s sha256:%064d\n' "$previous_ref" 3 ;;
           *) echo "true $PREVIOUS_REF sha256:$(printf '%064d' 3)" ;;
         esac ;;
-      candidate-app) echo "true $CANDIDATE_REF" ;;
+      candidate-app)
+        if [[ "$FAIL_GATE" == legacy_unknown_snapshot_candidate_mismatch ]]; then
+          printf 'true %s sha256:%064d\n' "$CANDIDATE_REF" 6
+        else
+          printf 'true %s sha256:%064d\n' "$CANDIDATE_REF" 2
+        fi ;;
       incumbent-app) echo "true $RUNTIME_REF" ;;
       local-rollback-app) echo "true $RUNTIME_ID $RUNTIME_ID" ;;
       replacement-app) echo "true $PREVIOUS_REF sha256:$(printf '%064d' 3)" ;;
@@ -226,6 +230,7 @@ case "$command" in
     elif [[ "${3:-}" == '{{.Id}}' ]]; then
       case "${@: -1}" in
         "$RUNTIME_ID") printf '%s\n' "$RUNTIME_ID" ;;
+        "$CANDIDATE_REF") printf 'sha256:%064d\n' 2 ;;
         "$PREVIOUS_REF")
           [[ "$FAIL_GATE" != previous_public_digest ]] || fixture_image_missing "$PREVIOUS_REF"
           printf 'sha256:%064d\n' 3 ;;
@@ -616,13 +621,16 @@ run_scenario() {
     legacy_unknown_cache_untrusted_pin)
       expected=''
       ;;
-    legacy_unknown_snapshot_success|legacy_unknown_snapshot_rollback)
+    legacy_unknown_snapshot_success|legacy_unknown_snapshot_rollback|legacy_unknown_snapshot_candidate_mismatch)
       expected=$'save-local-image\nload-local-image\npull-candidate\n'"$before_public"
       expected+=$'\nmigrate-live\nstart-candidate\nsmoke-public'
       if [[ "$scenario" == legacy_unknown_snapshot_success ]]; then
         publishes=true
       else
         expected+=$'\nload-local-image\nstart-local-rollback'
+        if [[ "$scenario" == legacy_unknown_snapshot_candidate_mismatch ]]; then
+          previous_problem='候选容器的实际镜像未通过严格核验'
+        fi
       fi ;;
     legacy_unknown_snapshot_wrong_revision)
       expected=''
@@ -670,7 +678,7 @@ run_scenario() {
     cat "$TRACE" "$deploy_dir/output" >&2
     return 1
   fi
-  if [[ "$scenario" == legacy_unknown_snapshot_rollback ]]; then
+  if [[ "$scenario" == legacy_unknown_snapshot_rollback || "$scenario" == legacy_unknown_snapshot_candidate_mismatch ]]; then
     [[ $(bash -s -- probe-current "$deploy_dir" recover < "$deploy_dir/script") == "$expected_runtime" ]]
   fi
 }
@@ -687,7 +695,8 @@ for scenario in previous_alias no_previous_app two_previous_apps previous_stoppe
   legacy_unknown_direct_path legacy_unknown_no_digest legacy_unknown_wrong_oci legacy_unknown_wrong_digest_id \
   legacy_unknown_cache_repair legacy_unknown_cache_rollback legacy_unknown_cache_identity_mismatch \
   legacy_unknown_cache_wrong_pulled_id legacy_unknown_cache_without_proof legacy_unknown_cache_untrusted_pin \
-  legacy_unknown_snapshot_success legacy_unknown_snapshot_rollback legacy_unknown_snapshot_wrong_revision \
+  legacy_unknown_snapshot_success legacy_unknown_snapshot_rollback legacy_unknown_snapshot_candidate_mismatch \
+  legacy_unknown_snapshot_wrong_revision \
   legacy_unknown_snapshot_save_failed legacy_unknown_snapshot_wrong_archive \
   stale wrong_image review_missing review_ready config previous cleanup migrate public success first first_public; do
   run_scenario "$scenario"
