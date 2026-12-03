@@ -90,10 +90,20 @@ case "$command" in
     if [[ "$1" == -f ]]; then
       [[ "$phase" == candidate && "${*:3}" == 'config --no-interpolate --no-env-resolution' ]]
       grep -Fq 'GRADE_BUSINESS_AI_REVIEW_CONFIG: "/opt/report-runtime/config/engine.json"' "$2"
-      grep -Fq 'GRADE_BUSINESS_AI_REVIEW_DIR: "/opt/report-runtime/work"' "$2"
       grep -Fq 'target: "/opt/report-runtime/config"' "$2"
-      grep -Fq 'target: "/opt/report-runtime/work"' "$2"
       ! grep -Fq 'target: "/app/web"' "$2"
+      case "$FAIL_GATE" in
+        review_named_work)
+          grep -Fq 'GRADE_BUSINESS_AI_REVIEW_DIR: "/var/lib/grade-business/attachments/.ai-review"' "$2"
+          grep -Fq 'name: "approved-existing-work"' "$2"
+          grep -Fq 'source: "report_review_approved-existing-work"' "$2"
+          grep -Fq 'target: "/var/lib/grade-business/attachments/.ai-review"' "$2"
+          ;;
+        *)
+          grep -Fq 'GRADE_BUSINESS_AI_REVIEW_DIR: "/opt/report-runtime/work"' "$2"
+          grep -Fq 'target: "/opt/report-runtime/work"' "$2"
+          ;;
+      esac
       echo 'reuse-report-runtime' >> "$TRACE"
       cat "$release/compose.yaml"
       exit 0
@@ -116,7 +126,9 @@ case "$command" in
         echo "$phase-app" ;;
       'run --rm -T --no-deps --pull never app report-review-config')
         echo 'report-review-config' >> "$TRACE"
-        [[ "$FAIL_GATE" == review_ready ]] && grep -qx 'reuse-report-runtime' "$TRACE" || exit 17 ;;
+        [[ "$FAIL_GATE" != review_missing ]] && grep -qx 'reuse-report-runtime' "$TRACE" || exit 17 ;;
+      'run --rm -T --no-deps --pull never --entrypoint sh app -ec '*)
+        echo 'report-review-workdir' >> "$TRACE" ;;
       'exec -T postgres pg_dump '*) printf 'fixture-database-archive' ;;
       'up '*" app")
         if [[ "$phase:$FAIL_GATE" == previous:public ]]; then
@@ -149,12 +161,14 @@ case "$command" in
       exit 0
     fi
     if [[ "$2" == *'.Config.Env'* ]]; then
-      if [[ "$FAIL_GATE" == review_missing || "$FAIL_GATE" == review_ready || "$FAIL_GATE" == review_unsafe ]]; then
+      if [[ "$FAIL_GATE" == review_* ]]; then
         case "$2" in
           *GRADE_BUSINESS_AI_REVIEW_CONFIG*)
             printf '%s\n' /opt/report-runtime/config/engine.json ;;
           *GRADE_BUSINESS_AI_REVIEW_DIR*)
-            printf '%s\n' /opt/report-runtime/work ;;
+            if [[ "$FAIL_GATE" != review_named_work ]]; then
+              printf '%s\n' /opt/report-runtime/work
+            fi ;;
         esac
       fi
       exit 0
@@ -162,7 +176,13 @@ case "$command" in
     if [[ "$2" == *'.Mounts'* ]]; then
       if [[ "$FAIL_GATE" != review_unsafe ]]; then
         printf 'bind %s /opt/report-runtime/config false\n' "${TRACE%/trace}/runtime/config"
-        printf 'bind %s /opt/report-runtime/work true\n' "${TRACE%/trace}/runtime/work"
+        case "$FAIL_GATE" in
+          review_named_work)
+            printf '%s\n' +              'volume db-assessment-filing-and-supervision-system-test_attachments /var/lib/grade-business/attachments true' +              'volume approved-existing-work /var/lib/grade-business/attachments/.ai-review true' ;;
+          review_readonly)
+            printf 'bind %s /opt/report-runtime/work false\n' "${TRACE%/trace}/runtime/work" ;;
+          *) printf 'bind %s /opt/report-runtime/work true\n' "${TRACE%/trace}/runtime/work" ;;
+        esac
       fi
       printf 'bind %s /app/web false\n' "${TRACE%/trace}/runtime/config"
       exit 0
@@ -543,7 +563,7 @@ run_scenario() {
   case "$scenario" in
     stale|runtime_changed|wrong_image) expected='' ;;
     review_missing) expected=$'smoke-config\nreuse-report-runtime\nreport-review-config' ;;
-    review_unsafe)
+    review_unsafe|review_readonly)
       expected='smoke-config'
       previous_problem='报告审核配置缺少可复用的挂载'
       ;;
@@ -679,13 +699,13 @@ run_scenario() {
     verified_drift_rollback)
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nstart-incumbent'
       ;;
-    success|review_ready|previous_alias|verified_drift|verified_drift_alias|root_owned_release|\
+    success|review_ready|review_named_work|previous_alias|verified_drift|verified_drift_alias|root_owned_release|\
     previous_mutable_tag|previous_public_digest|quoted_previous_digest|previous_tag_with_digest|missing_tag_alias|\
     legacy_unknown_verified)
       publishes=true
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
-      if [[ "$scenario" == review_ready ]]; then
-        expected=${expected/$'smoke-config\n'/$'smoke-config\nreuse-report-runtime\nreport-review-config\n'}
+      if [[ "$scenario" == review_ready || "$scenario" == review_named_work ]]; then
+        expected=${expected/$'smoke-config\n'/$'smoke-config\nreuse-report-runtime\nreport-review-config\nreport-review-workdir\n'}
       fi ;;
     first) publishes=true; expected=$first_public ;;
     first_public)
@@ -727,7 +747,8 @@ for scenario in previous_alias no_previous_app two_previous_apps previous_stoppe
   legacy_unknown_snapshot_success legacy_unknown_snapshot_rollback legacy_unknown_snapshot_candidate_mismatch \
   legacy_unknown_snapshot_wrong_revision \
   legacy_unknown_snapshot_save_failed legacy_unknown_snapshot_wrong_archive \
-  stale wrong_image review_missing review_ready review_unsafe config previous cleanup migrate public success first first_public; do
+  stale wrong_image review_missing review_ready review_named_work review_unsafe review_readonly \
+  config previous cleanup migrate public success first first_public; do
   run_scenario "$scenario"
 done
 printf '发布门禁顺序、失败中止与应用回滚测试通过。\n'

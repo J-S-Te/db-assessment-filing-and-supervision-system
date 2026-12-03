@@ -632,52 +632,94 @@ valid_report_review_path() {
     "/${path#/}/" != *'//'* && "/${path#/}/" != *'/../'* && "/${path#/}/" != *'/./'* ]]
 }
 
-# 用途 限定可复用的旧应用挂载范围，保留新版服务程序、前端和附件卷。
-# 参数 source、target 分别为宿主机实际绑定路径和容器内挂载点。
-# 返回值 宿主机和容器路径属于受支持的安装目录且源文件已存在时成功。
-trusted_report_review_bind() {
-  local source=$1 target=$2 resolved
-  valid_report_review_path "$source" && valid_report_review_path "$target" || return 1
+# 用途 确认用于报告审核的宿主机绑定由现有安装目录提供。
+# 参数 source 为旧容器正在使用的宿主机绑定路径。
+# 返回值 输出核验过的真实路径，文件、目录或归属无效时失败。
+resolve_report_review_source() {
+  local source=$1 resolved
+  valid_report_review_path "$source" || return 1
   resolved=$(realpath -e -- "$source") || return 1
+  valid_report_review_path "$resolved" || return 1
+  [[ "$resolved" != "$deploy_dir" && "$resolved" != "$deploy_dir/.env" ]] || return 1
   case "$resolved" in
-    "$deploy_dir"/*|/opt/*|/srv/*|/etc/grade-business/*|/var/lib/grade-business/*) ;;
+    "$deploy_dir"/*|/opt/*|/srv/*|/etc/grade-business|/etc/grade-business/*|\
+    /data/*|/var/lib/grade-business/*) [[ -f "$resolved" || -d "$resolved" ]] || return 1 ;;
     *) return 1 ;;
   esac
+  printf '%s\n' "$resolved"
+}
+
+# 用途 限定可复用的容器内挂载范围，保留新版程序、前端及附件数据。
+# 参数 target 为旧容器的挂载点，work 为报告审核工件路径。
+# 返回值 运行依赖目录或明确覆盖工件路径的附件子挂载返回成功。
+valid_report_review_mount_target() {
+  local target=$1 work=$2
   case "$target" in
-    /var/lib/grade-business/attachments|/var/lib/grade-business/attachments/*) return 1 ;;
+    /var/lib/grade-business/attachments/*) [[ "$work" == "$target" || "$work" == "$target/"* ]] ;;
+    /var/lib/grade-business/attachments) return 1 ;;
     /opt/*|/srv/*|/etc/grade-business|/etc/grade-business/*|/run/secrets|/run/secrets/*|\
-    /app/config|/app/config/*|/app/report-review|/app/report-review/*|/var/lib/grade-business/*)
-      [[ -f "$source" || -d "$source" ]] ;;
+    /app/config|/app/config/*|/app/report-review|/app/report-review/*|/var/lib/grade-business/*|\
+    /data/*|/report-review|/report-review/*|/review-runtime|/review-runtime/*) return 0 ;;
     *) return 1 ;;
   esac
 }
 
-# 用途 为候选应用重用现有报告审核依赖及原来的挂载模式。
+# 用途 将现有报告审核目录的绑定及 Docker 卷接入候选。
 # 参数 mounts 为旧容器挂载清单，config、work 为原报告审核配置和工件的内部路径。
-# 返回值 输出可复用绑定项，配置或独立工件目录缺少可验证的挂载时失败。
-write_report_review_binds() {
-  local mounts=$1 config=$2 work=$3 type source target writable extra
-  local config_mounted=false work_mounted=false read_only
-  case "$work" in
-    ''|/var/lib/grade-business/attachments|/var/lib/grade-business/attachments/*) work_mounted=true ;;
-  esac
+# 返回值 输出 Compose 挂载及已有卷，配置或可写工件目录无法复用时失败。
+write_report_review_mounts() {
+  local mounts=$1 config=$2 work=$3 type source target writable extra volume
+  local attachments=/var/lib/grade-business/attachments
+  local config_target='' work_target='' config_mounted=false work_mounted=false
+  local read_only external=''
   while read -r type source target writable extra; do
-    [[ "$type" == bind && -z "$extra" && "$writable" =~ ^(true|false)$ ]] || continue
-    trusted_report_review_bind "$source" "$target" || continue
-    read_only=true
-    if [[ "$config" == "$target" || "$config" == "$target/"* ]]; then
-      config_mounted=true
+    [[ -z "$extra" && "$writable" =~ ^(true|false)$ ]] && valid_report_review_path "$target" ||
+      continue
+    # 子挂载会遮盖父挂载，用覆盖实际路径的最具体挂载判断。
+    if [[ "$config" == "$target" || "$config" == "$target/"* ]] && ((${#target} > ${#config_target})); then
+      config_target=$target config_mounted=false
     fi
+    if [[ "$work" == "$target" || "$work" == "$target/"* ]] && ((${#target} > ${#work_target})); then
+      work_target=$target work_mounted=false
+    fi
+    if [[ "$target" == "$attachments" ]]; then
+      [[ "$type" == volume && "$source" == "${project}_attachments" ]] || continue
+      [[ "$target" != "$config_target" ]] || config_mounted=true
+      [[ "$target" != "$work_target" ]] || work_mounted=$writable
+      continue
+    fi
+    valid_report_review_mount_target "$target" "$work" || continue
+    read_only=true
     if [[ "$work" == "$target" || "$work" == "$target/"* ]]; then
-      work_mounted=true
       [[ "$writable" != true ]] || read_only=false
     fi
-    printf '      - type: bind\n        source: "%s"\n        target: "%s"\n' "$source" "$target"
-    printf '        read_only: %s\n        bind:\n          create_host_path: false\n' "$read_only"
+    case "$type" in
+      bind)
+        source=$(resolve_report_review_source "$source") || continue
+        printf '      - type: bind\n        source: "%s"\n' "$source"
+        printf '        bind:\n          create_host_path: false\n'
+        ;;
+      volume)
+        [[ "$source" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || continue
+        printf '      - type: volume\n        source: "report_review_%s"\n' "$source"
+        external+="$source"$'\n'
+        ;;
+      *) continue ;;
+    esac
+    printf '        target: "%s"\n        read_only: %s\n' "$target" "$read_only"
+    [[ "$target" != "$config_target" ]] || config_mounted=true
+    [[ "$target" != "$work_target" ]] || work_mounted=$writable
   done <<< "$mounts"
   if [[ "$config_mounted" != true || "$work_mounted" != true ]]; then
-    echo '报告审核配置缺少可复用的挂载，或独立工件目录无法复用。' >&2
+    echo '报告审核配置缺少可复用的挂载，或工件目录缺少可写的现有存储。' >&2
     return 1
+  fi
+  if [[ -n "$external" ]]; then
+    printf 'volumes:\n'
+    while IFS= read -r volume; do
+      [[ -n "$volume" ]] || continue
+      printf '  report_review_%s:\n    external: true\n    name: "%s"\n' "$volume" "$volume"
+    done < <(printf '%s' "$external" | sort -u)
   fi
 }
 
@@ -685,23 +727,27 @@ write_report_review_binds() {
 # 参数 release 为候选发布目录，container 为原应用容器，config 为报告审核配置路径。
 # 返回值 保留配置和工件路径且新版运行器依赖检查通过时成功。
 prepare_report_review() {
-  local release=$1 container=$2 config=$3 work mounts
+  local release=$1 container=$2 config=$3 work old_attachments mounts
   local overlay="$release/report-review.compose.yaml"
   work=$(read_report_review_path "$container" GRADE_BUSINESS_AI_REVIEW_DIR) || return 1
-  if ! valid_report_review_path "$config" || { [[ -n "$work" ]] && ! valid_report_review_path "$work"; }; then
+  if [[ -z "$work" ]]; then
+    old_attachments=$(read_report_review_path "$container" GRADE_BUSINESS_ATTACHMENT_DIR) || return 1
+    old_attachments=${old_attachments:-/var/lib/grade-business/attachments}
+    work="${old_attachments%/}/.ai-review"
+  fi
+  if ! valid_report_review_path "$config" || ! valid_report_review_path "$work"; then
     echo '报告审核运行路径格式无效。' >&2
     return 1
   fi
-  mounts=$(docker inspect --format '{{range .Mounts}}{{println .Type .Source .Destination .RW}}{{end}}' "$container") ||
-    return 1
+  local mount_format='{{range .Mounts}}{{if eq .Type "volume"}}{{println .Type .Name .Destination .RW}}'
+  mount_format+='{{else}}{{println .Type .Source .Destination .RW}}{{end}}{{end}}'
+  mounts=$(docker inspect --format "$mount_format" "$container") || return 1
   {
     printf 'services:\n  app:\n    environment:\n'
     printf '      GRADE_BUSINESS_AI_REVIEW_CONFIG: "%s"\n' "$config"
-    if [[ -n "$work" ]]; then
-      printf '      GRADE_BUSINESS_AI_REVIEW_DIR: "%s"\n' "$work"
-    fi
+    printf '      GRADE_BUSINESS_AI_REVIEW_DIR: "%s"\n' "$work"
     printf '    volumes:\n'
-    write_report_review_binds "$mounts" "$config" "$work"
+    write_report_review_mounts "$mounts" "$config" "$work"
   } > "$overlay" || return 1
 
   # 合并时保留凭据变量，发布记录里只保存 Compose 引用和挂载元数据。
@@ -711,6 +757,18 @@ prepare_report_review() {
   rm -f -- "$overlay" || return 1
   compose_release "$release" run --rm -T --no-deps --pull never app report-review-config </dev/null ||
     return 1
+  if ! compose_release "$release" run --rm -T --no-deps --pull never --entrypoint sh app -ec '
+    folder=${GRADE_BUSINESS_AI_REVIEW_DIR:-${GRADE_BUSINESS_ATTACHMENT_DIR:?}/.ai-review}
+    while [ ! -e "$folder" ]; do
+      [ ! -L "$folder" ] || exit 1
+      folder=${folder%/*}
+      [ -n "$folder" ] || exit 1
+    done
+    [ -d "$folder" ] && [ -w "$folder" ] && [ -x "$folder" ]
+  ' </dev/null; then
+    echo '候选应用无法写入现有报告审核工件目录。' >&2
+    return 1
+  fi
   echo '候选应用已复用现有报告审核运行器，并通过配置检查。'
 }
 
