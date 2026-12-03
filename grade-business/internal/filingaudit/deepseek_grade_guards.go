@@ -180,7 +180,7 @@ func claimsFinalLevelComparison(line string) bool {
 			containsOne(line, []string{"一致", "相同", "相符", "均为", "均是", "待比对", "核对"}))
 }
 
-// otherFinalLevelChecks 用途 保留与双方最终等级并写的专家或分项核查。
+// otherFinalLevelChecks 用途 保留与双方最终等级并写的分项核查。
 // 参数 line 为含有主材料等级比较的复合说明。
 // 返回值 可单独交给人工核查的独立事项。
 func otherFinalLevelChecks(line string) []string {
@@ -189,16 +189,14 @@ func otherFinalLevelChecks(line string) []string {
 		return strings.ContainsRune("，,。；;", r)
 	}) {
 		clause = strings.TrimSpace(clause)
-		if !claimsFinalLevelComparison(clause) && containsOne(clause, []string{"专家意见", "业务信息", "系统服务", "分项"}) {
+		if !claimsFinalLevelComparison(clause) && !strings.Contains(clause, "专家意见") &&
+			containsOne(clause, []string{"业务信息", "系统服务", "分项"}) {
 			clause = strings.TrimPrefix(strings.TrimPrefix(clause, "并"), "另")
 			checks = append(checks, "【待核实】"+clause+"。")
 		}
 	}
 	if len(checks) != 0 {
 		return checks
-	}
-	if strings.Contains(line, "专家意见") {
-		checks = append(checks, "【待核实】专家意见的实填等级需单独核验。")
 	}
 	if containsOne(line, []string{"业务信息", "系统服务", "分项"}) {
 		checks = append(checks, "【待核实】提到的分项等级需逐项核验。")

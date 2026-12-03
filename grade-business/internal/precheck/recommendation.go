@@ -90,7 +90,17 @@ func (recommendation *Recommendation) countRules(results []filingaudit.Result, e
 	for _, execution := range executions {
 		states[execution.RuleID] = execution.Status
 	}
+	// 已保存的合并规则只在历史目录中计一次，保留其原始整体判定。
+	legacyIdentity := hasOnlyLegacyIdentityRule(checks, states)
 	for _, rule := range filingaudit.Rules() {
+		if legacyIdentity {
+			switch rule.ID {
+			case filingaudit.SystemInformationRuleID:
+				rule.ID, rule.Title = filingaudit.LegacyIdentityRuleID, filingaudit.LegacyIdentityRuleTitle
+			case filingaudit.UnitInformationRuleID:
+				continue
+			}
+		}
 		check := checks[rule.ID]
 		state := states[rule.ID]
 		switch {
@@ -116,4 +126,23 @@ func (recommendation *Recommendation) countRules(results []filingaudit.Result, e
 			recommendation.Incomplete = true
 		}
 	}
+}
+
+// hasOnlyLegacyIdentityRule 用途 识别仍使用合并目录的审核批次。
+// 参数 checks 为保存的结论，states 为核验后的执行状态。
+// 返回值 有合并规则记录且没有拆分规则记录时为真。
+func hasOnlyLegacyIdentityRule(checks map[string]filingaudit.Result, states map[string]string) bool {
+	_, legacyCheck := checks[filingaudit.LegacyIdentityRuleID]
+	_, legacyState := states[filingaudit.LegacyIdentityRuleID]
+	if !legacyCheck && !legacyState {
+		return false
+	}
+	for _, id := range []string{filingaudit.SystemInformationRuleID, filingaudit.UnitInformationRuleID} {
+		_, hasCheck := checks[id]
+		_, hasState := states[id]
+		if hasCheck || hasState {
+			return false
+		}
+	}
+	return true
 }

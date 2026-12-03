@@ -19,8 +19,9 @@ func TestComparisonRetainsPriorityEvidence(t *testing.T) {
 		rule                 string
 		formText, reportText []string
 	}{
-		{"system_and_unit", []string{"系统名称：合成平台甲", "单位名称：合成单位（13800000001）", "统一社会信用代码：91330100MA27XU6U0Q"},
-			[]string{"系统名称：合成平台乙", "单位名称：合成单位乙", "统一社会信用代码：91330100MA27XU6U1Q"}},
+		{SystemInformationRuleID, []string{"系统名称：合成平台甲"}, []string{"系统名称：合成平台乙"}},
+		{UnitInformationRuleID, []string{"单位名称：合成单位（13800000001）", "统一社会信用代码：91330100MA27XU6U0Q"},
+			[]string{"单位名称：合成单位乙", "统一社会信用代码：91330100MA27XU6U1Q"}},
 		{"classification_date", []string{"定级日期：2025年3月5日", "投入运行日期：2025年2月5日", "填表日期：2025年3月5日"},
 			[]string{"定级日期：2025年3月8日", "投入运行日期：2025年2月5日"}},
 	} {

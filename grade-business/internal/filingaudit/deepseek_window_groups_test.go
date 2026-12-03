@@ -63,7 +63,7 @@ func TestWideDocumentWindowReviewsDisjointRulesWithExistingSlots(t *testing.T) {
 			return
 		}
 		if strings.Contains(string(request.Messages[0].Content), "沿用现有 11 项 JSON") {
-			t.Error("子请求不应要求返回 11 项 JSON")
+			t.Error("子请求应按请求范围输出 JSON")
 		}
 		if strings.Count(string(request.Messages[0].Content), conciseOutputPrompt) != 1 {
 			t.Error("提额的首发子请求应携带一份已有的精简输出要求")
@@ -85,7 +85,7 @@ func TestWideDocumentWindowReviewsDisjointRulesWithExistingSlots(t *testing.T) {
 		ctx, doc, doc.Lines, window, Unit{}, nil, make(documentWindowCoverage),
 	)
 	if err != nil || incomplete || !reusableRuleChecks(result.Checks, Rules()) {
-		t.Errorf("两个子请求合并后应覆盖 11 项：收到 %d，未完成 %t，错误 %v",
+		t.Errorf("两个子请求合并后应覆盖全部规则：收到 %d，未完成 %t，错误 %v",
 			len(result.Checks), incomplete, err)
 	}
 	record.lock.Lock()

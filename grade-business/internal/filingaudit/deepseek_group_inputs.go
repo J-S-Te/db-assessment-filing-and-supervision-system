@@ -263,7 +263,7 @@ func (d *DeepSeek) completeScopedReview(ctx context.Context, stage string, wire 
 		results, validationErr := validate(raw, sources, rules)
 		if validationErr == nil && stage == ReviewingMaterials {
 			for i := range results {
-				if results[i].RuleID == "system_and_unit" {
+				if results[i].RuleID == UnitInformationRuleID {
 					if label := verifiedFilingIndustry(raw, sources); label != "" {
 						results[i].Industry = &FilingIndustry{Status: "verified", Label: label}
 					}
@@ -644,7 +644,7 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 	var repair func([]byte) *followupEvidenceRepair
 	if stage == ComparingMaterials && len(forms) == 1 && len(rules) == 1 {
 		switch rules[0].ID {
-		case "system_and_unit":
+		case SystemInformationRuleID:
 			repair = func(raw []byte) *followupEvidenceRepair {
 				return objectNameEvidenceRepair(raw, wire, sources, forms[0].doc, file.doc, rules, &results)
 			}
@@ -674,8 +674,11 @@ func followupRuleKeywords(id string, keywords []string) []string {
 	switch id {
 	case "object_number":
 		return slices.Concat(labels["object"], labels["current_count"], labels["total_count"])
-	case "system_and_unit":
-		return slices.Concat(labels["system"], labels["unit"], labels["district_code"], labels["credit"], labels["relation"])
+	case SystemInformationRuleID:
+		return slices.Concat(labels["system"], []string{"定级结论", "安全保护等级的确定"})
+	case UnitInformationRuleID:
+		return slices.Concat(labels["unit"], labels["district_code"], labels["credit"], labels["relation"],
+			[]string{"定级责任单位", "单位属地", "单位类型", "行业类别"})
 	case "classification_date":
 		return slices.Concat(labels["classification_date"], labels["commission_date"], labels["form_filled_date"],
 			[]string{"建设年月", "评审日期", "报告落款", "投运时间"})
@@ -701,7 +704,7 @@ func followupFactRelevant(field string, rules []string) bool {
 	case "object", "system":
 		return true
 	case "unit":
-		return slices.Contains(rules, "system_and_unit") || slices.Contains(rules, "responsible_entity") ||
+		return slices.Contains(rules, UnitInformationRuleID) || slices.Contains(rules, "responsible_entity") ||
 			slices.Contains(rules, "filing_certificate")
 	case "classification_date", "commission_date", "form_filled_date":
 		return slices.Contains(rules, "classification_date")
@@ -743,13 +746,7 @@ func (d *DeepSeek) followupWire(file reviewedDocument, group *ruleGroup, rules [
 	common, originalSchema, _ := strings.Cut(auditSystemPrompt, "\n只输出 JSON ")
 	_, auditRules, _ := strings.Cut(originalSchema, "\n")
 	reviewRules := strings.Replace(documentReviewPrompt, "本轮只审核当前文件。", "items 只审核当前文件。", 1)
-	// 只调整本次请求的核验重心，保留已核验条目使用的续审指纹。
-	followupRules := strings.Replace(followupPrompt,
-		"拓扑可读时按适用场景核对 R02 正文、图中的实际区域和平台名称、设备位置、跨界链路及边界控制点。图文矛盾逐处定位。",
-		"优先用拓扑图中可辨的资产名称、类别、数量和分区，对照 R02 正文实际的网络拓扑描述；"+
-			"同时核对平台与设备位置、跨界连线和边界控制点。"+
-			"仅在图文两侧都有可定位依据时判定并逐处列出差异，缺一侧依据时注明具体待核项。", 1)
-	instructions := common + "\n" + auditRules + reviewRules + specialty + followupRules
+	instructions := common + "\n" + auditRules + reviewRules + specialty + followupPrompt
 	if group != nil {
 		instructions = groupedSystemPrompt(instructions)
 	}

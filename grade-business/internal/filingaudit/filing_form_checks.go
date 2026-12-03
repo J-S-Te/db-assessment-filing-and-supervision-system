@@ -107,7 +107,7 @@ func filingFormFinding(doc Document, ruleID string) evaluation {
 		}
 	case "carried_data":
 		inspectFilingDataTables(doc, &result)
-	case "system_and_unit":
+	case UnitInformationRuleID:
 		fields := collect([]Document{doc})[form]
 		districtCodeCheck(&result, fields["district_code"])
 		affiliationCheck(&result, fields["relation"])
@@ -126,65 +126,139 @@ func inspectFilingCounts(doc Document, out *evaluation) {
 	}
 }
 
-// inspectCountBlock 检查一个表一 14 或 15 字段块的实际合计。
-// 参数 doc、out、block 为本表、核验结果及一组按物理顺序排列的单元格。
-// 返回值 确认完整时的分项算式，识别到差异时同时记录独立缺陷。
+// inspectCountBlock 用途 按同一字段块的真实单元格核对固定值、各级合计和填报总数。
+// 参数 doc、out、block 为原件、核验输出及表一 14 或 15 的物理字段块。
+// 返回值 完整且一致的分项算式。已证实的冲突和具体待核位置记入 out。
 func inspectCountBlock(doc Document, out *evaluation, block filingCountBlock) string {
-	cells := block.cells
-	if len(cells) < 4 {
+	total, ref, hasTotal := filingPhysicalTotal(doc, block)
+	if !hasTotal {
+		cell := block.cells[min(1, len(block.cells)-1)]
+		out.Manual = append(out.Manual, block.label+" 实填总数空白或不可读（"+
+			filingCellEvidence(doc, cell).Location+"）")
+		out.addEvidence(filingCellEvidence(doc, block.cells[0]))
+	} else {
+		out.addEvidence(ref)
+	}
+	counts := filingGradeCounts(doc, out, block)
+	var defects []string
+	if hasTotal && block.key == filingCurrentCount && total != 1 {
+		defects = append(defects, filingCurrentCountWrong(total))
+	}
+	if !hasTotal || len(counts) != 6-block.minLevel {
+		out.Failed = append(out.Failed, defects...)
 		return ""
 	}
-	total, err := strconv.Atoi(objectCountValue(cells[1].Text))
-	if err != nil {
-		return ""
-	}
-	counts, refs := filingGradeCounts(doc, cells[2:], block.minLevel)
-	if len(counts) != 6-block.minLevel {
-		return ""
-	}
-	sum := 0
+	return publishFilingCountCalculation(out, block, counts, total, defects)
+}
+
+// publishFilingCountCalculation 用途 记录带级别的分项算式和实际总数，保留已有的固定值冲突。
+// 参数 out、block、counts、total、defects 为核验输出、字段块、分项、实填总数和已证实的缺陷。
+// 返回值 一致时的完整算式，发生冲突时在缺陷中保存该算式。
+func publishFilingCountCalculation(out *evaluation, block filingCountBlock, counts map[int]int,
+	total int, defects []string,
+) string {
+	labels := []string{"", "一", "二", "三", "四", "五"}
+	var sum int
 	terms := make([]string, 0, len(counts))
-	out.addEvidence(filingCellEvidence(doc, cells[1]))
-	out.addEvidence(refs...)
 	for level := block.minLevel; level <= 5; level++ {
 		count := counts[level]
 		if count > math.MaxInt-sum {
-			out.Failed = append(out.Failed, block.label+" 各级数量之和超过可填写的总数")
+			out.Failed = append(out.Failed, append(defects, block.label+" 各级数量之和超过可填写的总数")...)
 			return ""
 		}
 		sum += count
-		terms = append(terms, strconv.Itoa(count))
+		terms = append(terms, fmt.Sprintf("%s级 %d", labels[level], count))
 	}
+	note := fmt.Sprintf("%s：%s = %d，实填总数 %d", block.label, strings.Join(terms, " + "), sum, total)
 	if sum != total {
-		out.Failed = append(out.Failed, fmt.Sprintf("%s 分级数量之和为 %d，填报总数为 %d，请核对各级数量", block.label, sum, total))
+		defects = append(defects, fmt.Sprintf("分级数量之和为 %d，与填报总数不一致", sum))
+	}
+	if len(defects) != 0 {
+		out.Failed = append(out.Failed, note+"。"+strings.Join(defects, "；"))
 		return ""
 	}
-	return fmt.Sprintf("%s 各级数量 %s = %d，与填报总数一致", block.label, strings.Join(terms, " + "), total)
+	return note + "，一致"
 }
 
-// filingGradeCounts 读取级别标签后紧邻的数量单元格。
-// 参数 doc、cells、minLevel 为实际备案表、字段块和该表允许的起始级别。
-// 返回值 各级确切数值以及标签和数字的原文出处。
-func filingGradeCounts(doc Document, cells []filingFormCell, minLevel int) (map[int]int, []Evidence) {
+// filingCurrentCountWrong 用途 说明表一 14 实填总数与固定值 1 的冲突。
+// 参数 total 为从原件读取的本次备案对象总数。
+// 返回值 能直接对应实填数量的缺陷说明。
+func filingCurrentCountWrong(total int) string {
+	return fmt.Sprintf("表一 14 本次备案的定级对象总数必须为 1，实填为 %d", total)
+}
+
+// checkUnstructuredCurrentCount 用途 在缺少物理表格时核对能明确定位的第 14 项固定总数。
+// 参数 out、doc 为审核结果和当前备案表原件。
+// 返回值 无。缺少唯一实填依据时由字段取证继续处理。
+func checkUnstructuredCurrentCount(out *evaluation, doc Document) {
+	if slices.ContainsFunc(filingCountBlocks(doc), func(block filingCountBlock) bool {
+		return block.key == filingCurrentCount
+	}) {
+		return
+	}
+	fields := collect([]Document{doc})[form]
+	values, refs := valuesFor(fields[filingCurrentCount], objectCountValue)
+	if len(values) == 1 && values[0] != "1" {
+		total, _ := strconv.Atoi(values[0])
+		out.Failed = append(out.Failed, filingCurrentCountWrong(total))
+		out.addEvidence(refs...)
+	}
+}
+
+// filingGradeCounts 用途 从同一字段块读取各级标签后紧邻的数量，记录无法分配的空值。
+// 参数 doc、out、block 为原件、核对输出和对应的数量字段块。
+// 返回值 可确定归属的各级数量，缺失、重复和不可读值均不入算式。
+func filingGradeCounts(doc Document, out *evaluation, block filingCountBlock) map[int]int {
 	counts := make(map[int]int)
-	var refs []Evidence
-	for i, cell := range cells[:len(cells)-1] {
+	seen := make(map[int]bool)
+	for i := 2; i < len(block.cells); i++ {
+		cell := block.cells[i]
 		label := comparable(cell.Text)
 		if !strings.HasSuffix(label, "定级对象数") {
 			continue
 		}
 		level, err := strconv.Atoi(levelValue(strings.TrimSuffix(label, "定级对象数")))
-		if err != nil || level < minLevel || level > 5 {
-			return nil, nil
+		if err != nil || level < block.minLevel || level > 5 {
+			continue
 		}
-		count, err := strconv.Atoi(objectCountValue(cells[i+1].Text))
-		if _, duplicate := counts[level]; err != nil || duplicate {
-			return nil, nil
+		labelRef := filingCellEvidence(doc, cell)
+		out.addEvidence(labelRef)
+		if seen[level] {
+			delete(counts, level)
+			out.Manual = append(out.Manual, fmt.Sprintf("%s %s重复，待核对（%s）",
+				block.label, label, labelRef.Location))
+			continue
 		}
-		counts[level] = count
-		refs = append(refs, filingCellEvidence(doc, cell), filingCellEvidence(doc, cells[i+1]))
+		seen[level] = true
+		amount, amountRef, readable := filingGradeCountCell(doc, block.cells, i, labelRef)
+		if !readable {
+			out.Manual = append(out.Manual, fmt.Sprintf("%s %s实填数量空白或不可读（%s）",
+				block.label, label, amountRef.Location))
+			continue
+		}
+		counts[level] = amount
+		out.addEvidence(amountRef)
 	}
-	return counts, refs
+	for level := block.minLevel; level <= 5; level++ {
+		if !seen[level] {
+			out.Manual = append(out.Manual, fmt.Sprintf("%s 第%d级未定位到对应数量格（%s）",
+				block.label, level, filingCellEvidence(doc, block.cells[0]).Location))
+		}
+	}
+	return counts
+}
+
+// filingGradeCountCell 用途 从实际级别标签的下一个物理单元格读取数字和位置。
+// 参数 doc、cells、index、label 为原件、该字段单元格、标签下标和标签原文。
+// 返回值 数量、所引用的格及是否可用于加总。没有值格时保留标签位置。
+func filingGradeCountCell(doc Document, cells []filingFormCell, index int, label Evidence) (int, Evidence, bool) {
+	if index+1 >= len(cells) || strings.HasSuffix(comparable(cells[index+1].Text), "定级对象数") {
+		return 0, label, false
+	}
+	cell := cells[index+1]
+	count, err := strconv.Atoi(objectCountValue(cell.Text))
+	ref := filingCellEvidence(doc, cell)
+	return count, ref, err == nil && ref.Location != ""
 }
 
 // inspectFilingDataTables 核对固定适用说明、实际表六张数和个人信息条数。

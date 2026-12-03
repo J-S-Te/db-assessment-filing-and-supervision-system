@@ -13,37 +13,42 @@ const structuredFindingsPrompt = `
 逐条输出发现时，在所属审核项内附加 findings。每条包含 kind（defect、cross_defect、pending、compare 或 checked）、
 field（稳定英文标识）、code（适用的 R01 到 R14）、subject（实际定级对象）、place（原件位置）、text（具体问题）和
 本条自己的 evidence。关联同一问题时沿用原 field 和出处，多个对象或位置分开记录。明确缺陷需有本条引文，
-跨材料结论引用同对象和同口径的双方原文。最终安全保护等级比对使用 form_report_final_level，与分项和专家意见分列。
+跨材料结论引用同对象和同口径的双方原文。最终安全保护等级比对使用 form_report_final_level，与分项分别列出。
 引用跨材料差异时保留实际字段和值，表格中有空白间隔时引用原有间隔，不添加原件里没有的冒号。
-表一 05 行政区划代码使用 district_code，表一 11 隶属关系使用 filing_affiliation，两项归 system_and_unit。表三两个日期是否同日使用 filing_form_dates，归 classification_date。
+系统名称使用 system_name，归 system_information。单位名称用 filing_unit_name，统一社会信用代码用 filing_unit_credit_code，表一 05 行政区划代码用 district_code，表一 11 隶属关系用 filing_affiliation，均归 unit_information。表三两个日期是否同日使用 filing_form_dates，归 classification_date。
 表二 02 四位顺序号使用 object_number，place 指向实际数字格。表一 14 本次备案数量使用 current_count，表一 15 累计数量使用 total_count，两栏合计关系使用 object_count_relation，均归 object_number。表六标题编号使用 filing_data_caption，归 carried_data。
-表一 08 与 R05 直接负责主管人员姓名使用 responsibility_contact_name，归 responsible_person。备案表服务对象勾选使用 filing_service_audience，跨材料服务对象比对使用 service_audience_consistency，两项归 business_description。
-表二服务范围和网络互联实填使用 filing_service_scope、filing_interconnection，归 business_description。
-表六 04、05 的实填分别使用 filing_data_department、filing_data_officer，第 10 项与第 11 项分别使用 filing_internal_data_flow、filing_external_data_interaction，归 carried_data。
+表一 08 与 R05 直接负责主管人员姓名使用 responsibility_contact_name，归 responsible_person。
+表二 05 地理服务范围及服务对象的填写状态分别使用 filing_service_scope、filing_service_audience；表二 07 网络互联实填使用 filing_interconnection，三项归 business_description。
+表六 04、05 的实填分别使用 filing_data_department、filing_data_officer。第 10 项外部单位的数据来源及流出使用 filing_internal_data_flow，第 11 项与其他数据处理者的交互使用 filing_external_data_interaction，均归 carried_data。
 云计算和大数据的勾选分别使用 cloud_adoption、bigdata_adoption；证明已提供用 cloud_certificate_presence 或 bigdata_certificate_presence；内容与平台核验用 cloud_certificate_content 或 bigdata_certificate_content。附图位置只支持已提供。
 R09 引用报告实填数据分类及业务等级。R13 引用表二实际选择，表题只用于定位。R14 引用明确填写的最终等级及分项。
-R14 结论表对象名称使用 report_conclusion_object_name，归 system_and_unit，place 和引文定位到名称表头正下方的实填值。与表二 01 比对时引用双方的实填名称。
+R14 结论表对象名称使用 report_conclusion_object_name，归 system_information，place 和引文定位到名称表头正下方的实填值。与表二 01 比对时引用双方的实填名称。
+R02 图文资产名称使用 topology_asset_identity，数量使用 topology_asset_count。名称不一致时，在 subject 写图文都明确标注的同一资产标识，diagramAssetName 和 descriptionAssetName 分别填写两个出处的实际名称，两侧引文同时包含各自的实际名称与共同标识。缺少共同标识时记录待核。名称一致时 subject 使用实际名称。
 `
 
 type aiFinding struct {
-	Kind     string       `json:"kind"`
-	Field    string       `json:"field"`
-	Code     string       `json:"code,omitempty"`
-	Subject  string       `json:"subject,omitempty"`
-	Place    string       `json:"place,omitempty"`
-	Text     string       `json:"text"`
-	Evidence []aiCitation `json:"evidence,omitempty"`
+	Kind                 string       `json:"kind"`
+	Field                string       `json:"field"`
+	Code                 string       `json:"code,omitempty"`
+	Subject              string       `json:"subject,omitempty"`
+	Place                string       `json:"place,omitempty"`
+	Text                 string       `json:"text"`
+	DiagramAssetName     string       `json:"diagramAssetName,omitempty"`
+	DescriptionAssetName string       `json:"descriptionAssetName,omitempty"`
+	Evidence             []aiCitation `json:"evidence,omitempty"`
 }
 
 type reviewFinding struct {
-	Kind     string     `json:"kind"`
-	Field    string     `json:"field,omitempty"`
-	Code     string     `json:"code,omitempty"`
-	Subject  string     `json:"subject,omitempty"`
-	Place    string     `json:"place,omitempty"`
-	Text     string     `json:"text"`
-	Source   string     `json:"source,omitempty"`
-	Evidence []Evidence `json:"evidence,omitempty"`
+	Kind                 string     `json:"kind"`
+	Field                string     `json:"field,omitempty"`
+	Code                 string     `json:"code,omitempty"`
+	Subject              string     `json:"subject,omitempty"`
+	Place                string     `json:"place,omitempty"`
+	Text                 string     `json:"text"`
+	Source               string     `json:"source,omitempty"`
+	DiagramAssetName     string     `json:"diagramAssetName,omitempty"`
+	DescriptionAssetName string     `json:"descriptionAssetName,omitempty"`
+	Evidence             []Evidence `json:"evidence,omitempty"`
 }
 
 var structuredField = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -71,6 +76,24 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 	if !structuredField.MatchString(finding.Field) {
 		finding.Field = ""
 	}
+	if rule == "assets" && finding.Field == topologyAssetIdentityField {
+		finding.DiagramAssetName = findingText(raw.DiagramAssetName, 160)
+		finding.DescriptionAssetName = findingText(raw.DescriptionAssetName, 160)
+	}
+	if outdatedAuditReviewClaim(rule, finding.Field, finding.Code+" "+finding.Text,
+		finding.Kind == "cross_defect" || finding.Kind == "compare") {
+		return reviewFinding{}, false
+	}
+	if rule == SystemInformationRuleID || rule == UnitInformationRuleID || rule == "classification_date" {
+		if owner := identityFindingRule(finding.Field); owner != "" && owner != rule {
+			return reviewFinding{}, false
+		}
+		text, removed, hasFailure := scopeIdentityText(rule, finding.Text)
+		if removed && (text == "" || !hasFailure && (finding.Kind == "defect" || finding.Kind == "cross_defect")) {
+			return reviewFinding{}, false
+		}
+		finding.Text = text
+	}
 	if rule == "classification_date" && !reportDateFindingInScope(finding.Field, index) {
 		return reviewFinding{}, false
 	}
@@ -79,8 +102,9 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 	}
 	if finding.Code != "" && reportFindingRules[finding.Code] != rule &&
 		!(finding.Code == "R05" && rule == "responsible_person") &&
-		!(finding.Code == "R14" && rule == "system_and_unit" &&
-			(finding.Field == reportConclusionNameField || claimsReportConclusionName(finding.Text))) {
+		!((finding.Code == "R14" || finding.Code == "R02") && rule == SystemInformationRuleID &&
+			(finding.Field == reportConclusionNameField || finding.Field == "system_name" || claimsReportConclusionName(finding.Text))) &&
+		!(finding.Code == "R01" && rule == UnitInformationRuleID && identityFindingRule(finding.Field) == rule) {
 		finding.Kind, finding.Code = "pending", ""
 	}
 	status := "manual"
@@ -113,7 +137,8 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 			}
 			return finding, true
 		}
-		if !crossFindingHasDifferentValues(rule, finding.Evidence) {
+		if !crossFindingHasDifferentValues(rule, finding.Evidence) &&
+			(rule != UnitInformationRuleID || !filingUnitAliasesConflict(finding.Evidence, index)) {
 			finding.Kind = "pending"
 		}
 	}
@@ -121,6 +146,21 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 		finding.Text = proof.Message
 	}
 	return finding, true
+}
+
+// identityFindingRule 用途 指定明确的系统名称及单位信息发现所属的规则。
+// 参数 field 为模型给出的交叉核验字段标识。
+// 返回值 字段有明确归属时返回对应规则，其他字段留给原有核验流程。
+func identityFindingRule(field string) string {
+	switch field {
+	case "system_name", "system", "object_name", reportConclusionNameField:
+		return SystemInformationRuleID
+	case "filing_unit_name", "unit_name", "filing_unit_credit_code", "credit_code", "district_code", "filing_affiliation",
+		"unit_location", "unit_type", "filing_industry", "industry_type":
+		return UnitInformationRuleID
+	default:
+		return ""
+	}
 }
 
 // reportDateFindingInScope 用途 阻止只送审备案表时生成关于定级报告日期的事项。
@@ -230,24 +270,45 @@ func crossFindingHasDifferentValues(rule string, refs []Evidence) bool {
 	return false
 }
 
+// filingUnitAliasesConflict 用途 对照备案单位和同一对象报告中的定级责任单位。
+// 参数 refs 为已经逐字校验的引文，index 为用于核实对象归属的原件来源。
+// 返回值 双方原件属于同一对象，且各自仅有一个明确而不同的单位名称时为真。
+func filingUnitAliasesConflict(refs []Evidence, index map[string]preparedSource) bool {
+	formDoc, reportDoc := uniqueFilingReportPair(citedFilingDocuments(index, refs))
+	if formDoc == nil || reportDoc == nil || !sameDateComparisonObject(*formDoc, *reportDoc) {
+		return false
+	}
+	formNames, reportNames := make(map[string]bool), make(map[string]bool)
+	for _, ref := range refs {
+		field, name := comparableReviewField(UnitInformationRuleID, ref.Quote)
+		switch {
+		case field == "filing_unit" && ref.materialKey() == formDoc.materialKey():
+			formNames[name] = true
+		case field == "classification_responsibility_unit" && ref.materialKey() == reportDoc.materialKey():
+			reportNames[name] = true
+		}
+	}
+	return len(formNames) == 1 && len(reportNames) == 1 && !maps.Equal(formNames, reportNames)
+}
+
 // comparableReviewField 用途 将跨材料引文的实际字段和值归一到可比较口径。
 // 参数 rule、quote 为正式规则及模型已核验的原文引文。
 // 返回值 字段和归一值，口径不明确时为空。
 func comparableReviewField(rule, quote string) (string, string) {
-	quote = headingPrefix.ReplaceAllString(strings.TrimSpace(quote), "")
-	label, raw, hasColon := strings.Cut(strings.ReplaceAll(quote, "：", ":"), ":")
-	if !hasColon {
-		boundary := strings.IndexFunc(quote, unicode.IsSpace)
-		if boundary < 0 {
-			return "", ""
-		}
-		label, raw = quote[:boundary], quote[boundary:]
-	}
-	label, raw = strings.TrimSpace(label), strings.TrimSpace(raw)
+	label, raw, hasColon := labeledCitation(quote)
 	if !filled(raw) {
 		return "", ""
 	}
 	switch rule {
+	case SystemInformationRuleID, UnitInformationRuleID:
+		owner, field := identityCitationField(label)
+		if owner != rule {
+			return "", ""
+		}
+		if field == "credit" {
+			return field, codeValue(raw)
+		}
+		return field, comparable(raw)
 	case "classification_date":
 		for _, field := range []string{"classification_date", "commission_date"} {
 			if slices.Contains(labels[field], label) {
@@ -274,4 +335,41 @@ func comparableReviewField(rule, quote string) (string, string) {
 		return comparable(label), comparable(raw)
 	}
 	return "", ""
+}
+
+// labeledCitation 用途 从有字段标题的原文引文中分出标题和实填文本。
+// 参数 quote 为本次模型返回的连续原文。
+// 返回值 字段标题、实填内容及是否有明确冒号分隔。
+func labeledCitation(quote string) (string, string, bool) {
+	quote = headingPrefix.ReplaceAllString(strings.TrimSpace(quote), "")
+	label, raw, hasColon := strings.Cut(strings.ReplaceAll(quote, "：", ":"), ":")
+	if !hasColon {
+		if boundary := strings.IndexFunc(quote, unicode.IsSpace); boundary >= 0 {
+			label, raw = quote[:boundary], quote[boundary:]
+		}
+	}
+	return strings.TrimSpace(label), strings.TrimSpace(raw), hasColon
+}
+
+// identityCitationField 用途 由原件的明确字段标题识别系统或单位取证归属。
+// 参数 label 为保留角色称谓的字段标题。
+// 返回值 本字段所属规则及可比较的口径，单位角色单独保留。
+func identityCitationField(label string) (string, string) {
+	switch {
+	case slices.Contains(labels["system"], label):
+		return SystemInformationRuleID, "system"
+	case slices.Contains(labels["credit"], label):
+		return UnitInformationRuleID, "credit"
+	case label == "备案单位" || label == "备案单位名称":
+		return UnitInformationRuleID, "filing_unit"
+	case label == "定级责任单位" || label == "定级责任单位名称":
+		return UnitInformationRuleID, "classification_responsibility_unit"
+	case slices.Contains(labels["unit"], label) || slices.Contains(labels["district_code"], label) ||
+		slices.Contains(labels["relation"], label) || slices.Contains([]string{
+		"单位属地", "单位所在地", "单位类型", "行业类别",
+	}, label):
+		return UnitInformationRuleID, comparable(label)
+	default:
+		return "", ""
+	}
 }

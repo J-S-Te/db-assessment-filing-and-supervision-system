@@ -179,7 +179,7 @@ func TestLocalDateComparisonRequiresBothObjectsAndOneValuePerField(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			second := auditFixture(report, "报告.docx", tc.lines...)
 			results := Evaluate([]Document{first, second}, Unit{}, time.Now())
-			if result := results[2]; result.RuleID != "classification_date" || result.Status != tc.want {
+			if result := filingRuleResult(t, results, "classification_date"); result.RuleID != "classification_date" || result.Status != tc.want {
 				t.Fatalf("本地日期核对预期 %s，实际 %+v", tc.want, result)
 			}
 		})

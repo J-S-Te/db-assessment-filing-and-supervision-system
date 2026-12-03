@@ -42,7 +42,7 @@ func TestModelRequestBudgetConfiguration(t *testing.T) {
 // 返回值 无。已返回的终审和未再次审到的单件缺陷同时保留。
 func TestSummaryBudgetPreservesPrecedingProof(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{\"items\":[{\"ruleId\":\"system_and_unit\",\"status\":\"manual\",\"message\":\"主体名称待人工核实\",\"evidence\":[]}]}"}}]}`)
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{\"items\":[{\"ruleId\":\"unit_information\",\"status\":\"manual\",\"message\":\"主体名称待人工核实\",\"evidence\":[]}]}"}}]}`)
 	}))
 	defer server.Close()
 	model := newDeepSeek(defaultDeepSeekConfig(), "local-test")
@@ -65,7 +65,7 @@ func TestSummaryBudgetPreservesPrecedingProof(t *testing.T) {
 	if !slices.ContainsFunc(checks, func(check Result) bool {
 		return check.RuleID == prior.RuleID && check.Status == "fail" && slices.Contains(check.Evidence, prior.Evidence[0])
 	}) || !slices.ContainsFunc(checks, func(check Result) bool {
-		return check.RuleID == "system_and_unit" && check.Message == "主体名称待人工核实"
+		return check.RuleID == UnitInformationRuleID && check.Message == "主体名称待人工核实"
 	}) {
 		t.Fatalf("中断后丢失既有缺陷或已返回终审：%+v", checks)
 	}

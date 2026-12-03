@@ -71,7 +71,7 @@ func TestIncompleteComparisonContinuesToSummary(t *testing.T) {
 	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
 	batch, err := model.AssessWithCheckpoints(t.Context(), checkpointDocuments()[:2], Unit{}, nil, store)
 	if err != nil || len(batch.Checks) != len(Rules()) || summaryCalls.Load() == 0 ||
-		identityGroupCalls.Load() != 1 || identityRuleCalls.Load() != 4 {
+		identityGroupCalls.Load() != 1 || identityRuleCalls.Load() != 5 {
 		t.Fatalf("跨材料漏项后应补审并完成终审，整组 %d，单项 %d，终审 %d，结果 %d，错误 %v",
 			identityGroupCalls.Load(), identityRuleCalls.Load(), summaryCalls.Load(), len(batch.Checks), err)
 	}
@@ -116,8 +116,8 @@ func TestIncompleteSummaryGroupRetriesOnlyMissingRules(t *testing.T) {
 	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
 	files := []summaryFile{{Name: "合成备案表.doc", Category: form}, {Name: "合成定级报告.docx", Category: report}}
 	results, err := model.requestSummary(t.Context(), files, nil, Rules(), nil, Unit{}, store)
-	if err != nil || len(results) != len(Rules()) || numberCalls.Load() != 1 || separateCalls.Load() != 4 {
-		t.Fatalf("应保留已审编号并只补审其余四项，结果 %d，编号请求次数 %d，补审 %d，错误 %v",
+	if err != nil || len(results) != len(Rules()) || numberCalls.Load() != 1 || separateCalls.Load() != 5 {
+		t.Fatalf("应保留已审编号并只补审其余五项，结果 %d，编号请求次数 %d，补审 %d，错误 %v",
 			len(results), numberCalls.Load(), separateCalls.Load(), err)
 	}
 	for _, result := range results {
@@ -206,18 +206,18 @@ func TestCoverageDistinguishesSummaryAndUnapprovedTopology(t *testing.T) {
 func TestInvalidComparisonGroupResumesOnlyUnverifiedRules(t *testing.T) {
 	const scope = "synthetic-comparison"
 	group := ruleGroup{id: "identity", rules: []string{
-		"object_number", "system_and_unit", "classification_date",
+		"object_number", UnitInformationRuleID, "classification_date",
 	}}
 	rules := group.selectedRules()
 	object := Result{RuleID: "object_number", Status: "pass", Message: "编号已核对",
 		Evidence: []Evidence{{AttachmentID: "form", Location: "第 1 段", Quote: "备案编号：05201"}}}
 	unverifiedUnit := verifyBaseAIItem(aiItem{
-		RuleID: "system_and_unit", Status: "pass", Message: "名录单位一致",
+		RuleID: UnitInformationRuleID, Status: "pass", Message: "名录单位一致",
 	}, nil)
 	if unverifiedUnit.Message != invalidEvidenceMessage || len(unverifiedUnit.Evidence) != 0 {
 		t.Fatalf("无原文的模型通过结论应标记为无效证据：%+v", unverifiedUnit)
 	}
-	unit := Result{RuleID: "system_and_unit", Status: "pass", Message: "单位已核对",
+	unit := Result{RuleID: UnitInformationRuleID, Status: "pass", Message: "单位已核对",
 		Evidence: []Evidence{{AttachmentID: "form", Location: "第 2 段", Quote: "单位：合成公司"}}}
 	date := Result{RuleID: "classification_date", Status: "pass", Message: "日期已核对",
 		Evidence: []Evidence{{AttachmentID: "report", Location: "第 3 段", Quote: "定级日期：2026-11-30"}}}
@@ -258,7 +258,7 @@ func TestInvalidComparisonGroupResumesOnlyUnverifiedRules(t *testing.T) {
 		}
 	}
 	checks, err := assessSplittableGroup(t.Context(), group, rules, scope, store, true, assess)
-	want := []string{"identity", "system_and_unit", "classification_date", "classification_date"}
+	want := []string{"identity", UnitInformationRuleID, "classification_date", "classification_date"}
 	if err != nil || !reusableRuleChecks(checks, rules) || !slices.Equal(requested, want) {
 		t.Fatalf("再次续审只应补跑日期，实际模型请求 %v、结果 %+v、错误 %v", requested, checks, err)
 	}

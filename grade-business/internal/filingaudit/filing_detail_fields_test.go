@@ -21,8 +21,8 @@ func TestFilingDetailFieldsKeepMarkedAndFilledValues(t *testing.T) {
 	markup.WriteString(`</w:tbl><w:p><w:r><w:t>表六（1/1）数据摸底调查表</w:t></w:r></w:p><w:tbl>`)
 	writeObjectFieldRows(&markup, [][]string{
 		{"04数据安全责任部门", "合成信息中心", "05数据安全负责人", "合成负责人"},
-		{"10单位间数据流转情况", "数据来源单位1____合成来源部门___ 数据来源单位2 ____"},
-		{"", "数据流出单位1__合成接收部门__ 数据流出单位2___（可根据实际情况添加）"},
+		{"10单位间数据流转情况", "数据来源单位1____外部单位：合成来源机构___ 数据来源单位2 ____"},
+		{"", "数据流出单位1__合成接收机构（本单位以外）__ 数据流出单位2___（可根据实际情况添加）"},
 		{"11与其他数据处理者的交互情况", "□1对外提供给___ □2委托___处理 □3与___共同处理 ☑4无交互"},
 	})
 	markup.WriteString(`</w:tbl></w:body></w:document>`)
@@ -30,9 +30,8 @@ func TestFilingDetailFieldsKeepMarkedAndFilledValues(t *testing.T) {
 	doc := parseSyntheticFilingDocx(t, xml)
 	facts := filingDetailFacts(doc)
 	for field, want := range map[string][]string{
-		filingServiceScopeField: {"☑30地（市、区）内"}, filingServiceAudienceField: {"☑1单位内部人员"},
 		filingInterconnectionField:     {"☑3与本单位其他系统连接（合成系统）"},
-		filingInternalFlowField:        {"数据来源单位 合成来源部门", "数据流出单位 合成接收部门"},
+		filingInternalFlowField:        {"数据来源单位 外部单位：合成来源机构", "数据流出单位 合成接收机构（本单位以外）"},
 		filingExternalInteractionField: {"☑4无交互"},
 		filingDataDepartmentField:      {"合成信息中心"}, filingDataOfficerField: {"合成负责人"},
 	} {
@@ -54,8 +53,14 @@ func TestFilingDetailFieldsKeepMarkedAndFilledValues(t *testing.T) {
 		Message:  "备案表表二服务范围、服务对象仅见栏名，未见实填值及选中标记。",
 		Evidence: []aiCitation{formRef}}
 	got := verifiedAIItem(business, index)
-	if !strings.Contains(got.Message, "☑30") || !strings.Contains(got.Message, "☑1") || strings.Contains(got.Message, "未见实填") {
-		t.Fatalf("应从对应行恢复两个真实选项：%+v", got)
+	if !strings.Contains(got.Message, "地理服务范围已填写") ||
+		!strings.Contains(got.Message, "服务对象已填写") || strings.Contains(got.Message, "未见实填") {
+		t.Fatalf("应从两个实际选项格分别确认填写状态：%+v", got)
+	}
+	for _, selected := range []string{"☑30地（市、区）内", "☑1单位内部人员"} {
+		if !slices.ContainsFunc(got.Evidence, func(ref Evidence) bool { return strings.Contains(ref.Quote, selected) }) {
+			t.Errorf("缺少实际选项格的引用 %s：%+v", selected, got.Evidence)
+		}
 	}
 
 	reportDoc := Document{Kind: report, AttachmentID: "report-fixture", FileName: "合成定级报告.docx",
@@ -69,7 +74,7 @@ func TestFilingDetailFieldsKeepMarkedAndFilledValues(t *testing.T) {
 		Message:  responsibility + "\n待核实：表六第10项单位间数据流转、第11项与其他数据处理者交互栏未见填报。",
 		Findings: []aiFinding{{Kind: "defect", Field: "data_responsibility", Text: responsibility, Evidence: []aiCitation{reportRef}}}}
 	got = verifiedAIItem(data, index)
-	for _, expect := range []string{"合成信息中心", "合成负责人", "合成来源部门", "合成接收部门", "☑4无交互"} {
+	for _, expect := range []string{"合成信息中心", "合成负责人", "合成来源机构", "合成接收机构", "☑4无交互"} {
 		if got.Status == "fail" || !strings.Contains(got.Message, expect) || strings.Contains(got.Message, responsibility) {
 			t.Errorf("应使用同份备案表实填 %q，实际为 %+v", expect, got)
 		}

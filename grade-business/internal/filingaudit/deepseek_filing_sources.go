@@ -19,7 +19,8 @@ func filingSourceReferences(doc Document) []filingSourceReference {
 		fields := collect([]Document{doc})[form]
 		for _, field := range []struct{ key, rule string }{
 			{"object", filingObjectField}, {filingCurrentCount, filingObjectField}, {filingTotalCount, filingObjectField},
-			{"district_code", "system_and_unit"}, {"relation", "system_and_unit"},
+			{"unit", UnitInformationRuleID}, {"credit", UnitInformationRuleID},
+			{"district_code", UnitInformationRuleID}, {"relation", UnitInformationRuleID},
 			{"classification_date", "classification_date"}, {"form_filled_date", "classification_date"},
 			{"cloud", "filing_certificate"}, {"bigdata", "filing_certificate"},
 		} {
@@ -28,13 +29,16 @@ func filingSourceReferences(doc Document) []filingSourceReference {
 		}
 		names, _ := filingTableTwoNames(doc)
 		_, evidence := valuesFor(names, strings.TrimSpace)
-		refs = appendFilingReferences(refs, "system_and_unit", evidence)
+		refs = appendFilingReferences(refs, SystemInformationRuleID, evidence)
 		var serialRefs []Evidence
 		for _, row := range filingNumberRows(doc) {
 			serialRefs = append(serialRefs, filingNumberEvidence(doc, row[1:])...)
 		}
 		refs = appendFilingReferences(refs, filingObjectField, serialRefs)
-		refs = appendFilingReferences(refs, "business_description", serviceAudienceEvidence(doc))
+		for _, field := range []string{filingServiceScopeField, filingServiceAudienceField} {
+			presence := filingServicePresenceOutcome(doc, nil, field)
+			refs = appendFilingReferences(refs, "business_description", presence.Evidence)
+		}
 		details := filingDetailFacts(doc)
 		for _, spec := range filingDetailLabels {
 			rule := "business_description"
@@ -53,7 +57,7 @@ func filingSourceReferences(doc Document) []filingSourceReference {
 	}
 	if doc.Kind == report {
 		_, evidence := valuesFor(reportConclusionNames(doc), strings.TrimSpace)
-		refs = appendFilingReferences(refs, "system_and_unit", evidence)
+		refs = appendFilingReferences(refs, SystemInformationRuleID, evidence)
 	}
 	if doc.Kind == form || doc.Kind == report {
 		refs = appendFilingReferences(refs, "responsible_person", responsibilityContactEvidence(doc))
@@ -81,7 +85,7 @@ func filingReferenceSource(doc Document, reference filingSourceReference) prepar
 	source := aiSource(0, doc, ref.Location)
 	source.Prompt.Text, source.Prompt.RuleID = maskPersonalData(ref.Quote), reference.rule
 	source.Ref = ref
-	if reference.rule == "system_and_unit" || reference.rule == filingObjectField {
+	if reference.rule == SystemInformationRuleID || reference.rule == UnitInformationRuleID || reference.rule == filingObjectField {
 		for _, line := range doc.Lines {
 			if line.Location == ref.Location {
 				source.Prompt.Structure = line.Structure

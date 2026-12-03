@@ -125,7 +125,7 @@ func preserveMergedTopology(merged *Result, model Result) {
 		case topologyCheckedFinding(finding):
 			label = "【已核对】"
 			merged.Evidence = appendUniqueTopologyEvidence(merged.Evidence, topologyComparisonEvidence(finding.Evidence)...)
-		case strings.HasPrefix(finding.Field, "topology_asset_") && finding.Kind == "defect":
+		case isTopologyAssetComparisonField(finding.Field) && finding.Kind == "defect":
 			refs := pairedTopologyAssetEvidence(finding.Evidence, finding.Subject)
 			if len(refs) == 0 {
 				continue
@@ -178,8 +178,8 @@ func preserveMergedTopology(merged *Result, model Result) {
 // 参数 finding 为逐条核验的审核事项。
 // 返回值 已核对具体拓扑关系且有双边原件引文时为真。
 func topologyCheckedFinding(finding reviewFinding) bool {
-	return finding.Kind == "checked" && (strings.HasPrefix(finding.Field, "topology_") ||
-		strings.Contains(finding.Text, "拓扑")) && len(topologyComparisonEvidence(finding.Evidence)) != 0
+	return finding.Kind == "checked" && isTopologyAssetComparisonField(finding.Field) &&
+		len(topologyComparisonEvidence(finding.Evidence)) != 0
 }
 
 // topologyComparisonEvidence 用途为按实际材料归属配对有用的完整图像观察与正文。
@@ -210,17 +210,17 @@ func topologyComparisonEvidence(refs []Evidence) []Evidence {
 
 // specificTopologyReview 用途为识别图像可用性之外的具体拓扑待核情况。
 // 参数 field、line 为结构化审核字段及原审核说明。
-// 返回值 需要核对具体数量、边界、连线等原有事项时为真。
+// 返回值 需要核对具体资产名称或数量等原文事项时为真。
 func specificTopologyReview(field, line string) bool {
 	if topologyStatusLine(line) || staleTopologyNotice(line) || skipIssueLine(line) {
 		return false
 	}
-	if strings.HasPrefix(field, "topology_") && field != "topology_availability" {
-		return true
+	if strings.HasPrefix(field, "topology_") {
+		return isTopologyAssetComparisonField(field)
 	}
 	return strings.Contains(line, "拓扑") &&
 		containsOne(line, []string{"待核", "需核", "人工复核", "标注不清", "无法确认", "无法辨认"}) &&
-		containsOne(line, []string{"数量", "台数", "边界", "连线", "节点", "分区", "资产位置", "定级范围"})
+		containsOne(line, []string{"数量", "台数", "资产名称", "设备名称"})
 }
 
 // appendUniqueTopologyEvidence 用途为合并图文核对出处并保留原先的显示顺序。

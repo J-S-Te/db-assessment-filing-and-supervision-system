@@ -97,13 +97,15 @@ func comparisonSourceContains(ref Evidence) func(preparedSource) bool {
 	}
 }
 
-// comparisonEvidenceFields 用途 指定现有两条失证规则需要优先保留的已解析字段。
+// comparisonEvidenceFields 用途 指定当前规则需要优先保留的已解析字段。
 // 参数 rule 为当前请求的正式规则编号。
 // 返回值 已有字段标识，不涉及补充取证的规则返回空。
 func comparisonEvidenceFields(rule string) []string {
 	switch rule {
-	case "system_and_unit":
-		return []string{"system", "unit", "credit"}
+	case SystemInformationRuleID:
+		return []string{"system"}
+	case UnitInformationRuleID:
+		return []string{"unit", "credit", "district_code", "relation"}
 	case "classification_date":
 		return []string{"classification_date", "commission_date", "form_filled_date", "system", "object"}
 	default:

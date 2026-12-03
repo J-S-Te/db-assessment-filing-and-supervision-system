@@ -18,10 +18,10 @@ func TestScopedTopologyCoverageSurvivesPartialBatch(t *testing.T) {
 		Location: location + " · assets 图像区域 (0,0 20×20)", Data: []byte("first")}
 	missing := Image{Approved: true, Topology: true, RuleID: "assets", Location: otherLocation, Data: []byte("second")}
 	reportDoc.Images = []Image{image, missing}
-	reportDoc.LocalTopologyText = []TopologyText{{Location: location, Text: "核心区"},
-		{Location: otherLocation, Text: "接入区"}}
+	reportDoc.LocalTopologyText = []TopologyText{{Location: location, Text: "核心交换机"},
+		{Location: otherLocation, Text: "接入路由器"}}
 	observed := imageObservationSource(reportDoc, image, 0,
-		visualObservation{Status: topologyObserved, Value: "核心交换机位于核心区"})
+		visualObservation{Status: topologyObserved, Value: "图中标有核心交换机 2 台"})
 	partial := imageObservationSource(reportDoc, missing, 1,
 		visualObservation{Status: topologyPartial, Value: "OCR 补读标签"})
 	result := attachTopologyReview(reportDoc, []Result{{RuleID: "assets", Status: "manual"}},
@@ -67,7 +67,7 @@ func TestTopologyExactObservationDoesNotCreateLocationGap(t *testing.T) {
 	file, _ := topologyStaleReviewFixture()
 	doc := file.doc
 	observed := imageObservationSource(doc, doc.Images[0], 0,
-		visualObservation{Status: topologyObserved, Value: "核心交换机位于核心区"})
+		visualObservation{Status: topologyObserved, Value: "图中标有核心交换机 2 台"})
 	result := attachTopologyReview(doc, []Result{{RuleID: "assets", Status: "pass"}},
 		[]preparedSource{*observed}, topologyObserved)[0]
 	if result.TopologyStatus != topologyObserved || len(result.Evidence) != 1 || result.Evidence[0].Kind != "image" {
@@ -75,8 +75,8 @@ func TestTopologyExactObservationDoesNotCreateLocationGap(t *testing.T) {
 	}
 }
 
-// TestTopologyIssuesShareOnlyTheSameInspection 验证同区域图像可用性待办只出现一次并保留独立事项。
-// 参数 t 为包含实际图像缺口、独立设备数量和已比较结论的合成测试上下文。
+// TestTopologyIssuesShareOnlyTheSameInspection 用途 验证读取历史拓扑结果时沿用原有独立事项和问题标识。
+// 参数 t 为带有旧分区检查和实际图像缺口的合成历史结果测试上下文。
 // 返回值 无。
 func TestTopologyIssuesShareOnlyTheSameInspection(t *testing.T) {
 	const base = "第 11 段 · 内嵌图像 topology.png"
@@ -119,25 +119,27 @@ func TestTopologySummaryRetainsScopedComparisonAndUnresolvedCount(t *testing.T) 
 	other := Document{AttachmentID: "other", FileName: "补充报告.docx", ScopeID: report, Kind: report}
 	otherText := other.evidenceAt("第 8 段", "另一份报告的资产")
 	image := first.Evidence[0]
-	text := file.doc.evidenceAt("第 8 段", "核心交换机位于核心区")
-	const compared = "【已核对】R02 拓扑图与第 8 段均将核心交换机列在核心区。"
+	image.Quote = "图中标有核心交换机"
+	text := file.doc.evidenceAt("第 8 段", "网络拓扑描述标有核心交换机")
+	const compared = "【已核对】R02 拓扑图与第 8 段均标有核心交换机。"
 	const count = "【待核实】拓扑图接入交换机数量标注不清。"
 	first.Message = compared + "\n" + count
-	first.Evidence = append(first.Evidence, text, otherText)
+	first.Evidence = []Evidence{image, text, otherText}
 	first.findings = []reviewFinding{
-		{Kind: "checked", Code: "R02", Field: "topology_asset_location", Text: strings.TrimPrefix(compared, "【已核对】"),
-			Evidence: []Evidence{image, text}},
-		{Kind: "pending", Code: "R02", Field: "topology_asset_count", Text: count, Evidence: []Evidence{image, text}},
+		{Kind: "checked", Code: "R02", Field: topologyAssetIdentityField, Subject: "核心交换机",
+			Text: strings.TrimPrefix(compared, "【已核对】"), Evidence: []Evidence{image, text}},
+		{Kind: "pending", Code: "R02", Field: topologyAssetCountField, Subject: "接入交换机",
+			Text: count, Evidence: []Evidence{image, text}},
 	}
 	pending := reviewedDocument{doc: other, checks: []Result{{RuleID: "assets", Status: "manual", TopologyStatus: topologyPending}}}
 	final := []Result{{RuleID: "assets", Status: "pass", Message: "资产表已有正文。"}}
 	preserveTopologyReviews(final, []reviewedDocument{file, pending})
-	local := []Result{{RuleID: "assets", Status: "fail", Message: "设备型号未填写。",
-		Evidence: []Evidence{file.doc.evidenceAt("第 7 段", "设备型号：空白")}}}
+	local := []Result{{RuleID: "assets", Status: "fail", Message: "云计算采用情况未填写。",
+		Evidence: []Evidence{file.doc.evidenceAt("第 7 段", "云计算采用情况：空白")}}}
 	merged := MergeLocalChecks(final, local)
 	if got := merged[0]; got.Status != "manual" || got.TopologyStatus != topologyPartial ||
 		!strings.Contains(got.Message, compared) || !strings.Contains(got.Message, count) ||
-		strings.Contains(got.Message, "设备型号未填写") ||
+		strings.Contains(got.Message, "云计算采用情况未填写") ||
 		!slices.Contains(got.Evidence, text) || !slices.Contains(got.Evidence, image) ||
 		slices.Contains(got.Evidence, otherText) ||
 		!slices.ContainsFunc(AuditIssues(merged, nil), func(issue Issue) bool {
@@ -154,9 +156,10 @@ func TestTopologyDistinctFindingsShareEvidence(t *testing.T) {
 	file, _ := topologyStaleReviewFixture()
 	photo := file.checks[0].Evidence
 	first := reviewFinding{Kind: "pending", Code: "R02", Field: "topology_asset_count",
-		Subject: "管理平台", Place: photo[0].Location,
+		Subject: "核心交换机", Place: photo[0].Location,
 		Text: "核心交换机数量无法辨认。", Evidence: photo}
 	second := first
+	second.Subject = "接入交换机"
 	second.Text = "接入交换机数量无法辨认。"
 	next := mergeReviewFindings([]reviewFinding{first}, []reviewFinding{second, first})
 	if len(next) != 2 || next[0].Text != first.Text || next[1].Text != second.Text {
@@ -214,8 +217,8 @@ func TestTopologyScopedWaitExpiresWhileAnotherReportIsPending(t *testing.T) {
 // 返回值 无。
 func TestVerifiedTopologyFindingRequiresScopedImageAndText(t *testing.T) {
 	doc, image := topologyRefocusInput()
-	const visual = "核心交换机在业务区"
-	const written = "正文记载核心交换机在业务区"
+	const visual = "图中标有核心交换机"
+	const written = "网络拓扑描述记载核心交换机"
 	for _, scenario := range []struct {
 		name, visualStatus string
 		otherScope, want   bool
@@ -236,8 +239,8 @@ func TestVerifiedTopologyFindingRequiresScopedImageAndText(t *testing.T) {
 			refs := []aiCitation{{SourceID: observed.Prompt.ID, Quote: visual},
 				{SourceID: text.Prompt.ID, Quote: written}}
 			item := aiItem{RuleID: "assets", Status: "manual", Message: "另外的设备数量待核。",
-				Findings: []aiFinding{{Kind: "checked", Field: "topology_asset_location", Code: "R02",
-					Subject: "核心交换机", Text: "拓扑图和正文均将核心交换机列在业务区。", Evidence: refs}}}
+				Findings: []aiFinding{{Kind: "checked", Field: topologyAssetIdentityField, Code: "R02",
+					Subject: "核心交换机", Text: "拓扑图和正文均记载资产名称核心交换机。", Evidence: refs}}}
 			result := verifiedAIItem(item, map[string]preparedSource{observed.Prompt.ID: *observed, text.Prompt.ID: text})
 			if got := len(result.findings) == 1 && result.findings[0].Kind == "checked"; got != scenario.want {
 				t.Fatalf("已核对拓扑只应来自同一范围的完整图像和正文：%+v", result.findings)

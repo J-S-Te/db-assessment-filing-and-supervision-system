@@ -25,12 +25,12 @@ type auditInput struct {
 }
 
 var evaluateRules = [...]func(*evaluation, auditInput){
-	evaluateObjectNumber, evaluateSystemAndUnit, evaluateDates, evaluateSeals,
+	evaluateObjectNumber, evaluateSystemInformation, evaluateUnitInformation, evaluateDates, evaluateSeals,
 	evaluateResponsiblePerson, evaluateLevels, evaluateAssets, evaluateBusiness,
 	evaluateCarriedData, evaluateResponsibleEntity, evaluateCertificate,
 }
 
-// Evaluate 根据正文和可信名录按原表顺序返回 11 项确定性结论。
+// Evaluate 根据正文和可信名录按规则目录顺序返回确定性结论。
 // 参数 docs 为实际备案材料，unit 为关联名录，asOf 为本次执行日期。
 // 返回值 每项的状态、理由及真实原文依据。
 func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
@@ -41,6 +41,7 @@ func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
 // 参数 docs 为备案原件，unit 为名录，asOf 为核对日期，rules 为本轮待核规则。
 // 返回值 每项的状态、理由及原件依据。
 func evaluateSelectedRules(docs []Document, unit Unit, asOf time.Time, rules []Rule) []Result {
+	docs = suppressIndustryRemarksForModel(FilingReviewMaterials(docs))
 	data := auditInput{collect(docs), unit, asOf, docs}
 	results := make([]Result, 0, len(rules))
 	ambiguous := hasAmbiguousObjectNumbers(docs)
@@ -69,6 +70,7 @@ func evaluateSelectedRules(docs []Document, unit Unit, asOf time.Time, rules []R
 		results = append(results, result)
 	}
 	preserveFilingFormFindings(results, docs)
+	applyIndustrySelectionFindings(results, docs)
 	preserveUnsentTopologies(results, docs)
 	return results
 }
@@ -158,6 +160,7 @@ func evaluateObjectNumber(out *evaluation, in auditInput) {
 	for _, doc := range in.docs {
 		if doc.Kind == form {
 			evaluateFilingNumber(out, doc)
+			checkUnstructuredCurrentCount(out, doc)
 		}
 	}
 	if formFields == nil {
@@ -215,13 +218,28 @@ func checkCumulativeObjectCount(out *evaluation, current, total []string) {
 	}
 }
 
-// evaluateSystemAndUnit 用途 核对名称、信用代码、隶属关系和表一 05 的代码位数。
+// evaluateSystemInformation 用途 核对系统名称及定级结论表的名称实填值。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
-func evaluateSystemAndUnit(out *evaluation, in auditInput) {
+func evaluateSystemInformation(out *evaluation, in auditInput) {
+	out.compare("系统名称", true, comparable, in.entries[form]["system"], in.entries[report]["system"])
+	for _, doc := range in.docs {
+		if doc.Kind != report {
+			continue
+		}
+		if anchor := identityReportAnchor(doc); anchor.Location != "" && len(reportConclusionNames(doc)) == 0 {
+			out.Manual = append(out.Manual, "定级报告 R14 结论表的定级对象名称实填格空白或不可读")
+			out.addEvidence(anchor)
+		}
+	}
+}
+
+// evaluateUnitInformation 用途 核对同一角色的单位名称、名录信息及表一格式和勾选。
+// 参数 out、in 为结论及材料事实。
+// 返回值 无。
+func evaluateUnitInformation(out *evaluation, in auditInput) {
 	a, b := in.entries[form], in.entries[report]
 	out.compare("单位名称", true, comparable, a["unit"], b["unit"])
-	out.compare("系统名称", true, comparable, a["system"], b["system"])
 	out.matchDirectory("单位名称", a["unit"], in.unit.Name, comparable)
 	out.matchDirectory("统一社会信用代码", a["credit"], in.unit.Code, codeValue)
 	districtCodeCheck(out, a["district_code"])
@@ -390,16 +408,22 @@ func evaluateLevels(out *evaluation, in auditInput) {
 	}
 }
 
-// evaluateAssets 比对可提取的资产和拓扑节点，图形需要人工核对。
+// evaluateAssets 用途 保留拓扑资产和网络拓扑描述的候选证据，未经原图观察时等待图文核验。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateAssets(out *evaluation, in auditInput) {
-	out.require("备案表网络性质", in.entries[form]["network"])
-	out.require("定级报告网络边界", in.entries[report]["boundary"])
-	out.compare("资产清单与拓扑节点", false, listValue, in.entries[report]["assets"], in.entries[report]["topology"])
+	for _, doc := range in.docs {
+		if doc.Kind != report {
+			continue
+		}
+		for _, item := range topologyAssetTextSources(doc, 0) {
+			out.addEvidence(item.Ref)
+		}
+	}
+	out.Manual = append(out.Manual, "请核对网络拓扑图与同对象的网络拓扑描述中的资产名称和数量")
 }
 
-// evaluateCarriedData 用途 对齐数据类型、本单位内部流转及外部处理者交互。
+// evaluateCarriedData 用途 对齐数据类型并分别核对表六外部单位流转与外部处理者交互。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateCarriedData(out *evaluation, in auditInput) {
@@ -417,18 +441,17 @@ func evaluateCarriedData(out *evaluation, in auditInput) {
 		return
 	}
 	out.compare("定级报告与备案表表六的承载数据", false, listValue, a["data"], b["data"])
+	var hasExternalFlow bool
 	for _, fields := range formDetails {
-		for _, key := range []string{filingInternalFlowField, filingExternalInteractionField, filingDataDepartmentField, filingDataOfficerField} {
+		hasExternalFlow = hasExternalFlow || len(fields[filingInternalFlowField]) > 0
+		for _, key := range []string{
+			filingInternalFlowField, filingExternalInteractionField, filingDataDepartmentField, filingDataOfficerField,
+		} {
 			out.read(fields[key], strings.TrimSpace)
 		}
 	}
-	if len(formDetails) == 1 && (len(formDetails[0][filingInternalFlowField])+len(formDetails[0][filingExternalInteractionField]) > 0) {
-		return
-	}
-	out.compare("本单位内部数据流转", true, yesNo, a["sharing"], b["sharing"])
-	uses := out.read(a["sharing"], yesNo)
-	if slices.Contains(uses, "yes") || len(a["recipient"])+len(b["recipient"]) > 0 {
-		out.compare("数据流转对象", false, recipientValue, a["recipient"], b["recipient"])
+	if !hasExternalFlow && len(b["sharing"])+len(b["recipient"]) > 0 {
+		out.Manual = append(out.Manual, "请核对表六第 10 项数据流转对象的外部单位归属")
 	}
 }
 
@@ -438,7 +461,6 @@ func evaluateCarriedData(out *evaluation, in auditInput) {
 func evaluateResponsibleEntity(out *evaluation, in auditInput) {
 	a, b := in.entries[form], in.entries[report]
 	out.compare("责任主体与备案单位", true, comparable, a["unit"], b["responsible"])
-	out.compare("备案表与定级报告系统名称", true, comparable, a["system"], b["system"])
 	if len(b["commission_date"]) != 0 {
 		out.compare("投入运行时间", true, dateValue, a["commission_date"], b["commission_date"])
 	}
@@ -606,14 +628,4 @@ func listValue(text string) string {
 	}
 	slices.Sort(flat)
 	return strings.Join(slices.Compact(flat), "|")
-}
-
-// recipientValue 排除仅用数字占位的流转对象。
-// 参数 text 为数据流转对象原文。
-// 返回值 文本对象标识，不能核实时为空。
-func recipientValue(text string) string {
-	if _, err := strconv.Atoi(strings.TrimSpace(text)); err == nil {
-		return ""
-	}
-	return listValue(text)
 }

@@ -2,12 +2,64 @@ package filingaudit
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// TestEvaluateFilingRules 核对真实材料片段可生成 11 项且引用实际原文。
+// TestEvaluateSystemAndUnitIndependently 用途 验证系统名称和单位字段各自生成结论及原文。
+// 参数 t 为包含主材料、名录和原文归属断言的测试上下文。
+// 返回值 无。
+func TestEvaluateSystemAndUnitIndependently(t *testing.T) {
+	const systemRule, unitRule = "system_information", "unit_information"
+	for _, tc := range []struct {
+		name, reportName, directoryCode, wantSystem, wantUnit string
+	}{
+		{"系统一致但信用代码不符", "合成系统", "TEST-OTHER", "pass", "fail"},
+		{"单位信息一致但系统不同", "不同系统", "TEST-CREDIT", "fail", "pass"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docs := []Document{
+				auditFixture(form, "备案表.docx", "系统名称：合成系统", "单位名称：合成单位",
+					"统一社会信用代码：TEST-CREDIT", "行政区划代码：0576",
+					"隶属关系：□1中央 □2省 □3地 ☑4县 □9其他"),
+				auditFixture(report, "定级报告.docx", "定级对象名称："+tc.reportName, "单位名称：合成单位"),
+			}
+			results := Evaluate(docs, Unit{Name: "合成单位", Code: tc.directoryCode}, time.Time{})
+			system := filingRuleResult(t, results, systemRule)
+			unit := filingRuleResult(t, results, unitRule)
+			if system.Status != tc.wantSystem || unit.Status != tc.wantUnit {
+				t.Fatalf("系统与单位的状态 %s/%s，期望 %s/%s", system.Status, unit.Status, tc.wantSystem, tc.wantUnit)
+			}
+			if len(system.Evidence) != 2 || slices.ContainsFunc(system.Evidence, func(ref Evidence) bool {
+				return strings.Contains(ref.Quote, "单位名称") || strings.Contains(ref.Quote, "信用代码")
+			}) || slices.ContainsFunc(unit.Evidence, func(ref Evidence) bool {
+				return strings.Contains(ref.Quote, "系统名称") || strings.Contains(ref.Quote, "定级对象名称")
+			}) || !slices.ContainsFunc(unit.Evidence, func(ref Evidence) bool {
+				return strings.Contains(ref.Quote, "0576")
+			}) {
+				t.Fatalf("系统与单位应分别保留各自字段的原文：系统 %+v，单位 %+v", system.Evidence, unit.Evidence)
+			}
+		})
+	}
+}
+
+// filingRuleResult 用途 按稳定规则标识读取某条测试结论。
+// 参数 t 为测试上下文，results 为当次审核结果，rule 为目标规则标识。
+// 返回值 找到的独立规则结论，规则缺失时终止当前测试。
+func filingRuleResult(t *testing.T, results []Result, rule string) Result {
+	t.Helper()
+	for _, result := range results {
+		if result.RuleID == rule {
+			return result
+		}
+	}
+	t.Fatalf("缺少独立审核规则 %s", rule)
+	return Result{}
+}
+
+// TestEvaluateFilingRules 核对真实材料片段可生成 12 项且引用实际原文。
 // 参数 t 提供无个人信息的合成材料和断言。
 // 返回值 无。
 func TestEvaluateFilingRules(t *testing.T) {
@@ -34,13 +86,13 @@ func TestEvaluateFilingRules(t *testing.T) {
 	if !reflect.DeepEqual(got, Evaluate(docs[:2], unit, asOf)) {
 		t.Error("额外附件不应改变本地审核结论或证据")
 	}
-	if len(got) != 11 {
+	if len(got) != 12 {
 		t.Fatalf("规则数为 %d", len(got))
 	}
 	expected := map[string]string{
-		"object_number": "manual", "system_and_unit": "pass", "classification_date": "pass",
+		"object_number": "manual", SystemInformationRuleID: "pass", UnitInformationRuleID: "pass", "classification_date": "pass",
 		"seals": "fail", "responsible_person": "manual", "protection_level": "manual",
-		"assets": "manual", "business_description": "pass", "carried_data": "fail",
+		"assets": "manual", "business_description": "pass", "carried_data": "manual",
 		"responsible_entity": "manual", "filing_certificate": "not_applicable",
 	}
 	for _, row := range got {
@@ -53,8 +105,10 @@ func TestEvaluateFilingRules(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(got[8].Message, "流转") || len(got[8].Evidence) < 2 {
-		t.Fatal("数据流转冲突缺少具体问题和两侧证据")
+	data := filingRuleResult(t, got, "carried_data")
+	if !strings.Contains(data.Message, "外部单位归属") || len(data.Evidence) < 2 ||
+		strings.Contains(data.Message, "不一致") {
+		t.Fatal("泛化的有无流转不能代替第 10 项外部单位核验")
 	}
 }
 
@@ -69,6 +123,8 @@ func TestEvaluateObjectCountScopes(t *testing.T) {
 			"manual", "累计总数待人工核实"},
 		{"累计数不能少于本次数", "14. 本次备案的定级对象数量：2 个\n15. 定级对象总数（含本次备案）：1 个",
 			"fail", "累计总数小于本次备案的定级对象数量"},
+		{"本次数量必须为一", "14. 本次备案的定级对象数量：2 个\n15. 定级对象总数（含本次备案）：3 个",
+			"fail", "本次备案的定级对象总数必须为 1"},
 		{"累计数不能代替本次数", "定级对象总数：3 个",
 			"manual", "未提取到表一 14 本次备案的定级对象数量"},
 	} {

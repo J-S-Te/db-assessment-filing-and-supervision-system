@@ -32,7 +32,7 @@ func TestDateFindingCannotDescribeUnsentReport(t *testing.T) {
 		{"已有两份原件", "classification_date", map[string]preparedSource{
 			formSource.Prompt.ID: formSource, reportSource.Prompt.ID: reportSource,
 		}, reportCitation, true},
-		{"其他规则不受日期条件影响", "system_and_unit", map[string]preparedSource{
+		{"其他规则不受日期条件影响", UnitInformationRuleID, map[string]preparedSource{
 			formSource.Prompt.ID: formSource,
 		}, formCitation, true},
 	}

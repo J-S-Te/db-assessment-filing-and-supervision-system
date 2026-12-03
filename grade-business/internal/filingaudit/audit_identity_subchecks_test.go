@@ -25,7 +25,7 @@ func TestPlannedCreditMismatchStaysInSystemAndUnit(t *testing.T) {
 			date := formDateSubcheck(doc)
 			checks := []Result{
 				{RuleID: "classification_date", Status: "pass", Message: "【已核对】两项日期已读取。", Evidence: date.Evidence},
-				{RuleID: identityRuleID, Status: "pass", Message: "单位信息已读取。"},
+				{RuleID: UnitInformationRuleID, Status: "pass", Message: "单位信息已读取。"},
 			}
 			ApplyProvenDateSubchecks(checks, plan, []Document{doc})
 			ApplyProvenFieldSubchecks(checks, plan)
@@ -35,12 +35,12 @@ func TestPlannedCreditMismatchStaysInSystemAndUnit(t *testing.T) {
 				t.Fatalf("定级时间错误纳入了非日期证据或结论：%+v", checks[0])
 			}
 			if !slices.ContainsFunc(issues, func(issue Issue) bool {
-				return issue.Field == credit.Key && issue.RuleID == identityRuleID &&
+				return issue.Field == credit.Key && issue.RuleID == UnitInformationRuleID &&
 					issue.Status == "confirmed" && slices.Equal(issue.Evidence, credit.Evidence)
 			}) || slices.ContainsFunc(issues, func(issue Issue) bool {
-				return issue.Field == credit.Key && issue.RuleID != identityRuleID
+				return issue.Field == credit.Key && issue.RuleID != UnitInformationRuleID
 			}) {
-				t.Fatalf("信用代码缺陷应当仅发布到系统信息和单位信息：%+v", issues)
+				t.Fatalf("信用代码缺陷应当仅发布到单位信息：%+v", issues)
 			}
 		})
 	}
@@ -56,7 +56,7 @@ func TestIdentityCoverageKeepsKnownAndMissingFieldsSeparate(t *testing.T) {
 		{"05", "行政区划代码", "0576"},
 		{"11", "隶属关系", "□01中央 ☑02省 □03地 □04县 □09其他"},
 	}, "合成系统")
-	checks := []Result{{RuleID: "system_and_unit", Status: "pass",
+	checks := []Result{{RuleID: UnitInformationRuleID, Status: "pass",
 		Evidence: []Evidence{doc.evidenceAt("第 4 段", "合成单位")}}}
 	coverage := AuditCoverage([]Document{doc}, BatchResult{}, checks, true)
 	AttachWordEvidenceAnchors([]Document{doc}, nil, coverage, nil)

@@ -52,6 +52,7 @@ const totalDuration = computed(() => precheckTotalDuration(latest.value, timeSin
 const resumeWaitDuration = computed(() => precheckResumeWaitDuration(latest.value, timeSinceObservation.value))
 const ruleCounts = computed(() => latest.value?.recommendation?.ruleCounts)
 const ruleTotal = computed(() => Object.values(ruleCounts.value ?? {}).reduce((sum, count) => sum + count, 0))
+const ruleTitles = computed(() => new Map(latest.value?.coverage?.ruleExecutions?.map(rule => [rule.ruleId, rule.title])))
 const stageTimes = computed(() => {
   const durations = latest.value?.stageDurationsMs
   if (latest.value?.stale || !durations) return []
@@ -410,6 +411,7 @@ onBeforeUnmount(() => {
               <summary>{{ list.title }} · {{ list.items?.length }} 项</summary>
               <ol class="precheck-issue-list">
                 <li v-for="issue in list.items" :key="issue.issueId">
+                  <strong v-if="issue.ruleId && ruleTitles.get(issue.ruleId)">{{ ruleTitles.get(issue.ruleId) }} · </strong>
                   <span>{{ issue.message }}</span>
                   <template v-if="issue.place"> · {{ issue.place }}</template>
                   <ul v-if="issue.evidence?.length" class="precheck-issue-evidence">
@@ -445,7 +447,7 @@ onBeforeUnmount(() => {
             </details>
             <small>备案审核结果以监管员复核为准。</small>
           </section>
-          <p v-if="!latest.checks?.length" class="hint-row">请重新发起预审以获取 11 项内容规则结论。</p>
+          <p v-if="!latest.checks?.length" class="hint-row">请重新发起预审以获取逐项审核结论。</p>
         </template>
       </template>
       <RouterLink v-if="reviewLink" class="button neutral small review-link" :to="reviewLink">进入材料审阅</RouterLink>

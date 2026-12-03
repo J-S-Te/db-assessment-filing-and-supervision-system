@@ -72,8 +72,33 @@ func TestLegacyRecommendationKeepsRuleHints(t *testing.T) {
 	}
 }
 
+// TestLegacyIdentityRecommendationKeepsCombinedResult 用途 验证历史合并规则仍按原审核目录计数。
+// 参数 t 为带合并规则的历史预审结果测试上下文。
+// 返回值 无。
+func TestLegacyIdentityRecommendationKeepsCombinedResult(t *testing.T) {
+	ids := []string{
+		"object_number", "system_and_unit", "classification_date", "seals", "responsible_person",
+		"protection_level", "assets", "business_description", "carried_data", "responsible_entity",
+		"filing_certificate",
+	}
+	job := Job{Status: "succeeded", Source: "deepseek", Coverage: &filingaudit.Coverage{Status: "complete"}}
+	for _, id := range ids {
+		status := "pass"
+		if id == "system_and_unit" {
+			status = "fail"
+		}
+		job.Checks = append(job.Checks, filingaudit.Result{RuleID: id, Status: status})
+	}
+	got := recommendReview(job)
+	if got == nil || got.Action != "correct" || got.Incomplete ||
+		got.RuleCounts.Verified != len(ids) || got.RuleCounts.WithoutResult != 0 ||
+		!slices.Equal(got.FailedChecks, []string{"系统信息和单位信息"}) {
+		t.Fatalf("历史结果应在合并规则中计一次，保留原判定：%+v", got)
+	}
+}
+
 // TestRecommendationUsesRuleExecution 用途 防止证据未核实的规则被计为通过。
-// 参数 t 为 11 条规则及执行状态的测试上下文。
+// 参数 t 为当前规则目录及执行状态的测试上下文。
 // 返回值 无。
 func TestRecommendationUsesRuleExecution(t *testing.T) {
 	coverage := &filingaudit.Coverage{Status: "complete"}
@@ -89,7 +114,8 @@ func TestRecommendationUsesRuleExecution(t *testing.T) {
 		})
 	}
 	got := recommendReview(Job{Status: "succeeded", Source: "deepseek", Coverage: coverage, Checks: results})
-	if got == nil || got.Action != "manual_review" || got.RuleCounts.Verified != 10 || got.RuleCounts.Pending != 1 {
+	if got == nil || got.Action != "manual_review" ||
+		got.RuleCounts.Verified != len(results)-1 || got.RuleCounts.Pending != 1 {
 		t.Fatalf("证据不足应列为待复核，实际 %+v", got)
 	}
 }
@@ -103,8 +129,10 @@ func TestCompletedPrecheckRecommendation(t *testing.T) {
 		all = append(all, filingaudit.Result{RuleID: rule.ID, Status: "pass"})
 	}
 	doubt := slices.Clone(all)
-	doubt[3].Status = "fail"
-	doubt[4].Status = "manual"
+	seal := slices.IndexFunc(doubt, func(result filingaudit.Result) bool { return result.RuleID == "seals" })
+	person := slices.IndexFunc(doubt, func(result filingaudit.Result) bool { return result.RuleID == "responsible_person" })
+	doubt[seal].Status = "fail"
+	doubt[person].Status = "manual"
 	cases := []struct {
 		name   string
 		job    Job
@@ -114,7 +142,7 @@ func TestCompletedPrecheckRecommendation(t *testing.T) {
 		{"缺件优先补正", Job{Status: "succeeded", Checks: all,
 			Findings: []Finding{{RuleID: "configured.1.missing", Message: "缺少补充说明"}}}, "correct", "补充说明"},
 		{"不通过优先补正", Job{Status: "succeeded", Checks: doubt}, "correct", "报告用章"},
-		{"证据不足人工复核", Job{Status: "succeeded", Checks: slices.Delete(slices.Clone(doubt), 3, 4)},
+		{"证据不足人工复核", Job{Status: "succeeded", Checks: slices.Delete(slices.Clone(doubt), seal, seal+1)},
 			"manual_review", "主管人员"},
 		{"材料齐全且全部通过", Job{Status: "succeeded", Checks: all,
 			Coverage: &filingaudit.Coverage{Status: "complete"}}, "pass", ""},
@@ -198,8 +226,9 @@ func TestRecommendationReportsDistinctIssues(t *testing.T) {
 	if got.ConfirmedIssues != 2 || got.PendingIssues != 2 {
 		t.Errorf("独立问题统计不正确：%+v", got)
 	}
+	wantUnreported := len(filingaudit.Rules()) - 3
 	if got.RuleCounts["verified"] != 1 || got.RuleCounts["pending"] != 1 ||
-		got.RuleCounts["notApplicable"] != 1 || got.RuleCounts["withoutResult"] != 8 {
+		got.RuleCounts["notApplicable"] != 1 || got.RuleCounts["withoutResult"] != wantUnreported {
 		t.Errorf("独立规则状态统计不正确：%+v", got.RuleCounts)
 	}
 }
@@ -238,7 +267,7 @@ func TestRecommendationSeparatesMissingConclusions(t *testing.T) {
 		if issues != nil {
 			wantPendingIssues = 1
 		}
-		if got.RuleCounts.WithoutResult != 10 || got.RuleCounts.Pending != 1 ||
+		if got.RuleCounts.WithoutResult != len(filingaudit.Rules())-1 || got.RuleCounts.Pending != 1 ||
 			got.PendingIssueCount != wantPendingIssues {
 			t.Fatalf("未出结论占位不能计为具体待核事项：%+v", got)
 		}
@@ -266,7 +295,8 @@ func TestRecommendationKeepsInvalidModelEvidenceOutOfHumanCount(t *testing.T) {
 		{RuleID: "classification_date", Status: "manual", Message: "报告定级日期待核实"},
 	}}
 	got := recommendReview(job)
-	if got.RuleCounts.WithoutResult != 10 || got.RuleCounts.Pending != 1 || len(got.ManualChecks) != 1 {
+	if got.RuleCounts.WithoutResult != len(filingaudit.Rules())-1 || got.RuleCounts.Pending != 1 ||
+		len(got.ManualChecks) != 1 {
 		t.Fatalf("技术缺项与人工证据待核应分别统计：%+v", got)
 	}
 }

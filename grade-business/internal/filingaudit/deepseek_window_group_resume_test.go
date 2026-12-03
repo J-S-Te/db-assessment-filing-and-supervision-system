@@ -183,11 +183,12 @@ func TestDocumentWindowGroupKeepsCheckpointWhenCoverageChanges(t *testing.T) {
 	firstRequests := len(requests[0])
 	retainedRules, timedOutRules := slices.Clone(retained), slices.Clone(timedOut)
 	mu.Unlock()
-	if !incomplete || !IsReviewTimeout(err) || firstRequests != 2 || len(retainedRules) < 2 || len(timedOutRules) < 3 {
+	if !incomplete || !IsReviewTimeout(err) || firstRequests != 2 || len(retainedRules) < 3 || len(timedOutRules) < 3 {
 		t.Fatalf("需要一组已确认、一组超时作为起点：保留 %v，超时 %v，错误 %v", retainedRules, timedOutRules, err)
 	}
 
-	previouslyCovered := []string{retainedRules[0].ID, retainedRules[1].ID, timedOutRules[0].ID, timedOutRules[1].ID}
+	previouslyCovered := []string{retainedRules[0].ID, retainedRules[1].ID, retainedRules[2].ID,
+		timedOutRules[0].ID, timedOutRules[1].ID}
 	coverage := make(documentWindowCoverage)
 	sources, _ := prepareAISources(doc)
 	for _, source := range sources {
@@ -197,7 +198,7 @@ func TestDocumentWindowGroupKeepsCheckpointWhenCoverageChanges(t *testing.T) {
 	claim.Store(1)
 	result, incomplete, err := model.assessDocumentWindow(t.Context(), doc, doc.Lines, meta, Unit{}, store, coverage)
 	if err != nil || incomplete || !reusableRuleChecks(result.Checks, wantRules) {
-		t.Fatalf("已覆盖四项后应补齐七项：结果 %+v，未完 %t，错误 %v", result.Checks, incomplete, err)
+		t.Fatalf("已覆盖五项后应补齐七项：结果 %+v，未完 %t，错误 %v", result.Checks, incomplete, err)
 	}
 	mu.Lock()
 	narrowRequests := slices.Clone(requests[1])

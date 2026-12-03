@@ -48,7 +48,7 @@ func plannedFieldSubcheck(doc Document, ruleID, key, title string, outcome evalu
 
 // planObjectNumberSubchecks 用途 按物理备案表登记对象编号以及本次和累计数量。
 // 参数 docs 为本批备案原件及其已解析的物理表格。
-// 返回值 编号、分级数量和同表总数之间关系的独立回执。
+// 返回值 编号、分级数量、同表总数及有证据的 R14 等级对照回执。
 func planObjectNumberSubchecks(docs []Document) []AuditSubcheck {
 	var plan []AuditSubcheck
 	for _, doc := range docs {
@@ -64,7 +64,7 @@ func planObjectNumberSubchecks(docs []Document) []AuditSubcheck {
 			}
 		}
 	}
-	return plan
+	return append(plan, filingCurrentCountLevelSubchecks(docs)...)
 }
 
 // planNumberTable 用途 为当前表二实际编号行或整栏缺失保留核验回执。
@@ -99,7 +99,7 @@ func planFilingCountTable(doc Document, group filingSubcheckRows, blocks []filin
 		found := false
 		for _, block := range blocks {
 			if block.key == field.key {
-				plan = append(plan, plannedCountBlock(doc, group.first, block, field.title))
+				plan = append(plan, plannedCountBlock(doc, group.first, block, field.title)...)
 				found = true
 			}
 		}
@@ -119,19 +119,25 @@ func planFilingCountTable(doc Document, group filingSubcheckRows, blocks []filin
 
 // plannedCountBlock 用途 使用指定数量块的实际单元格进行独立验算。
 // 参数 doc 为原件，fallback 为无值格时的表首位置，block 为数量块，title 为栏名。
-// 返回值 该数量块的核验状态和原件定位。
-func plannedCountBlock(doc Document, fallback string, block filingCountBlock, title string) AuditSubcheck {
+// 返回值 当前数量块的已核结论和实际位置，独立缺项可与已证实问题并存。
+func plannedCountBlock(doc Document, fallback string, block filingCountBlock, title string) []AuditSubcheck {
 	var outcome evaluation
 	if note := inspectCountBlock(doc, &outcome, block); note != "" {
 		outcome.Notes = append(outcome.Notes, note)
 	}
-	check := plannedFieldSubcheck(doc, "object_number", block.key, title+"分级数量验算", outcome)
 	location := filingCellEvidence(doc, block.cells[0]).Location
 	if location == "" {
 		location = fallback
 	}
+	check := plannedFieldSubcheck(doc, "object_number", block.key, title+"分级数量验算", outcome)
 	setFieldOccurrence(&check, doc, location)
-	return check
+	if len(outcome.Failed) == 0 || len(outcome.Manual) == 0 {
+		return []AuditSubcheck{check}
+	}
+	pending := plannedFieldSubcheck(doc, "object_number", block.key+"_breakdown", title+"分级数量缺项",
+		evaluation{Manual: outcome.Manual, Evidence: outcome.Evidence})
+	setFieldOccurrence(&pending, doc, location)
+	return []AuditSubcheck{check, pending}
 }
 
 // plannedObjectNumber 用途 按每个对象所在的数字格独立核验编号。
@@ -210,6 +216,11 @@ func applyProvenFieldSubcheck(check *Result, item AuditSubcheck) {
 		check.findings = preservePendingFieldIssues(*check)
 		check.Status, check.Message = "fail", item.Message
 	}
+	if finding.Field == interconnectionConsistencyField {
+		check.findings = slices.DeleteFunc(slices.Clone(check.findings), func(prior reviewFinding) bool {
+			return resolvedInterconnectionPending(prior, finding)
+		})
+	}
 	index := slices.IndexFunc(check.findings, func(prior reviewFinding) bool {
 		return sameProvenFieldIssue(prior, finding)
 	})
@@ -223,6 +234,21 @@ func applyProvenFieldSubcheck(check *Result, item AuditSubcheck) {
 	outcome.addEvidence(item.Evidence...)
 	check.Evidence = outcome.Evidence
 	check.CrossMaterial = check.CrossMaterial || finding.Kind == "cross_defect"
+}
+
+// resolvedInterconnectionPending 用途 去掉被同一原件矛盾结清的模型待核项。
+// 参数 prior 为原待核事项，confirmed 为后端复算的互联矛盾。
+// 返回值 原待核项的每条依据都与已确认依据同处时为真。
+func resolvedInterconnectionPending(prior, confirmed reviewFinding) bool {
+	if prior.Field != confirmed.Field || (prior.Kind != "pending" && prior.Kind != "compare") ||
+		len(prior.Evidence) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(prior.Evidence, func(ref Evidence) bool {
+		return ref.Location == "" || !slices.ContainsFunc(confirmed.Evidence, func(proof Evidence) bool {
+			return typedIssueAnchor(ref) == typedIssueAnchor(proof)
+		})
+	})
 }
 
 // preservePendingFieldIssues 用途 在宣布某个独立缺陷前保存该规则原有的待核归属。

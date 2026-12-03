@@ -142,7 +142,7 @@ func TestReportResponseFormatUsesGroupedRecovery(t *testing.T) {
 						whole.Load(), groups.Load()-before, businessCalls.Load())
 				}
 			}
-			if err != nil || groups.Load() == 0 || len(batch.Checks) != 11 || (partial && objectCalls.Load() != 0) {
+			if err != nil || groups.Load() == 0 || len(batch.Checks) != len(Rules()) || (partial && objectCalls.Load() != 0) {
 				t.Fatalf("报告应只补未核验项并完成终审：分组 %d 次，编号补审 %d 次，结果 %d，错误 %v",
 					groups.Load(), objectCalls.Load(), len(batch.Checks), err)
 			}
@@ -229,11 +229,11 @@ func TestSummaryCorrectionRetainsVerifiedFailure(t *testing.T) {
 // 参数 t 为独立合成的结构响应和核验范围。
 // 返回值 无。
 func TestScopedFormatErrorKeepsUnambiguousRows(t *testing.T) {
-	rules := []Rule{{ID: "object_number"}, {ID: "system_and_unit"}, {ID: "seals"}}
+	rules := []Rule{{ID: "object_number"}, {ID: UnitInformationRuleID}, {ID: "seals"}}
 	checks, err := validateScopedItems([]byte(`{"items":[
 		{"ruleId":"object_number","status":"manual","message":"需核对对象编号原件"},
-		{"ruleId":"system_and_unit","status":"manual","message":"需核对单位名录"},
-		{"ruleId":"system_and_unit","status":"manual","message":"重复项"},
+		{"ruleId":"unit_information","status":"manual","message":"需核对单位名录"},
+		{"ruleId":"unit_information","status":"manual","message":"重复项"},
 		{"ruleId":"unknown","status":"fail","message":"组外项"},
 		{"ruleId":"seals","status":{"unexpected":true}}
 	]}`), nil, rules)

@@ -24,6 +24,7 @@ type AuditSubcheck struct {
 // 参数 docs 为同版本原件，unit 为同批关联单位名录。
 // 返回值 本批待核清单，同时保留本地完成的核对。
 func PlanAuditSubchecks(docs []Document, unit Unit) []AuditSubcheck {
+	docs = suppressIndustryRemarksForModel(docs)
 	plan := make([]AuditSubcheck, 0)
 	hasMain, hasForm := false, false
 	for _, doc := range docs {
@@ -156,7 +157,7 @@ func plannedTopologyCounts(doc Document) []AuditSubcheck {
 	}
 	checks := make([]AuditSubcheck, 0, len(targets))
 	for _, ref := range targets {
-		check := AuditSubcheck{RuleID: "assets", Key: topologyCountSubcheck, Title: "拓扑设备数量的核验范围",
+		check := AuditSubcheck{RuleID: "assets", Key: topologyCountSubcheck, Title: "拓扑资产数量的核验范围",
 			Status: "insufficient_evidence", Message: "暂无可复核的同设备、同范围图文数量证据", target: ref}
 		if ref.Location != "" {
 			check.Evidence = []Evidence{ref}

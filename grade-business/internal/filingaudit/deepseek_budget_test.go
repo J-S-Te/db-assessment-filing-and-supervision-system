@@ -24,7 +24,7 @@ func TestNarrowBoundedSummaryOutputBudget(t *testing.T) {
 		{"对象编号", `{}`, "low", []string{"object_number"}, 8192, 0, true},
 		{"日期截断后使用重试额度", `{"retry_max_tokens":24576}`, "low",
 			[]string{"classification_date"}, 8192, 24576, true},
-		{"同角色名称及名录", `{}`, "low", []string{"system_and_unit"}, 12288, 0, true},
+		{"同角色名称及名录", `{}`, "low", []string{UnitInformationRuleID}, 12288, 0, true},
 		{"图文资产", `{}`, "high", []string{"assets"}, 16384, 0, false},
 		{"主管人员和签字图像", `{}`, "low", []string{"responsible_person"}, 16384, 0, false},
 		{"身份组多个规则", `{}`, "low", []string{"object_number", "classification_date"}, 16384, 0, false},
@@ -104,7 +104,7 @@ func TestNarrowComparisonOutputBudget(t *testing.T) {
 		{"已收敛到对象编号", []string{"object_number"}, true, 0, 8192, true},
 		{"报告专用额度等于默认", []string{"object_number"}, true, 16384, 16384, true},
 		{"未分组跨材料", []string{"object_number"}, false, 0, 16384, false},
-		{"两个实际待查项", []string{"object_number", "system_and_unit"}, true, 0, 16384, false},
+		{"两个实际待查项", []string{"object_number", UnitInformationRuleID}, true, 0, 16384, false},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			group := ruleGroup{id: "identity", rules: fixture.ids}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"grade-business/internal/access"
 	"grade-business/internal/cases"
+	"grade-business/internal/filingaudit"
 	"grade-business/internal/precheck"
 	"grade-business/migrations"
 )
@@ -40,25 +42,94 @@ func TestFilingMaterialReviewScope(t *testing.T) {
 	own := accessFiling(t, db, "MATERIAL-OWN", "权限单位甲", "权限机构甲", first, org)
 	other := accessFiling(t, db, "MATERIAL-OTHER", "权限单位乙", "权限机构甲", second, org)
 	hit := filingReviewRoutes(t, db, own)
+	var countyReviewer string
 	for _, code := range []string{"330802", "330800"} {
-		_, err := access.Provision(t.Context(), db, access.AccountInput{
+		reviewer, err := access.Provision(t.Context(), db, access.AccountInput{
 			Username: "audit-" + code, Name: "测试监管员", Role: access.Regulator,
 			AreaCode: code, PersonKey: "audit-" + code, Password: testInitialPassword,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
+		if code == "330802" {
+			countyReviewer = reviewer
+		}
 	}
 	county := accessLogin(t, hit, "audit-330802", "330802")
 	city := accessLogin(t, hit, "audit-330800", "330800")
+	assertSplitIdentityMaterialReviews(t, db, hit, county, own, countyReviewer)
 	assertFilingMaterialReview(t, hit, county, city, own, other)
 	assertFilingContentPrecheck(t, hit, county, own, other)
 	assertFilingWordLayout(t, db, hit, county, city, own)
 	if _, err := db.Exec(t.Context(), "UPDATE business_cases SET material_revision=material_revision+1 WHERE id=$1", own); err != nil {
 		t.Fatal(err)
 	}
-	if result := hit(county, "GET", "/api/v1/filings/"+own+"/prechecks/review", nil, 200); strings.Contains(result.Body.String(), "请补充盖章后的材料") {
+	if result := hit(county, "GET", "/api/v1/filings/"+own+"/prechecks/review", nil, 200); strings.Contains(result.Body.String(), "请补充盖章后的材料") ||
+		strings.Contains(result.Body.String(), "legacyIdentityReview") {
 		t.Fatal("新版材料沿用了旧版人工意见")
+	}
+}
+
+// assertSplitIdentityMaterialReviews 用途 核对合并规则的历史人工意见和拆分后的独立审核。
+// 参数 t、db、hit 分别为测试、隔离数据库和实际路由。
+// 参数 county 为监管会话，filingID 为备案标识，reviewerID 为历史审核人员标识。
+// 返回值 无。
+func assertSplitIdentityMaterialReviews(t *testing.T, db *pgxpool.Pool, hit requestAccess,
+	county *http.Cookie, filingID, reviewerID string,
+) {
+	t.Helper()
+	const legacyRemark = "拆分前的原始审核意见"
+	if _, err := db.Exec(t.Context(), `INSERT INTO filing_material_reviews
+		(filing_id,material_revision,rule_id,version,status,remark,reviewer_id,reviewer_name)
+		SELECT c.id,c.material_revision,'system_and_unit',1,'fail',$2,$3,'测试监管员'
+		FROM business_cases c WHERE c.id=$1`, filingID, legacyRemark, reviewerID); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/filings/" + filingID + "/prechecks/review"
+	type reviewSummary struct {
+		RuleID string `json:"ruleId"`
+		Status string `json:"status"`
+		Remark string `json:"remark"`
+	}
+	var result struct {
+		MaterialRevision int64 `json:"materialRevision"`
+		Items            []struct {
+			RuleID string         `json:"ruleId"`
+			Review *reviewSummary `json:"review"`
+		} `json:"items"`
+		LegacyIdentityReview *reviewSummary `json:"legacyIdentityReview"`
+	}
+	if err := json.Unmarshal(hit(county, "GET", path, nil, 200).Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	legacy := result.LegacyIdentityReview
+	if len(result.Items) != 12 || legacy == nil || legacy.RuleID != filingaudit.LegacyIdentityRuleID ||
+		legacy.Status != "fail" || legacy.Remark != legacyRemark {
+		t.Fatalf("旧意见应在独立历史字段中保留，并提供 12 条当前审核规则：%+v", result)
+	}
+	for _, item := range result.Items {
+		if item.RuleID == filingaudit.LegacyIdentityRuleID || item.Review != nil {
+			t.Fatalf("旧意见不得成为当前规则的审核状态：%+v", item)
+		}
+	}
+	body := map[string]any{"status": "pass", "materialRevision": result.MaterialRevision, "expectedVersion": 0}
+	hit(county, "PUT", path+"/"+filingaudit.LegacyIdentityRuleID, body, 400)
+	hit(county, "PUT", path+"/"+filingaudit.SystemInformationRuleID, body, 200)
+	body["status"] = "fail"
+	hit(county, "PUT", path+"/"+filingaudit.UnitInformationRuleID, body, 200)
+	result.Items = nil
+	if err := json.Unmarshal(hit(county, "GET", path, nil, 200).Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	statuses := make(map[string]string, len(result.Items))
+	for _, item := range result.Items {
+		if item.Review != nil {
+			statuses[item.RuleID] = item.Review.Status
+		}
+	}
+	if statuses[filingaudit.SystemInformationRuleID] != "pass" || statuses[filingaudit.UnitInformationRuleID] != "fail" ||
+		result.LegacyIdentityReview == nil || result.LegacyIdentityReview.Remark != legacyRemark {
+		t.Fatalf("系统和单位意见应分别存储，历史意见继续可读：%+v", result)
 	}
 }
 
@@ -146,7 +217,7 @@ func filingAuditWord(t *testing.T, lines ...string) []byte {
 	return content.Bytes()
 }
 
-// assertFilingContentPrecheck 等待实际文档预审并检查 11 项与原件定位。
+// assertFilingContentPrecheck 用途 等待文档预审并检查当前规则和原件定位。
 // 参数 t、hit、county、own、other 为测试上下文、会话和不同辖区备案。
 // 返回值 无。
 func assertFilingContentPrecheck(t *testing.T, hit requestAccess, county *http.Cookie, own, other string) {
@@ -163,10 +234,14 @@ func assertFilingContentPrecheck(t *testing.T, hit requestAccess, county *http.C
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if job.Status != "succeeded" || len(job.Checks) != 11 || len(job.Findings) != 2 {
-		t.Fatalf("预审未按原件完成 11 项和原有缺件检查: %s %d %d", job.Status, len(job.Checks), len(job.Findings))
+	if job.Status != "succeeded" || len(job.Checks) != len(filingaudit.Rules()) || len(job.Findings) != 2 {
+		t.Fatalf("预审未按原件完成全部规则和原有缺件检查：%s %d %d", job.Status, len(job.Checks), len(job.Findings))
 	}
-	seal := job.Checks[3]
+	index := slices.IndexFunc(job.Checks, func(check filingaudit.Result) bool { return check.RuleID == "seals" })
+	if index < 0 {
+		t.Fatal("预审未返回用章审核结果")
+	}
+	seal := job.Checks[index]
 	if seal.Status != "fail" || len(seal.Evidence) != 1 || seal.Evidence[0].FileName != "定级报告.docx" ||
 		seal.Evidence[0].Location != "第 1 段" || seal.Evidence[0].Quote != "盖章状态：未盖章" {
 		t.Fatalf("真实正文未形成对应的用章异常及段落位置: %+v", seal)
@@ -192,10 +267,10 @@ func assertFilingMaterialReview(t *testing.T, hit requestAccess, county, city *h
 			RuleID string `json:"ruleId"`
 		} `json:"items"`
 	}
-	if err := json.Unmarshal(result.Body.Bytes(), &review); err != nil || len(review.Items) != 11 {
-		t.Fatalf("未返回完整的 11 项检查: %v", err)
+	if err := json.Unmarshal(result.Body.Bytes(), &review); err != nil || len(review.Items) != len(filingaudit.Rules()) {
+		t.Fatalf("未返回完整审核目录：%v", err)
 	}
-	rule := "/" + review.Items[3].RuleID
+	rule := "/seals"
 	body := map[string]any{"status": "fail", "remark": "请补充盖章后的材料",
 		"materialRevision": review.MaterialRevision, "expectedVersion": 0}
 	hit(county, "PUT", outside+rule, body, 404)
@@ -221,21 +296,23 @@ func assertFilingIssueReviews(t *testing.T, hit requestAccess, county *http.Cook
 		Available        bool  `json:"available"`
 		Items            []struct {
 			ID, RuleID, Status string
-			IssueID            string `json:"issueId"`
+			IssueID            string                 `json:"issueId"`
+			Evidence           []filingaudit.Evidence `json:"evidence"`
 		} `json:"items"`
 	}
 	result := hit(county, "GET", path, nil, 200)
 	if err := json.Unmarshal(result.Body.Bytes(), &page); err != nil || !page.Available {
 		t.Fatalf("逐条问题不可读取：%s，%v", result.Body.String(), err)
 	}
-	var issue string
+	var issue, attachmentID string
 	for _, item := range page.Items {
-		if item.RuleID == "seals" && item.Status == "confirmed" {
+		if item.RuleID == "seals" && item.Status == "confirmed" && len(item.Evidence) > 0 {
 			issue = item.IssueID
+			attachmentID = item.Evidence[0].AttachmentID
 			break
 		}
 	}
-	if issue == "" {
+	if issue == "" || attachmentID == "" {
 		t.Fatal("本地规则发现没有保存为可核验的问题")
 	}
 	hit(county, "GET", "/api/v1/filings/"+other+"/prechecks/"+job.ID+"/issues", nil, 404)
@@ -244,7 +321,7 @@ func assertFilingIssueReviews(t *testing.T, hit requestAccess, county *http.Cook
 	hit(county, "PUT", path+"/"+issue+"/review", decision, 200)
 	hit(county, "PUT", path+"/"+issue+"/review", decision, 409)
 	manual := map[string]any{"materialRevision": page.MaterialRevision, "ruleId": "carried_data",
-		"attachmentId": job.Checks[3].Evidence[0].AttachmentID, "location": "第 2 段", "message": "人工补录的数据口径异常"}
+		"attachmentId": attachmentID, "location": "第 2 段", "message": "人工补录的数据口径异常"}
 	hit(county, "POST", path, manual, 201)
 	hit(county, "POST", base, nil, 202)
 	history := hit(county, "GET", path, nil, 200).Body.String()

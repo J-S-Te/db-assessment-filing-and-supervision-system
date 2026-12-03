@@ -13,8 +13,9 @@ import (
 func filingObjectReviewField(line string) string {
 	text := comparable(line)
 	number := containsOne(text, []string{"定级对象编号", "表二02", "顺序号", "末四位", "后三位"})
-	current := strings.Contains(text, "表一14") || containsOne(text, labels[filingCurrentCount])
-	total := containsOne(text, []string{"表一15", "累计总数", "定级对象总数"})
+	current := containsOne(text, []string{"表一14", "本次备案的定级对象总数", "本次备案对象总数"}) ||
+		containsOne(text, labels[filingCurrentCount])
+	total := containsOne(text, []string{"表一15", "累计总数"}) || !current && strings.Contains(text, "定级对象总数")
 	if !number && containsOne(text, []string{"报告", "r14"}) && strings.Contains(text, "等级") {
 		return ""
 	}
@@ -88,7 +89,10 @@ func evaluateFilingObjectFact(out *evaluation, doc Document, field string) {
 			}
 		}
 	}
-	if len(out.Notes)+len(out.Failed) == 0 {
+	if field == filingCurrentCount && len(out.Notes)+len(out.Manual)+len(out.Failed) == 0 {
+		checkUnstructuredCurrentCount(out, doc)
+	}
+	if len(out.Notes)+len(out.Manual)+len(out.Failed) == 0 {
 		column := "表一 14 本次备案的对象数"
 		if field == filingTotalCount {
 			column = "表一 15 含本次备案的累计对象数"

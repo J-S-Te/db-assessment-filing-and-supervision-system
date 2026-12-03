@@ -180,9 +180,9 @@ xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://
 	preserveTopologyReviews(results, []reviewedDocument{file})
 	check := results[0]
 	if err != nil || check.Status != "manual" || check.TopologyStatus != topologyPending ||
-		!strings.Contains(check.Message, "已定位，待送检") || len(check.Evidence) != 1 ||
+		!strings.Contains(check.Message, "尚待核验图中资产名称和数量") || len(check.Evidence) != 1 ||
 		check.Evidence[0].Location != "第 2 段 · 内嵌图像 image 1.png" {
-		t.Fatalf("发现图像但未获批准，应保留真实位置和待送检状态：%+v，%v", check, err)
+		t.Fatalf("未取得图像核验结果时，应保留真实位置和资产名称、数量待核状态：%+v，%v", check, err)
 	}
 }
 

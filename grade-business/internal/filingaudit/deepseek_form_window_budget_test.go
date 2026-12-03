@@ -89,7 +89,7 @@ func TestFilingFormWindowHeavyGroupAvoidsReasoningOnlyResend(t *testing.T) {
 									ref.Location == meta.First && ref.Quote == "电子档案管理"
 							})
 					}) {
-					t.Fatalf("第 %d 次必须保留 11 条规则和业务原文引文：结果 %+v，错误 %v", attempt+1, result.Checks, err)
+					t.Fatalf("第 %d 次必须保留全部规则和业务原文引文：结果 %+v，错误 %v", attempt+1, result.Checks, err)
 				}
 			}
 			lock.Lock()

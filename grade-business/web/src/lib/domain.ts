@@ -180,6 +180,14 @@ export interface FilingTopologyComparison {
   evidence: FilingRuleEvidence[]
 }
 
+export interface FilingIndustry {
+  status: 'verified' | 'manual'
+  code?: string
+  label?: string
+  otherText?: string
+  evidence?: FilingRuleEvidence
+}
+
 export interface FilingRuleCheck {
   ruleId: string
   status: 'pass' | 'fail' | 'manual' | 'not_applicable'
@@ -188,7 +196,7 @@ export interface FilingRuleCheck {
   topologyStatus?: 'pending' | 'observed' | 'partial' | 'unreadable' | 'failed'
   topologyComparisons?: FilingTopologyComparison[]
   evidence?: FilingRuleEvidence[]
-  industry?: { status: 'verified' | 'manual'; code?: string; label?: string; evidence?: FilingRuleEvidence }
+  industry?: FilingIndustry
 }
 
 export type FilingReviewStatus = 'pending' | 'pass' | 'fail'
@@ -212,6 +220,7 @@ export interface FilingReviewItem {
 export interface FilingMaterialReview {
   materialRevision: number
   items: FilingReviewItem[]
+  legacyIdentityReview?: FilingRuleReview
 }
 
 export type FilingIssueDecision = 'confirmed' | 'dismissed' | 'checked'

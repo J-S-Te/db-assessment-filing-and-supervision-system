@@ -9,14 +9,22 @@ import (
 // 参数 rule、finding、index 为规则、单条发现及本轮证据。
 // 返回值 校正后的发现及是否已经核对。
 func scopedFilingFinding(rule string, finding reviewFinding, index map[string]preparedSource) (reviewFinding, bool) {
+	if rule == "business_description" &&
+		(finding.Field == interconnectionConsistencyField || claimsInterconnectionConflict(finding.Text) ||
+			finding.Field == filingInterconnectionField && containsOne(finding.Text, []string{"报告", "R03-05", "拓扑"})) {
+		finding.Field = interconnectionConsistencyField
+		if finding.Kind == "defect" || finding.Kind == "cross_defect" {
+			// 全批原件与已批准的图像由发布阶段配对，模型摘录仅保留为待核依据。
+			finding.Kind, finding.Source, finding.Text = "pending", "local_rules", interconnectionReviewPending
+		}
+		return finding, true
+	}
 	if verified, ok := verifyFilingDetailFact(rule, finding, index); ok {
 		return verified, true
 	}
 	switch rule {
 	case "filing_certificate":
 		return verifyFilingCertificateFact(finding, index)
-	case "business_description":
-		return verifyServiceAudienceFact(finding, index)
 	case filingObjectField:
 		return verifyFilingObjectFact(finding, index)
 	default:

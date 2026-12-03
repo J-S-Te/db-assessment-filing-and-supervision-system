@@ -20,7 +20,7 @@ const emit = defineEmits<{ refresh: [] }>()
 type Draft = { status: FilingReviewStatus; remark: string; baseVersion: number; saving: boolean; failure: string }
 type Row = FilingReviewItem & { draft: Draft }
 type ReviewPosition = { ruleId?: string; offset: number; scrollTop: number }
-const form = ref<{ materialRevision: number; items: Row[] }>()
+const form = ref<Omit<FilingMaterialReview, 'items'> & { items: Row[] }>()
 const pendingMaterial = shallowRef<FilingMaterialReview>()
 const loading = ref(false)
 const failure = ref('')
@@ -240,7 +240,7 @@ function refresh() {
 }
 
 /**
- * 用途 从业务接口读取当前材料版本的 11 项和已保存的人审意见。
+ * 用途 从业务接口读取当前材料版本的审核规则和已保存的人审意见。
  * 参数 无。
  * 返回值 读取完成后的异步任务。
  */
@@ -285,7 +285,7 @@ function applyReviews(result: FilingMaterialReview) {
     }
     return { ...item, draft }
   })
-  form.value = { materialRevision: result.materialRevision, items }
+  form.value = { ...result, items }
 }
 
 /**
@@ -480,6 +480,14 @@ onBeforeUnmount(() => {
       <button type="button" class="button neutral small" :disabled="loading"
         @click="acceptNewMaterial">放弃旧草稿并读取新材料</button>
     </div>
+    <details v-if="form?.legacyIdentityReview" class="legacy-identity-review">
+      <summary>历史人工审核 · 系统信息和单位信息</summary>
+      <p class="review-record">
+        <strong>{{ reviewLabels[form.legacyIdentityReview.status] }}</strong>
+        <span>{{ form.legacyIdentityReview.reviewer }} · {{ formatTime(form.legacyIdentityReview.reviewedAt) }}</span>
+      </p>
+      <p v-if="form.legacyIdentityReview.remark">{{ form.legacyIdentityReview.remark }}</p>
+    </details>
     <div ref="workspace" class="review-workspace" @scroll.capture="queueHighlights">
       <FilingReviewDocument :key="`${path}:${revision}:${previewRefresh}`" :path="path" :attachments="attachments"
         :attachment="activeAttachment" :target="target" :linked-anchors="linkedAnchors"
@@ -618,6 +626,8 @@ onBeforeUnmount(() => {
   font-size: .82rem; font-weight: 600; }
 .review-material-update { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; }
 .review-material-update p { margin: 0; }
+.legacy-identity-review { margin-block-end: .65rem; overflow-wrap: anywhere; }
+.legacy-identity-review summary { cursor: pointer; }
 .review-workspace { position: relative; display: grid; align-items: start; gap: 1.35rem; }
 .review-comments { min-width: 0; border: 1px solid var(--review-border); border-radius: 14px;
   background: #eef4fb; overflow: hidden; box-shadow: 0 6px 18px #1734590d; }

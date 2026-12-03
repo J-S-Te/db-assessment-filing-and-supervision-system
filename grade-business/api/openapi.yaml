@@ -3241,9 +3241,14 @@ paths:
                   materialRevision: {type: integer, format: int64, minimum: 0}
                   items:
                     type: array
-                    minItems: 11
-                    maxItems: 11
+                    minItems: 12
+                    maxItems: 12
                     items: {$ref: "#/components/schemas/FilingMaterialReviewItem"}
+                  legacyIdentityReview:
+                    readOnly: true
+                    description: 当前材料版本在规则拆分前保存的系统信息和单位信息合并审核意见。
+                    allOf:
+                    - {$ref: "#/components/schemas/FilingMaterialReview"}
         default: {$ref: "#/components/responses/Error"}
   "/filings/{id}/prechecks/review/{ruleId}":
     parameters:
@@ -18758,8 +18763,9 @@ components:
                 format: uuid
         checks:
           type: array
+          description: 当前目录包含独立的系统信息和单位信息，历史批次保留原合并规则。
           minItems: 11
-          maxItems: 11
+          maxItems: 12
           items: {$ref: "#/components/schemas/FilingMaterialCheck"}
         checkSource:
           type: string
@@ -18986,6 +18992,9 @@ components:
             status: {type: string, enum: [verified, manual]}
             code: {type: string}
             label: {type: string}
+            otherText:
+              type: string
+              description: 勾选表一第 13 项「99 其他」时留存的原件实填说明，不参与模型审核。
             evidence:
               type: object
               required: [attachmentId, fileName, location, quote]

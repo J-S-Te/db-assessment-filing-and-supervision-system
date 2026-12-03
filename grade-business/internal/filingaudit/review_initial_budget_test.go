@@ -35,7 +35,7 @@ func TestWholeReportInitialOutputBudget(t *testing.T) {
 			model.endpoint = server.URL
 			doc := auditFixture(scenario.kind, scenario.file, "定级对象编号：BUDGET-001")
 			result, err := model.reviewDocument(t.Context(), doc, Unit{}, false)
-			if err != nil || len(result.Checks) != 11 || calls.Load() != 1 {
+			if err != nil || len(result.Checks) != len(Rules()) || calls.Load() != 1 {
 				t.Fatalf("首次逐件调用应返回完整结论：结果 %d，请求 %d，错误 %v", len(result.Checks), calls.Load(), err)
 			}
 		})
@@ -73,7 +73,7 @@ func TestReviewWindowInitialOutputBudget(t *testing.T) {
 				sources, _ := prepareAISources(doc)
 				for _, source := range sources {
 					key := source.windowCoverageKey()
-					for _, rule := range rules[:4] {
+					for _, rule := range rules[:len(rules)-(minRulesForParallelWindowReview-1)] {
 						coverage[key] = append(coverage[key], rule.ID)
 					}
 				}

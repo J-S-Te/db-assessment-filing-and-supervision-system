@@ -17,11 +17,17 @@ const (
 	topologyFailed     = "failed"
 )
 
-const topologyLocalReadSummary = "拓扑图已定位，原图证据列出本机文字读取情况，设备连线和边界仍待图文核验。"
+const (
+	topologyLocalReadSummary       = "拓扑图已定位，资产名称和数量仍待图文核验。"
+	topologyLocalOCRSummary        = "已在本机识别拓扑图中的文字标签，资产名称和数量仍待图文核验。"
+	legacyTopologyLocalReadSummary = "拓扑图已定位，原图证据列出本机文字读取情况，设备连线和边界仍待图文核验。"
+	legacyTopologyPendingSummary   = "拓扑图已定位，待送检，请核对当前附件版本的批准区域和裁切配置。"
+	legacyTopologyPartialSummary   = "拓扑图已送检，部分内容可读，未读清的节点、连线或边界需人工图文对照。"
+)
 
 var absentTopologyNotice = regexp.MustCompile(`^(?:第[0-9]+段仅有网络拓扑图如下(?:所示)?)?` +
 	`(?:本轮无可用拓扑图像|本轮没有可用拓扑图像|本轮拓扑图未送检)` +
-	`(?:待人工核对网络分区设备位置和数量边界及定级范围|待人工进行图文对照|需人工进行图文对照)?$`)
+	`(?:待人工核对网络分区设备位置和数量边界及定级范围|待人工核对(?:设备|资产)名称和数量|待人工进行图文对照|需人工进行图文对照)?$`)
 
 // FilingTopologyImageLocation 用途为按同一原件的唯一媒体引用获取 Word 段落证据位置。
 // 参数 lines、name 为解析段落及获准核验的内嵌媒体名称。
@@ -82,6 +88,10 @@ func attachTopologyReview(doc Document, checks []Result, observations []prepared
 		if source.Prompt.RuleID == "assets" && !slices.Contains(check.Evidence, source.Ref) {
 			check.Evidence = append(check.Evidence, source.Ref)
 		}
+		if source.Prompt.RuleID == "assets" && source.VisualStatus == topologyObserved &&
+			!source.ocrFallback && topologyImageObservation(source.Ref) {
+			check.topologyObservations = appendUniqueTopologyEvidence(check.topologyObservations, source.Ref)
+		}
 	}
 	for _, candidate := range topologyLocationEvidence(doc) {
 		if slices.ContainsFunc(observations, func(source preparedSource) bool {
@@ -107,6 +117,18 @@ func attachTopologyReview(doc Document, checks []Result, observations []prepared
 	}
 	check.TopologyStatus = status
 	return checks
+}
+
+// directTopologyObservations 用途 提取视觉阶段保留的完整拓扑观察，供本地规则和续审检查点使用。
+// 参数 checks 为同一份报告续审后的单件结果。
+// 返回值 具有完整原图观察的引用，不含后续模型对观察的二次摘录。
+func directTopologyObservations(checks []Result) []Evidence {
+	for _, check := range checks {
+		if check.RuleID == "assets" {
+			return check.topologyObservations
+		}
+	}
+	return nil
 }
 
 // incompleteTopologyStatus 用途为在仅发现定位或另一批准位置仍未观察时更新报告摘要。
@@ -222,7 +244,7 @@ func AppendLocalTopologyEvidence(results []Result, docs []Document) {
 		check.Status = "manual"
 	}
 	if labels {
-		check.Message = "已在本机识别拓扑图中的文字标签，设备连线和边界仍待图文核验。\n" + check.Message
+		check.Message = topologyLocalOCRSummary + "\n" + check.Message
 	} else {
 		check.Message = topologyLocalReadSummary + "\n" + check.Message
 	}
@@ -230,11 +252,11 @@ func AppendLocalTopologyEvidence(results []Result, docs []Document) {
 
 // publishTopologyComparisons 用途为在发布资产结论时保留逐项的真实图文引文。
 // 参数 check 为本轮合并后的资产规则及已经验真的结构化事项。
-// 返回值 无。一般规则引用保留原索引，两侧可核验的设备事项单独保存。
+// 返回值 无。分别保存资产名称和数量核对事项及可追溯的两侧原文。
 func publishTopologyComparisons(check *Result) {
 	check.TopologyComparisons = nil
 	for _, finding := range check.findings {
-		if !strings.HasPrefix(finding.Field, "topology_asset_") || finding.Subject == "" {
+		if !isTopologyAssetComparisonField(finding.Field) || finding.Subject == "" {
 			continue
 		}
 		comparison := TopologyComparison{Subject: finding.Subject, Message: finding.Text}
@@ -392,7 +414,8 @@ func staleTopologyNotice(line string) bool {
 	text = strings.TrimPrefix(text, "待核事项")
 	text = strings.TrimPrefix(text, "建议")
 	switch text {
-	case "提供可读拓扑图后逐项核对设备与边界", "拓扑图无法核验需人工进行图文对照":
+	case "提供可读拓扑图后逐项核对设备与边界", "提供可读拓扑图后逐项核对资产名称和数量",
+		"拓扑图无法核验需人工进行图文对照":
 		return true
 	default:
 		return absentTopologyNotice.MatchString(text)
@@ -434,6 +457,12 @@ func appendTopologyText(check *Result, doc Document) (labels, found bool) {
 // 参数 line 为规则结论中的一行。
 // 返回值 由后台记录的逐材料拓扑状态时为真。
 func topologyStatusLine(line string) bool {
+	if strings.HasPrefix(line, legacyTopologyLocalReadSummary) ||
+		strings.HasSuffix(line, " · "+legacyTopologyPendingSummary) ||
+		strings.HasSuffix(line, " · "+legacyTopologyPartialSummary) ||
+		strings.HasSuffix(line, " · 拓扑图已送检，未取得可读证据，请在原件中核对。") {
+		return true
+	}
 	for _, state := range [...]string{
 		topologyPending, topologyObserved, topologyPartial, topologyUnreadable, topologyFailed,
 	} {
@@ -450,13 +479,13 @@ func topologyStatusLine(line string) bool {
 func topologyStatusText(status string) string {
 	switch status {
 	case topologyPending:
-		return "拓扑图已定位，待送检，请核对当前附件版本的批准区域和裁切配置。"
+		return "拓扑图已定位，尚待核验图中资产名称和数量。"
 	case topologyObserved:
 		return "拓扑图已送检并取得可引用的图像观察。"
 	case topologyPartial:
-		return "拓扑图已送检，部分内容可读，未读清的节点、连线或边界需人工图文对照。"
+		return "拓扑图已送检，图像仅局部可读，尚需结合原图与正文核对资产名称和数量。"
 	case topologyUnreadable:
-		return "拓扑图已送检，未取得可读证据，请在原件中核对。"
+		return "拓扑图已送检，尚未取得可核对资产名称和数量的图像证据。"
 	default:
 		return "拓扑图核验请求失败，请查看图像核验记录或在原件中核对。"
 	}

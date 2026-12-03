@@ -18,8 +18,9 @@ type ruleGroup struct {
 }
 
 var auditRuleGroups = []ruleGroup{
-	{id: "identity", label: "对象与责任", rules: []string{"object_number", "system_and_unit", "classification_date", "responsible_person", "responsible_entity"},
-		keywords: []string{"定级对象", "单位", "编号", "数量", "机构", "主管", "人员", "姓名", "职务", "部门", "责任", "区划", "隶属关系", "运维", "日期", "时间", "信用代码", "行政"}},
+	{id: "identity", label: "对象与责任", rules: []string{"object_number", SystemInformationRuleID, UnitInformationRuleID, "classification_date", "responsible_person", "responsible_entity"},
+		keywords: []string{"定级对象", "系统名称", "对象名称", "单位", "单位类型", "编号", "数量", "机构", "主管", "人员",
+			"姓名", "职务", "部门", "责任", "区划", "隶属关系", "行业", "运维", "日期", "时间", "信用代码", "行政"}},
 	{id: "business", label: "业务描述", rules: []string{"business_description"},
 		keywords: []string{"业务描述", "承载业务", "系统服务描述", "子系统名称", "业务功能", "服务范围", "服务对象", "业务独立", "支撑对象", "承载对象"}},
 	{id: "protection", label: "安全保护等级", rules: []string{"protection_level"},
@@ -369,14 +370,5 @@ func fillGroupShortQuotes(citations []aiCitation, index map[string]preparedSourc
 // 参数 instructions 为实际阶段和规则的审核说明。
 // 返回值 可用于分组请求的系统指令。
 func groupedSystemPrompt(instructions string) string {
-	return scopeReviewPrompt(instructions) + groupedReviewPrompt
-}
-
-// scopeReviewPrompt 用途 为有明确子集的请求移除固定的全规则计数。
-// 参数 instructions 为原审核提示，保留其中的判定和证据要求。
-// 返回值 按当前请求规则范围解释的提示。
-func scopeReviewPrompt(instructions string) string {
-	scope := strings.NewReplacer("rules 的 11 项", "rules 列出的检查项", "11 项结论", "本组结论",
-		"11 项给出", "rules 所列各项给出")
-	return scope.Replace(instructions)
+	return instructions + groupedReviewPrompt
 }

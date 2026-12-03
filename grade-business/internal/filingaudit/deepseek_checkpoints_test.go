@@ -278,7 +278,7 @@ func writeCheckpointFixture(w http.ResponseWriter, r *http.Request, failSummary 
 				item.Status, item.Message = "pass", "对象编号一致"
 			}
 		}
-		if rule.ID == "system_and_unit" {
+		if rule.ID == SystemInformationRuleID {
 			item.Message = "已核对材料内系统名称"
 			for _, source := range payload.Sources {
 				if followup && strings.HasPrefix(source.ID, "F") {
@@ -297,7 +297,7 @@ func writeCheckpointFixture(w http.ResponseWriter, r *http.Request, failSummary 
 	output := map[string]any{"items": items}
 	if followup {
 		comparisons := []aiItem{}
-		item := aiItem{RuleID: "system_and_unit", Status: "conflict", Message: "备案表和定级报告的系统名称不一致"}
+		item := aiItem{RuleID: SystemInformationRuleID, Status: "conflict", Message: "备案表和定级报告的系统名称不一致"}
 		for _, kind := range []string{form, report} {
 			for _, source := range payload.Sources {
 				if source.Category == kind && strings.Contains(source.Text, "系统名称") {
@@ -328,9 +328,9 @@ func writeCheckpointFixture(w http.ResponseWriter, r *http.Request, failSummary 
 // 返回值 无。
 func assertCheckpointQuality(t *testing.T, batch BatchResult) {
 	t.Helper()
-	if len(batch.Checks) != 11 || batch.Checks[0].Status != "pass" || batch.Checks[1].Status != "fail" ||
+	if len(batch.Checks) != len(Rules()) || batch.Checks[0].Status != "pass" || batch.Checks[1].Status != "fail" ||
 		len(batch.Checks[1].Evidence) != 2 || batch.Checks[1].Evidence[1].AttachmentID != "test-attachment-1" ||
-		batch.Checks[1].Evidence[1].Location != "第 1 段" || batch.Checks[3].Status != "manual" {
+		batch.Checks[1].Evidence[1].Location != "第 1 段" || batch.Checks[4].Status != "manual" {
 		t.Fatalf("跨材料冲突、定位或待核验状态异常：%+v", batch)
 	}
 }

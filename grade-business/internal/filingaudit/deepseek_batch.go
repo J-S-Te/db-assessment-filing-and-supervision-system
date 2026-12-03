@@ -20,7 +20,7 @@ const documentReviewPrompt = `
 【逐份审核】
 本轮只审核当前文件。区分本件可确认的事实、本件已证实的问题和需要其他材料才能判断的事项。
 本件有原件证据支持的明确缺陷时使用 fail，待跨材料确认不抵消已证实的缺陷。当前材料不承担该项检查时用 manual 并写【本件无对应内容】。
-只有本件可承担且已有充分证据、无需跨材料确认时，才给该规则 pass。专家签字项通过须有对应签字图像，主管人员姓名及职责使用文字证据。
+只有本件可承担且已有充分证据、无需跨材料确认时，才给该规则 pass。主管人员姓名及职责使用文字证据。
 需跨材料比对的规则用【待比对】。单件结论为 manual 时也保留已核对字段的原文。优先记录对象、单位、日期和各类等级，
 以及本件承载的网络性质、业务或服务范围、数据及流转、责任主体、新技术和备案证明字段。写清待比对的文件和字段。
 报告自身的正文、图像、矩阵等尚未核实的事项用【待核实】。只有确认相关范围已完整覆盖，才可根据未出现的内容判定缺项。
@@ -29,19 +29,19 @@ textExcerptTruncated 为 true 时，按实际可见范围审查并指出未覆�
 审核备案表时，在本件完成行政区划代码的位数校验及隶属关系的勾选计数。` + filingDistrictCodeRule + `核对隶属关系全部选项，包括换行的县和其他。
 仅列出选项、抽取结果出现普通括号或图像看不清时，视为勾选状态不明。单位类型、行业类别等其他栏的勾选不计入。
 按同一个表三核对定级时间和填表日期，清晰且日期不同就判本件缺陷。两栏一致时记录已核对事实。缺少其他材料不影响这项表内核对。
-投入运行日期、审核日期和专家评审日期不得代替填表日期。` + filingCoverDatesRule + `
+投入运行日期和审核日期不得代替填表日期。` + filingCoverDatesRule + `
 备案表保留第 08 栏网络安全责任部门联系人姓名，定级报告保留 R05 直接负责的主管人员姓名，各自引用姓名和所在栏或句子。
 跨材料姓名一致性留给汇总核对。职务称谓、部门写法和身份证号码不作为本项姓名一致性的前提。
-备案表「网络服务情况」的服务对象按原件勾选核对。看到 ☑3 两者均包括，须记录这项实选及原文，解释为同时覆盖内部人员和社会公众。
+备案表表二 05 只分别核对地理服务范围框和服务对象框是否填写。
 服务范围是地理范围，按它自己的选中项单独记录。确认不了勾选符号时只说明读不到标记，不从选项排版猜测未勾选。
 对表四云计算、大数据的「是／否」以及责任主体、服务模式、部署模式，逐栏读取明确选中的记号并分别保留引文。
 来源 certificateImageFor 为 cloud 或 bigdata 时，表示对应证明栏的原件内嵌图位置。含文字的该类来源只证明图片存在；带图像的来源可继续核对内容。
 仅当本件原文足以判断云计算和大数据均未采用时，备案证明规则才可给 not_applicable。`
 
 const summaryReviewPrompt = `
-本轮终审汇总定级报告、备案表及本批检出的专家意见和委托书，按 rules 输出列明的结论。fileReviews 是单件和跨材料核对结果，sources 是本轮可引用的已脱敏摘录及结构证据。
+本轮终审汇总定级报告和备案表，按 rules 输出列明的结论。fileReviews 是单件和跨材料核对结果，sources 是本轮可引用的已脱敏摘录及结构证据。
 kind=image 是经过批准的图像区域的可见观察，只能用于其 ruleId 对应的核对，图像真实性继续交人工确认。
-fileReviews 的 topologyStatus 是系统记录的图像核验状态。image_location 仅说明本地发现了内嵌图。certificateImageFor 标记原件证明栏内已附图片，只用于证明提供情况，图片内容另按经过批准的图像观察或对应独立证明核对。OCR补读标签只证明可见文字。连线、边界和定级范围依据实际图像观察核对。
+fileReviews 的 topologyStatus 是系统记录的图像核验状态。image_location 仅说明本地发现了内嵌图。certificateImageFor 标记原件证明栏内已附图片，只用于证明提供情况，图片内容另按经过批准的图像观察或对应独立证明核对。OCR 补读标签只说明文字线索，图文结论引用实际图像观察及报告原文。
 已发现图像时依据实际状态写待送检、部分可读、未读清或请求失败。已取得观察时使用实际观察，原件存在时不要建议重新上传拓扑图。保留未验证的具体图文关系。
 先用 sources 核对单件摘要中的事实，再判断跨材料是否一致。摘要、模板说明、选项标签和文件名不能替代实际填报值。
 无标签的单件意见按实际文字及原件证据判断，证据不足时保留具体疑点和原位置。已证实的缺陷始终保留。
@@ -60,46 +60,36 @@ confirmedFindings 列出服务端已经保留的问题。本轮只核对尚未�
 同一法人可能申报多个系统。附件同名不能证明是同一个对象，名称近似、同一模板或表格顺序也不能单独作为关联依据。
 按已确认的对象关联适用的表四、表五，并按数据类别关联表六。对象、角色、时间、版本或统计范围不一致时，先核实是否可比。
 关联不清时写明涉及的表、报告和缺少的关联字段，标为 manual。仍可核对各自已提供内容及其他已确认对象。
-专家意见和委托书仅以 fileReviews 中实际识别的原件启用。确认是否指向当批对象，再比对各自实际填写的主体、日期和等级或授权事项。已检出的材料关联不清、不可读或证据不足时写明具体待核事项。仅有主材料中的附件声明时保留其字段核对，不能声称已审阅外件。
+主材料中的附件声明按该字段可见内容核对，审核结论只涉及定级报告及备案表。
 
 【逐项核对】
-object_number。先分别核对表一 14、15，再核对编号。由“级别标签→对应数量单元格”读取数量，两个字段块的同名级别分别取值。
-表一 14 核对二、三、四、五级数量之和是否等于本次对象总数。总数为 1 时，有且只能有一个分项填 1，其余三个均为 0。
-按同一对象将该分项的级别与报告 R14 的最终安全保护等级比对。表三 03 可另作交叉证据。两边明确且等级不同即为异常，引用备案表该级别及数量和报告最终结论。
-报告最终等级不可读或对象无法关联时，仅把这一比对列为待核，保留已经确认的表内加总与唯一性结论。表一 15 统计同一单位已备案通过的历史对象及本次对象，按不同对象去重。
-表一 15 核对第一至第五级数量之和是否等于该栏总数，且总数不得小于 14。15 的历史分项分布不要求与 14 相同。没有历史台账时根据表内实际值完成合计判断。
-在 message 分别写出 14 和 15 的算式、填报总数及比对结果。优先引用两项总数、填 1 或有误的级别及数量单元格、报告最终结论。
-级别标签和值分段时分别引用实际来源。可定位的 0 有效，空白或列关系不明时写明哪一格待核，不当作 0。
+object_number。` + filingObjectCountRule + `
 本次对象数、历史累计数和数据表张数分别核对。区分封面备案表编号和表二 02 的定级对象编号。` + filingObjectSerialRule + `
 报告已有同口径编号时按同一对象对照。顺序号只核对表内实填数字。已证实的合计、唯一性或等级冲突判 fail。
-system_and_unit。先按表二 01 与报告对象名称关联同一定级对象，再比较备案表封面备案单位、表一 01、报告 R01 定级责任单位及系统绑定单位 unit.Name。简称、曾用名、下属部门只有在可证明指向同一法人时视为一致。
+system_information。按同一定级对象核对备案表表二 01、定级报告标题、正文和结论表中的系统名称。
 ` + reportConclusionNameRule + `
-分别判断表一 12 单位类型、13 行业类别的实际勾选和内容是否正确。只有可靠的勾选及同一法人的登记性质、行业证据才能认定错选或正确；单位名称关键词、系统名称和系统用途不能单独证明单位类型或行业。
-表一 02 信用代码逐一比较填报值、unit.Code 及本轮实际提供且能核实同一主体的登记查询值。缺查询结果仍做名录比对；三方不一致时写明差异来源，不猜测正确值。
+unit_information。按同一定级对象分别核对同一角色的单位名称。备案表封面备案单位、表一 01 与报告 R01 定级责任单位、系统绑定单位 unit.Name 按可证明的同一法人关系比对。简称、曾用名或下属部门有实际关联依据时视为一致。
+` + filingIndustrySelectionRule + `
+核验有明确对应字段的单位属地。表一 02 信用代码逐一比较填报值、unit.Code 及本轮实际提供且能核实同一主体的登记查询值。缺查询结果仍做名录比对；三方不一致时写明差异来源，不猜测正确值。
 ` + filingDistrictCodeRule + `表一 11 只核对五项中恰好勾选一项。按名称、类型、行业、信用代码、代码位数及实际勾选分别说明结论，保留已证实差异和准确原文位置，单列待核的值或依据。系统名录、查询值与材料原文须标明各自来源，只把实际原文放入 evidence。
 classification_date。按同一对象分别核对表三 04 定级时间、表二 08 实际投入运行日期及填表日期。系统可以先投入运行、后定级。同一表三 04 定级时间与填表日期必须为同一公历日期。不同日期判 fail，首先写明错误位置和两个实填日期。书写格式和空格差异不影响比对。
-定级报告或专家意见明确记载同口径的定级日期时逐份比对。报告只有明确记载实际投运日期时才比较投运日期。备案表表三两个日期独立核对，报告缺失只影响跨材料比较。报告只写建设时间或落款、缺少模板未要求重复填报的日期时，不据此判不一致或要求补写。若所需日期不可读，明确指出该字段及无法核验的关系。` + filingCoverDatesRule + `
-seals。检查主材料与已检出的专家意见、委托书的适用签章。按文件性质、阶段及明确等级条件判断，缺少适用依据或仅有占位时列人工复核，真实性由人工判断。
+定级报告明确记载同口径的定级日期时与备案表比对。报告只有明确记载实际投运日期时才比较投运日期。备案表表三两个日期独立核对，报告缺失只影响跨材料比较。报告只写建设时间或落款、缺少模板未要求重复填报的日期时，不据此判不一致或要求补写。若所需日期不可读，明确指出该字段及无法核验的关系。` + filingCoverDatesRule + `
+seals。检查定级报告和备案表的适用签章。按文件性质、阶段及明确等级条件判断，缺少适用依据或仅有占位时列人工复核，真实性由人工判断。
 responsible_person。以定级报告 R05 直接负责的主管人员与备案表表一 08“网络安全责任部门联系人”为对应人员，仅比对两处姓名。直接负责的主管人员姓名写在 R05 叙述句中时，引用关联该角色的实际原文。
-姓名相同即满足本项姓名比对。职务、部门称谓和身份证号码的写法不得导致本项转人工。专家签字单独按图像核验。
+姓名相同即满足本项姓名比对。职务、部门称谓和身份证号码的写法不得导致本项转人工。
 姓名明确不一致时判 fail，引用 R05 和表一 08 的真实位置并分别写明姓名。仅在对应人员无法识别或真实归属有疑问时标明具体待核点。
 表一 06 单位负责人、表一 10 数据安全管理部门联系人及表六数据安全负责人按各自字段独立审核。其他岗位在 R05 未出现或与 08 姓名不同，不影响本项人员一致性结论。
-responsible_entity。对 R01 保留各责任主体子项及定级责任单位与 unit.Name 的核对结果。报告写下属部门时，先证实上级法人全称再比较。
+responsible_entity。对 R01 保留责任主体、角色及职责对应子项。
 表一网络安全、数据安全部门与 R01、R05 按同一角色比对。建设、运维、安全主管、定级责任分别核对，不能因单位不同直接判冲突。
-检出委托书时，核对委托方、受托方、所指对象、代办或运维等授权事项、权限与时间。引用委托书及主材料中同一角色的实际记载，不能从有限授权推定定级责任转移。
-assets。对 R02 保留图文一致性、设备数量差异及待复核的拓扑事项。以表二 06、07 及表四对照实际部署、互联、边界及采用技术。
-先按同一对象保留云平台自身备案、普通业务系统上云或非云部署的判断依据。平台自身关注云资源、管理、租户和平台边界。业务系统上云关注实际平台、业务区域、单位接入及本系统边界。非云部署关注机房或托管地和内外网边界。
-表二 06 的部署范围和网络性质、表四的云部署模式、表六 12 的数据存储位置各自核对。局域网、业务专网与公有云可以并存，不能仅凭这些值组合判冲突或要求改勾选。仅核对同一对象、同一范围、同一口径的明确记载是否矛盾。
-按实际原文核对云部署模式、系统使用的云平台名称及同一数据的存储平台类别和名称。例如表四和报告均为公有云、表六写明相关数据存放于该对象使用的同一公有云平台时，将已确认的一致内容作为图文核对依据，不列为问题。平台名称取自本轮实际材料，不能把存储位置推成全部系统的部署位置。
-重点把报告 R02 的网络拓扑描述与可读拓扑图逐项对照。核对适用的平台名称、区域、资产位置、内外网连接、跨界控制点和定级范围。发现差异，写图中的位置和标注、正文的实际记载，并列出涉及的备案表字段。无可用图像依据时写“拓扑图无法核验，需人工进行图文对照”，保留已确认的文字结论，不推定图未送检或原件缺图。
-按设备或图例明确的同类设备组在 findings 逐项输出。code 为 R02，subject 为设备名称或类别，place 为图中位置，field 用 topology_asset_identity、topology_asset_count 或 topology_asset_location。
-引用同一报告的可读原图观察和实际设备原文，两条引文均包含 subject 的具体设备。两边一致写 checked，明确同口径差异写 defect，具体字段无法核实写 pending。其他设备或字段待核时继续保留已核对子项。
-表二 03、表四与 R02 比较适用技术，不能依据报告反推表内勾选。平台等级、平台运维地点和本对象等级、客户运维地点分别比较。
-business_description。对 R03 保留业务独立性的判断依据、正文与子系统表的差异，以及独立的互联与数据调用结果。
+assets。` + topologyAssetReviewRule + `
+无可用图像依据时写“拓扑图无法核验，需人工进行图文对照”，保留可定位的报告原文，不推定图未送检或原件缺图。
+表二 03、表四与报告 R02-08 比较适用技术，不能依据报告反推表内勾选。分别核对平台和本对象的实际使用场景与等级。
+business_description。对 R03 保留业务独立性的判断依据、正文与子系统表的差异，以及系统互联核对结果。
+` + filingInterconnectionComparisonRule + `
 按 R10 区分平台提供的云服务和具体业务系统提供的业务服务。仅平台或基础支撑对象核对实际或预期承载的其他定级对象，不因使用云平台要求业务系统填报云平台的全部租户和等级。
-重点把表二 04 的业务描述当作可能较简短的摘要，按同一定级对象逐项对照报告 R03 承载业务。再核对报告 R10 系统服务描述和表二 05 中明确的服务对象、用途和覆盖范围。
+重点把表二 04 的业务描述当作可能较简短的摘要，按同一定级对象逐项对照报告 R03 承载业务及 R10 系统服务描述。
 摘要概括、同义表述和例举详略可视为一致。报告写了更多功能、服务对象或支撑细节时，不因表二少列举就判不一致。R10 用服务场景解释主要用途即可，不要求重复 R03 的功能清单。
-表二 05 服务对象勾选 03「两者均包括」时已表明覆盖单位内部人员和社会公众。R03 与 R10 分别描述内部人员、公众或各自功能的内容可以互补。只有同口径的明确排除才判服务对象矛盾，地理服务范围另核。区分内部人员、外单位业务人员、直接公众用户与经其他系统间接受影响的人。找不到支持时用 manual，指出缺少哪条实际访问或服务路径，优先引用 businessSection 标记的出处。
+` + filingServicePresenceRule + `报告 R03 和 R10 分别描述的内部人员、公众或各自功能可以互补。报告内部仅在同口径的实际服务描述明确排斥时列为矛盾，优先引用 businessSection 标记的出处。
 carried_data。对 R04 保留数据类别、存储位置、数据责任、级别及使用和流转范围的核对结果，并结合 R06 核对规模。
 以同一对象及数据类别比对表六的个人信息标记、级别、存储和职责。“重要及以上”可对应报告中的重要或核心数据，不能借此推断具体级别。
 分别关联同一数据的主库存储、备份及其他用途。公有云和本单位机房可以同时存储不同数据，也可以承担同一数据的不同用途。仅在同口径的明确原文互相排斥时列出冲突，并引用双方实际位置。
@@ -116,7 +106,7 @@ protection_level。按表三 01、02、03 对照报告 R07 至 R09、R11 至 R14
 注明缺的是备案表表三的哪一项，还是报告的客体、程度、正文等级、矩阵底纹或最终结论。分别写清模板计算值、材料明示值和标记坐标。
 仅据已引用的结构证据保留两张报告矩阵的坐标、底纹和固定文字差异。缺少底纹时不从文字反推标记，缺少勾选证据时不从等级反推选项。
 两分项可核实时核对最终等级是否取较高者，同时保留单件中已证实的分项矛盾和待复核事项。
-检出同一对象专家意见时，另比对其中实际记载的等级、评审结论和定级时间。侵害客体论证以本对象的实际数据、服务和因果关系判断。有可用对照语料时文本相似度仅作复核线索，单件不生成虚构百分比。
+侵害客体论证以本对象的实际数据、服务和因果关系判断。有可用对照语料时文本相似度仅作复核线索，单件不生成虚构百分比。
 filing_certificate。按表二 03、表四和报告所述技术核对适用场景，检查表内平台名称、等级、编号和证明填写。仅当云计算与大数据均明确未采用时可选 not_applicable。
 ` + filingUnusedBigDataRule + filingCertificateRule + certificateEvidencePrompt + `
 表四勾选以与本栏选项直接对应的原件标记为准。两类技术及证明分别核对，已定位到同一证明栏的内嵌图片认定已提供；附件名称空白无需补填，另核对内容和平台归属。按实际角色核对表四。云服务商核对平台侧信息。云服务客户核对所用平台证明字段，平台编号和等级不能代替本系统的编号和等级。私有云仅自用按模板核对两侧，角色不清时列明待核依据。
@@ -150,13 +140,14 @@ type MaterialReview struct {
 
 // BatchResult 承载同一次审核的原件处理记录和终审结论。
 type BatchResult struct {
-	Materials          []MaterialReview
-	Checks             []Result
-	Coverage           *Coverage
-	IndustryType       string                 `json:"industryType,omitempty"`
-	WindowCoverage     documentWindowCoverage `json:"windowCoverage,omitempty"`
-	SubcheckPlan       []AuditSubcheck        `json:"-"`
-	comparisonFinished bool
+	Materials            []MaterialReview
+	Checks               []Result
+	Coverage             *Coverage
+	IndustryType         string                 `json:"industryType,omitempty"`
+	WindowCoverage       documentWindowCoverage `json:"windowCoverage,omitempty"`
+	SubcheckPlan         []AuditSubcheck        `json:"-"`
+	TopologyObservations []Evidence             `json:"topologyObservations,omitempty"`
+	comparisonFinished   bool
 }
 
 // BatchProgress 被同步调用，用于记录当前批次处理阶段和逐件结果。
@@ -197,11 +188,12 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 ) (BatchResult, error) {
 	var batch BatchResult
 	docs = slices.DeleteFunc(slices.Clone(docs), func(doc Document) bool {
-		return doc.Kind != form && doc.Kind != report && !IsSupplementalMaterial(doc.Kind)
+		return doc.Kind != form && doc.Kind != report
 	})
 	if len(docs) == 0 {
 		return batch, ErrNoReviewMaterials
 	}
+	docs = suppressIndustryRemarksForModel(docs)
 	batchModel := *d
 	batchModel.slots = make(chan struct{}, maxConcurrentModelRequests)
 	d = &batchModel
@@ -256,6 +248,9 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		return batch, errors.Join(ErrSummaryIncomplete, windowErr)
 	}
 	followupErr := d.followupDocuments(ctx, reviewed, unit, progress, &batch, store)
+	for _, file := range reviewed {
+		batch.TopologyObservations = append(batch.TopologyObservations, directTopologyObservations(file.checks)...)
+	}
 	if followupErr != nil && !errors.Is(followupErr, errComparisonIncomplete) {
 		batch.Checks = retainedTimedOutChecks(reviewed)
 		if IsReviewTimeout(followupErr) {
@@ -477,7 +472,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 				reviewErr = ErrModelBatchBudget
 			case errors.Is(reviewErr, ErrModelBatchBudget):
 			case IsReviewTimeout(result.err) || result.err != nil && !IsReviewTimeout(reviewErr) &&
-				!IsSupplementalMaterial(docs[result.index].Kind) && (reviewErr == nil || !errors.Is(result.err, ErrNoEvidence)):
+				(reviewErr == nil || !errors.Is(result.err, ErrNoEvidence)):
 				reviewErr = result.err
 			}
 		}
@@ -628,7 +623,7 @@ func applyDocumentReview(result documentReviewResult, docs []Document,
 	if result.err == nil {
 		verified[index] = reviewedDocument{doc: docs[index], checks: checks,
 			industryType: result.industryType, windowCoverage: result.windowCoverage}
-	} else if len(checks) != 0 || IsSupplementalMaterial(docs[index].Kind) {
+	} else if len(checks) != 0 {
 		verified[index] = reviewedDocument{doc: docs[index], checks: checks, windowCoverage: result.windowCoverage}
 	}
 	state := materialOutcome(docs[index], checks, result.err)
@@ -705,9 +700,12 @@ var ErrSummaryIncomplete = errors.New("汇总终审未全部完成")
 // 参数 ctx、files、unit、store 为批次上下文、前序结论、名录和检查点存储。
 // 返回值 终审结论，部分完成时附带 ErrSummaryIncomplete，其他执行错误原样返回。
 func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocument, unit Unit, store ReviewCheckpoints) ([]Result, error) {
+	files = slices.DeleteFunc(slices.Clone(files), func(file reviewedDocument) bool {
+		return file.doc.Kind != form && file.doc.Kind != report
+	})
 	confirmed := confirmedSummaryFindings(files)
 	readable := slices.DeleteFunc(slices.Clone(files), func(item reviewedDocument) bool {
-		return len(item.checks) == 0 && !IsSupplementalMaterial(item.doc.Kind)
+		return len(item.checks) == 0
 	})
 	reviews, sources := summarySources(readable)
 	sources = appendSummaryTopologyAssetSources(readable, sources)
@@ -741,7 +739,6 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	}
 	preserveDocumentIssues(results, files)
 	preserveIndividualFindings(results, files)
-	preserveSupplementalIssues(results, files)
 	for index, current := range results {
 		finding, known := confirmed[current.RuleID]
 		if !known {
@@ -777,7 +774,7 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, sources []preparedSource,
 	rules []Rule, confirmed map[string]Result, unit Unit, store ReviewCheckpoints,
 ) ([]Result, error) {
-	instructions := strings.Replace(auditSystemPrompt, "核对 rules 的 11 项", "核对 rules 列出的检查项", 1)
+	instructions := auditSystemPrompt
 	if len(rules) != len(catalog) {
 		var retained map[string]bool
 		reviews, retained = selectGroupReviews(reviews, rules)
@@ -954,12 +951,11 @@ func retainIncompleteSummary(results []Result, files []reviewedDocument) []Resul
 
 // retainedTimedOutChecks 用途 在续审次数用尽时保留中断前完成的单件及可独立核实的问题。
 // 参数 files 为截至中断时的原件审核记录。
-// 返回值 仍按规则目录排列并保留实际拓扑观察的 11 项结果。
+// 返回值 仍按规则目录排列并保留实际拓扑观察的逐项结果。
 func retainedTimedOutChecks(files []reviewedDocument) []Result {
 	results := retainIncompleteSummary(nil, files)
 	preserveDocumentIssues(results, files)
 	preserveIndividualFindings(results, files)
-	preserveSupplementalIssues(results, files)
 	preserveReportGradeConflicts(results, files)
 	preserveFilingDateConflicts(results, files)
 	preserveTopologyReviews(results, files)

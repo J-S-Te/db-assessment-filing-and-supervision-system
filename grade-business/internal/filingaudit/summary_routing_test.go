@@ -40,7 +40,7 @@ func TestSummaryRoutesLargeInputBeforeModelCall(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if input.Group == "" || len(input.Rules) > 5 {
+		if input.Group == "" || len(input.Rules) >= len(Rules()) {
 			t.Errorf("长输入应直接分组，实际收到 %d 条、组别 %q", len(input.Rules), input.Group)
 		}
 		var items []aiItem
@@ -84,9 +84,10 @@ func TestSummaryBudgetStopsFurtherProviderRequests(t *testing.T) {
 	model.endpoint = server.URL
 	ctx := WithPriorSummaryDuration(t.Context(), 15*time.Minute)
 	results, err := model.summarizeWithBudget(ctx, summaryFindingFixtures(), Unit{}, nil)
+	date := filingRuleResult(t, results, "classification_date")
 	if !errors.Is(err, ErrSummaryBudgetExhausted) || !errors.Is(err, ErrSummaryIncomplete) ||
 		IsReviewTimeout(err) || requests.Load() != 0 ||
-		len(results) != len(Rules()) || results[2].Status != "fail" || len(results[2].Evidence) != 2 {
+		len(results) != len(Rules()) || date.Status != "fail" || len(date.Evidence) != 2 {
 		t.Fatalf("预算耗尽应停止续跑并保留日期发现，实际 %d 项、%d 次请求、错误 %v",
 			len(results), requests.Load(), err)
 	}

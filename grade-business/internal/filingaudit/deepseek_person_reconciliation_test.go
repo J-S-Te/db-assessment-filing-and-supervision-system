@@ -42,8 +42,7 @@ func TestSummaryKeepsVerifiedPersonnelAfterWindowReview(t *testing.T) {
 	}
 }
 
-// TestSummaryKeepsOnlyApplicablePersonnelChecks 用途 区分未检出专家附件、
-// 已纳入核验的专家签字和报告职责问题。
+// TestSummaryKeepsOnlyApplicablePersonnelChecks 用途 验证暂停的专家附件不会遮盖人员姓名及报告职责结论。
 // 参数 t 为测试上下文。
 // 返回值 无。
 func TestSummaryKeepsOnlyApplicablePersonnelChecks(t *testing.T) {
@@ -52,7 +51,7 @@ func TestSummaryKeepsOnlyApplicablePersonnelChecks(t *testing.T) {
 		expert                          bool
 	}{
 		{name: "无专家附件", expected: "pass"},
-		{name: "已纳入专家附件", expert: true, expected: "manual"},
+		{name: "专家附件已暂停", expert: true, expected: "pass"},
 		{name: "独立职责缺陷", expected: "fail", separateFinding: "安全工作应急巡检职责未明确"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,11 +74,8 @@ func TestSummaryKeepsOnlyApplicablePersonnelChecks(t *testing.T) {
 			if got.Status != tc.expected || !strings.Contains(got.Message, "姓名一致") {
 				t.Errorf("主管人员结论不正确：%s / %s", got.Status, got.Message)
 			}
-			if !tc.expert && strings.Contains(got.Message, "专家签字") {
-				t.Errorf("无专家附件仍留下无源签字待核：%s", got.Message)
-			}
-			if tc.expert && len(issuesForCheck(got)) == 0 {
-				t.Error("已纳入的专家意见仍应有单独的签字待核")
+			if strings.Contains(got.Message, "专家签字") || strings.Contains(got.Message, "专家意见") {
+				t.Errorf("暂停的材料仍留下辅助核验意见：%s", got.Message)
 			}
 			if tc.separateFinding != "" && !slices.ContainsFunc(got.findings, func(finding reviewFinding) bool {
 				return finding.Kind == "defect" && finding.Field == "incident_duty"
@@ -234,7 +230,7 @@ func TestSummarySeparatesContactFromUnscopedExpertSignature(t *testing.T) {
 		want                string
 	}{
 		{name: "缺少无适用范围的附件", want: "pass"},
-		{name: "确有专家意见附件", expert: true, want: "manual"},
+		{name: "存在已暂停的专家意见附件", expert: true, want: "pass"},
 		{name: "姓名并非一致", text: "双方姓名不一致，但专家签字原件图像未提供，签字需人工复核。", want: "manual"},
 		{name: "另有职责未核", text: "双方姓名均为“赵样”，但专家签字原件图像未提供，职责也待核。", want: "manual"},
 		{name: "另一个段落", otherRef: true, want: "manual"},

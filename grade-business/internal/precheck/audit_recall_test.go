@@ -45,8 +45,8 @@ func TestLocalRulesOnlyFillUnverifiedModelChecks(t *testing.T) {
 	}{
 		{name: "全量有证据时跳过本地检查", wantStatus: "pass"},
 		{name: "只补其他缺项时保留模型判断", missingRule: "classification_date", wantStatus: "pass"},
-		{name: "名录规则缺项时执行本地检查", missingRule: "system_and_unit", wantStatus: "fail"},
-		{name: "只有图像位置不构成结论", missingRule: "system_and_unit", locationOnly: true, wantStatus: "fail"},
+		{name: "名录规则缺项时执行本地检查", missingRule: filingaudit.UnitInformationRuleID, wantStatus: "fail"},
+		{name: "只有图像位置不构成结论", missingRule: filingaudit.UnitInformationRuleID, locationOnly: true, wantStatus: "fail"},
 		{name: "明确待核原因是有效模型结论", pending: true, wantStatus: "manual"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -67,7 +67,7 @@ func TestLocalRulesOnlyFillUnverifiedModelChecks(t *testing.T) {
 					}
 					item.Evidence[0].Kind = "image_location"
 				}
-				if test.pending && rule.ID == "system_and_unit" {
+				if test.pending && rule.ID == filingaudit.UnitInformationRuleID {
 					item.Status, item.Message, item.Evidence = "manual", "该材料的单位角色需明确后比对", nil
 				}
 				checks = append(checks, item)
@@ -83,7 +83,7 @@ func TestLocalRulesOnlyFillUnverifiedModelChecks(t *testing.T) {
 				t.Fatalf("混合批次应保留 AI 来源：%+v，%v", result, err)
 			}
 			index := slices.IndexFunc(result.checks, func(check filingaudit.Result) bool {
-				return check.RuleID == "system_and_unit"
+				return check.RuleID == filingaudit.UnitInformationRuleID
 			})
 			if index < 0 || result.checks[index].Status != test.wantStatus {
 				t.Fatalf("名录结果应为 %s：%+v", test.wantStatus, result.checks)
@@ -130,7 +130,7 @@ func TestUnverifiedModelPassTriggersLocalDirectoryCheck(t *testing.T) {
 		t.Fatalf("整批缺少有效模型结论时应走本地兜底：%s，%v", result.source, stages)
 	}
 	for _, check := range result.checks {
-		if check.RuleID != "system_and_unit" {
+		if check.RuleID != filingaudit.UnitInformationRuleID {
 			continue
 		}
 		if check.Status != "fail" || len(check.Evidence) == 0 || check.Evidence[0].AttachmentID != "form" {

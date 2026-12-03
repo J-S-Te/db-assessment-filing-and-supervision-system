@@ -153,8 +153,7 @@ func (d *DeepSeek) recheckTopologyAssets(ctx context.Context, doc Document, imag
 	source := imageObservationSource(doc, image, 0, visualObservation{Status: topologyObserved, Value: ref.Quote})
 	sources := append(texts, *source)
 	rule := Rule{ID: "assets", Title: "被测对象资产",
-		Method: "仅核对当前报告及所给的一个拓扑裁切中的设备、连接和边界。只核对双方均可定位的内容。" +
-			topologyAssetComparisonPrompt}
+		Method: topologyAssetReviewRule + topologyAssetComparisonPrompt}
 	result, err := runVisualRecheckStage(ctx, store, scope, "assets", func(ctx context.Context) (Result, error) {
 		ctx = withUsageScope(ctx, scope, "topology-asset-recheck")
 		ctx = context.WithValue(ctx, summaryStopAfterTimeoutKey, true)

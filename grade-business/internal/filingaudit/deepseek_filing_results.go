@@ -115,6 +115,8 @@ func finalizeFilingResults(results []Result, sources []preparedSource) {
 		result.findings = mergeReviewFindings(nil, findings)
 		changes = append(changes, unstructuredFilingAdjustments(result, index, true)...)
 		result = reconcileFilingResult(result, changes)
+		result = guardIdentityMessage(result)
+		result = guardAuditReviewScope(result)
 		clearResolvedDatePending(&result)
 		result.Message = strings.Join(deduplicateAuditLines(protectionMessageLines(result.Message)), "\n")
 		results[i] = guardFilingCertificateStatus(guardUnusedBigData(result, index), index)
@@ -142,10 +144,13 @@ func filingAdjustmentMatches(rule, line string, change filingAdjustment) bool {
 func unstructuredFilingAdjustments(result Result, index map[string]preparedSource, structured bool) []filingAdjustment {
 	var changes []filingAdjustment
 	for _, line := range protectionMessageLines(result.Message) {
+		if outdatedAuditReviewClaim(result.RuleID, "", line, false) {
+			continue
+		}
 		field := reviewFilingField(result.RuleID, line)
 		alwaysVerify := field == filingCoverDatesField || field == "district_code" ||
 			field == filingDataCaptionField || field == "cloud_certificate_content" || result.RuleID == filingObjectField ||
-			field == reportConclusionNameField ||
+			field == reportConclusionNameField || field == interconnectionConsistencyField ||
 			len(filingDetailReviewFields(result.RuleID, line)) > 0
 		if field == "" || structured && !alwaysVerify {
 			continue
