@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -175,11 +176,23 @@ func TestRecommendationReadsStoredAndArchivedIssues(t *testing.T) {
 		t.Fatal(err)
 	}
 	issues := []filingaudit.Issue{
-		{ID: "first", RuleID: "protection_level", Kind: "defect", Status: "confirmed", Message: "业务等级填错"},
-		{ID: "second", RuleID: "protection_level", Kind: "cross_defect", Status: "confirmed", Message: "最终等级不一致"},
+		{ID: strings.Repeat("a", 64), RuleID: "protection_level", Kind: "defect",
+			Status: "confirmed", Message: "业务等级填错"},
+		{ID: strings.Repeat("b", 64), RuleID: "protection_level", Kind: "cross_defect",
+			Status: "confirmed", Message: "最终等级不一致"},
+		{ID: strings.Repeat("c", 64), RuleID: "classification_date", Kind: "pending",
+			Status: "pending", Message: "核对定级报告原件日期"},
 	}
+	coverage := &filingaudit.Coverage{Status: "complete", Subchecks: []filingaudit.AuditSubcheck{
+		{RuleID: "classification_date", Key: "filing_form_dates", Title: "备案表定级时间与填表日期",
+			Status: "checked", Evidence: []filingaudit.Evidence{{
+				AttachmentID: "00000000-0000-4000-8000-000000000005", FileName: "合订件.docx", ScopeID: "filing_form",
+				Location: "第 11 段", Quote: "2026年10月22日",
+				WordAnchor: filingaudit.WordEvidenceAnchor{Paragraph: 11, Table: 3, Row: 4, Column: 2},
+			}}},
+	}}
 	_, err = pool.Exec(t.Context(), `UPDATE filing_prechecks
-		SET status='succeeded', audit_issues=$1, audit_coverage='{"status":"complete"}' WHERE id=$2`, issues, first.ID)
+		SET status='succeeded', audit_issues=$1, audit_coverage=$2 WHERE id=$3`, issues, coverage, first.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,9 +209,21 @@ func TestRecommendationReadsStoredAndArchivedIssues(t *testing.T) {
 		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
-		if recommendation := result.Advice; recommendation == nil ||
-			recommendation.ConfirmedIssueCount != 2 || recommendation.Action != "correct" {
+		if result.Coverage == nil || len(result.Coverage.Subchecks) != 1 ||
+			len(result.Coverage.Subchecks[0].Evidence) != 1 ||
+			result.Coverage.Subchecks[0].Evidence[0] != coverage.Subchecks[0].Evidence[0] {
+			t.Fatalf("%s批次丢失子项原文定位：%+v", stage, result.Coverage)
+		}
+		recommendation := result.Advice
+		if recommendation == nil || recommendation.Action != "correct" ||
+			recommendation.ConfirmedIssueCount != 2 || len(recommendation.ConfirmedIssues) != 2 ||
+			recommendation.PendingIssueCount != 1 || len(recommendation.PendingIssues) != 1 {
 			t.Fatalf("%s批次丢失独立问题：%+v", stage, recommendation)
+		}
+		if recommendation.ConfirmedIssues[0].ID != issues[0].ID ||
+			recommendation.ConfirmedIssues[1].ID != issues[1].ID ||
+			recommendation.PendingIssues[0].ID != issues[2].ID {
+			t.Fatalf("%s批次未保留原逐条问题标识：%+v", stage, recommendation)
 		}
 		if stage == "当前" {
 			next, err := service.Start(t.Context(), filing)
@@ -225,8 +250,8 @@ func TestRecommendationDistinguishesLegacyAndEmptyIssueSnapshots(t *testing.T) {
 	checks := []filingaudit.Result{{RuleID: "assets", Status: "manual", Message: "资产边界需看图核验"}}
 	fixtures := []struct {
 		snapshot any
-		expected int
-	}{{nil, 1}, {[]filingaudit.Issue{}, 0}}
+		legacy   bool
+	}{{nil, true}, {[]filingaudit.Issue{}, false}}
 	for _, fixture := range fixtures {
 		if _, err := pool.Exec(t.Context(), `UPDATE filing_prechecks
 			SET status='succeeded', audit_issues=$1, check_results=$2 WHERE id=$3`, fixture.snapshot, checks, job.ID); err != nil {
@@ -236,8 +261,11 @@ func TestRecommendationDistinguishesLegacyAndEmptyIssueSnapshots(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if advice := recommendReview(result); advice == nil || advice.PendingIssueCount != fixture.expected {
-			t.Fatalf("快照 %v 的待核问题数错误：%+v", fixture.snapshot, advice)
+		advice := recommendReview(result)
+		if advice == nil || advice.RuleCounts.Pending != 1 || advice.PendingIssueCount != 0 ||
+			len(advice.PendingIssues) != 0 || (result.Issues == nil) != fixture.legacy ||
+			strings.Contains(advice.Summary, "规则级人工复核提示为被测对象资产") != fixture.legacy {
+			t.Fatalf("快照 %v 未保留规则级结论及快照边界：%+v", fixture.snapshot, advice)
 		}
 	}
 }

@@ -203,3 +203,104 @@ class FilingAuditEvaluationTest(unittest.TestCase):
         issue["source"] = "deepseek"
         with self.assertRaises(ValueError):
             evaluate(labels, {"cases": [sample]})
+
+    def test_legacy_inputs_keep_existing_report_shape(self):
+        """用途 验证旧版标注搭配含新版子项的观测仍沿用原报告。
+        参数 无。
+        返回值 无。
+        """
+        labels = {"cases": [{"id": "A", "defects": []}]}
+        legacy = {"id": "A", "automated": []}
+        observed = dict(legacy, coverage={"subchecks": [{
+            "ruleId": "assets", "key": "count", "scopeKey": "report", "status": "checked",
+        }]})
+        self.assertEqual(evaluate(labels, {"cases": [observed]}),
+                         evaluate(labels, {"cases": [legacy]}))
+        self.assertNotIn("subcheckCoverage", evaluate(labels, {"cases": [legacy]}))
+
+    def test_subcheck_coverage_counts_scopes_and_keeps_missing_in_denominator(self):
+        """用途 验证分范围回执、缺失、重复和未核验状态分别计量。
+        参数 无。
+        返回值 无。
+        """
+        key = {"ruleId": "assets", "key": "count"}
+        labels = {"cases": [
+            {"id": "A", "defects": [], "subchecks": [
+                dict(key, scopeKey=scope) for scope in ("one", "two", "three", "four")]},
+            {"id": "B", "defects": [], "subchecks": [dict(key, scopeKey="one")]},
+        ]}
+        pages = [{"offset": 0, "materialRevision": 7, "available": True, "items": []}]
+        report = evaluate(labels, {"cases": [
+            {"id": "A", "issuePages": pages, "coverage": {"subchecks": [
+                dict(key, scopeKey="one", status="checked"),
+                dict(key, scopeKey="two", status="insufficient_evidence"),
+                dict(key, scopeKey="three", status="checked"),
+                dict(key, scopeKey="three", status="execution_failed"),
+                dict(key, scopeKey="other", status="issue_found"),
+                dict(key, status="checked"),
+            ]}},
+            {"id": "B", "automated": []},
+        ]})
+        coverage = report.get("subcheckCoverage", {})
+        self.assertEqual(coverage.get("expected"), 5)
+        self.assertEqual(coverage["recorded"], 2)
+        self.assertEqual(coverage["verified"], 1)
+        self.assertEqual(coverage["recordedRate"], 0.4)
+        self.assertEqual(coverage["verifiedRate"], 0.2)
+        self.assertEqual(coverage["byStatus"]["insufficient_evidence"], 1)
+        self.assertEqual(coverage["missing"], [
+            dict(key, caseId="A", scopeKey="four"), dict(key, caseId="B", scopeKey="one")])
+        self.assertEqual(coverage["duplicates"], [dict(key, caseId="A", scopeKey="three")])
+        self.assertEqual(coverage["unexpected"], [dict(key, caseId="A", scopeKey="other")])
+        self.assertTrue(report["automated"]["scoringComplete"])
+
+    def test_evidence_requires_all_original_locations_for_each_subcheck(self):
+        """用途 验证双边证据集合须精确一致，Word 行列、归档成员和材料范围参与评分。
+        参数 无。
+        返回值 无。
+        """
+        key = {"ruleId": "classification_date", "key": "cross_date", "scopeKey": "both"}
+        left = {"attachmentId": "a", "memberPath": "目录/备案.docx",
+                "scopeId": "filing_form", "location": "第 3 段",
+                "wordAnchor": {"paragraph": 3, "table": 2, "row": 1, "column": 2}}
+        right = {"attachmentId": "b", "scopeId": "classification_report", "location": "第 9 段",
+                 "wordAnchor": {"paragraph": 9}}
+        actual_left = {**left, "fileName": "材料.zip / 目录/备案.docx", "quote": "不评分的正文"}
+        del actual_left["memberPath"]
+        labels = {"cases": [{"id": "A", "defects": [], "subchecks": [
+            dict(key, evidence=[left, right])]}]}
+        right_result = dict(right, fileName="报告.docx")
+        cases = (
+            ([right_result, actual_left, right_result], 1),
+            ([actual_left], 0),
+            ([actual_left, right_result, {**right_result, "location": "第 10 段"}], 0),
+            ([{**actual_left, "scopeId": "classification_report"}, right_result], 0),
+            ([{**actual_left, "wordAnchor": {**left["wordAnchor"], "column": 3}}, right_result], 0),
+            ([{**actual_left, "wordAnchor": None}, right_result], 0),
+            ([{**actual_left, "fileName": "材料.zip / 目录/其他.docx"}, right_result], 0),
+        )
+        for evidence, matching in cases:
+            with self.subTest(evidence=evidence):
+                report = evaluate(labels, {"cases": [{"id": "A", "automated": [],
+                    "coverage": {"subchecks": [dict(key, status="checked", evidence=evidence)]}}]})
+                scores = report.get("evidenceExactMatch", {})
+                self.assertEqual(scores.get("expected"), 1)
+                self.assertEqual(scores["matched"], matching)
+                self.assertEqual(scores["rate"], matching)
+        missing = evaluate(labels, {"cases": []}).get("evidenceExactMatch", {})
+        self.assertEqual(missing.get("missingSubchecks"), [dict(key, caseId="A")])
+
+    def test_gold_subcheck_identities_and_evidence_must_be_complete(self):
+        """用途 验证无范围或重复的新版黄金标注，以及没有原件位置的黄金证据均被拒绝。
+        参数 无。
+        返回值 无。
+        """
+        key = {"ruleId": "assets", "key": "count", "scopeKey": "report"}
+        partial_table = {"attachmentId": "a", "location": "第 3 段",
+                         "wordAnchor": {"paragraph": 3, "table": 2, "row": 1}}
+        samples = ([dict(key, scopeKey="")], [dict(key, evidence=[{"attachmentId": "a"}])],
+                   [dict(key, evidence=[partial_table])], [key, key])
+        for rows in samples:
+            labels = {"cases": [{"id": "A", "defects": [], "subchecks": rows}]}
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                evaluate(labels, {"cases": []})

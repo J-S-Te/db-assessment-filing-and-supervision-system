@@ -2,6 +2,7 @@ package filingaudit
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -25,6 +26,7 @@ type filingCountBlock struct {
 	key      string
 	label    string
 	minLevel int
+	page     int
 	cells    []filingFormCell
 }
 
@@ -216,10 +218,10 @@ func filingCountBlocks(doc Document) []filingCountBlock {
 		total := filingLabeledCells(row.Cells, "15", labels[filingTotalCount])
 		switch {
 		case len(current) != 0:
-			blocks = append(blocks, filingCountBlock{filingCurrentCount, "表一 14", 2, current})
+			blocks = append(blocks, filingCountBlock{filingCurrentCount, "表一 14", 2, row.Page, current})
 			page = row.Page
 		case len(total) != 0:
-			blocks = append(blocks, filingCountBlock{filingTotalCount, "表一 15", 1, total})
+			blocks = append(blocks, filingCountBlock{filingTotalCount, "表一 15", 1, row.Page, total})
 			page = row.Page
 		case page == row.Page && (first == "" || strings.HasSuffix(first, "定级对象数")):
 			last := &blocks[len(blocks)-1]
@@ -229,6 +231,15 @@ func filingCountBlocks(doc Document) []filingCountBlock {
 		}
 	}
 	return blocks
+}
+
+// countBlocksOnPage 用途 取得同一物理表的数量栏，不跨表复用。
+// 参数 blocks、page 为原件的全部数量栏及目标物理表编号。
+// 返回值 按原件顺序保留的当前表数量栏。
+func countBlocksOnPage(blocks []filingCountBlock, page int) []filingCountBlock {
+	return slices.DeleteFunc(slices.Clone(blocks), func(block filingCountBlock) bool {
+		return block.page != page
+	})
 }
 
 // filingBlockEvidence 用途 提供同一字段跨 Word 单元格的实际脱敏原文。

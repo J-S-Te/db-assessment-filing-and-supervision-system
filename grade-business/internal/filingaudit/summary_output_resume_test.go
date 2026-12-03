@@ -55,7 +55,11 @@ func TestSingleSummaryOutputRetryResumesWithoutTruncatingAgain(t *testing.T) {
 	config.ReasoningEffort, config.SummaryMaxTokens, config.RetryMaxTokens = "max", baseBudget, retryBudget
 	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
 	review := boundedSummaryGroup{group: group, scope: "same-original-input", store: store}
-	job := WithSummaryOutputResumeJob(t.Context(), "00000000-0000-4000-8000-100000000005")
+	var traces []*ModelCallTrace
+	observed := WithUsageObserver(t.Context(), func(_ context.Context, usage Usage) {
+		traces = append(traces, usage.Trace)
+	})
+	job := WithSummaryOutputResumeJob(observed, "00000000-0000-4000-8000-100000000005")
 	first := newDeepSeek(config, "fixture-key")
 	first.endpoint = server.URL
 	results, err := first.summarizeBoundedGroup(job, review, rules, make(map[string]Result))
@@ -75,6 +79,17 @@ func TestSingleSummaryOutputRetryResumesWithoutTruncatingAgain(t *testing.T) {
 	lock.Unlock()
 	if want := []int{baseBudget, retryBudget, retryBudget}; !slices.Equal(firstBudgets, want) || !sameWire {
 		t.Fatalf("续领应直接复用相同扩额请求：实际 %v，期望 %v；同一请求=%t", firstBudgets, want, sameWire)
+	}
+
+	if len(traces) != 3 || traces[0] == nil || traces[1] == nil || traces[2] == nil {
+		t.Fatalf("终审的原请求、截断补审和续领分别应有用量记录：%+v", traces)
+	}
+	if traces[0].Attempt != 1 || traces[1].Attempt != 2 || traces[2].Attempt != 2 ||
+		traces[1].RetryReason != "output_limit" || traces[2].RetryReason != "output_checkpoint" ||
+		traces[0].ScopeKey != traces[1].ScopeKey || traces[1].ScopeKey != traces[2].ScopeKey ||
+		traces[0].InputDigest == traces[1].InputDigest || traces[1].InputDigest != traces[2].InputDigest {
+		t.Fatalf("三次请求应共享规则范围但记录实际输入与重试原因：%+v / %+v / %+v",
+			traces[0], traces[1], traces[2])
 	}
 
 	otherJob := WithSummaryOutputResumeJob(t.Context(), "00000000-0000-4000-8000-100000000006")

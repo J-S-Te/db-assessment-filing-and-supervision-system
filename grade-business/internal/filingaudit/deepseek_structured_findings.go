@@ -97,9 +97,22 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 		!hasServiceMatrixSelection(citedProtectionSources(proof.Evidence, raw.Evidence, index)) {
 		proof.Status = "manual"
 	}
-	if status == "fail" && proof.Status != "fail" ||
-		finding.Kind == "cross_defect" && !crossFindingHasDifferentValues(rule, finding.Evidence) {
+	if status == "fail" && proof.Status != "fail" {
 		finding.Kind = "pending"
+	}
+	if finding.Kind == "cross_defect" {
+		if rule == "classification_date" {
+			message, evidence := verifiedDateComparison(finding.Evidence, index, true)
+			if message == "" {
+				finding.Kind, finding.Text, finding.Evidence = "pending", dateComparisonPending, nil
+			} else {
+				finding.Text, finding.Evidence = message, evidence
+			}
+			return finding, true
+		}
+		if !crossFindingHasDifferentValues(rule, finding.Evidence) {
+			finding.Kind = "pending"
+		}
 	}
 	if status == "fail" && proof.Status == "fail" && proof.Message != message {
 		finding.Text = proof.Message
@@ -124,13 +137,15 @@ func findingText(text string, limit int) string {
 func mergeReviewFindings(existing, incoming []reviewFinding) []reviewFinding {
 	merged := slices.Clone(existing)
 	for _, finding := range incoming {
+		exactTopologyFinding := finding.Code == "R02" || strings.HasPrefix(finding.Field, "topology_")
+		place := normalizeIssuePosition(finding.Place)
+		hasLocatedDefect := place != "" && (finding.Kind == "defect" || finding.Kind == "cross_defect")
 		position := slices.IndexFunc(merged, func(other reviewFinding) bool {
 			return finding.Kind == other.Kind && finding.Code == other.Code && finding.Field == other.Field &&
-				finding.Subject == other.Subject &&
+				finding.Subject == other.Subject && place == normalizeIssuePosition(other.Place) &&
 				((auditIssueTextKey(finding.Text) == auditIssueTextKey(other.Text) &&
-					comparable(finding.Place) == comparable(other.Place) &&
-					sameIssueEvidenceLocations(finding.Evidence, other.Evidence)) ||
-					(finding.Field != "" && len(finding.Evidence) > 0 &&
+					sameTypedIssueEvidence(finding.Evidence, other.Evidence)) ||
+					(!exactTopologyFinding && hasLocatedDefect && finding.Field != "" && len(finding.Evidence) > 0 &&
 						len(finding.Evidence) == len(other.Evidence) &&
 						!slices.ContainsFunc(finding.Evidence, func(ref Evidence) bool {
 							return !slices.Contains(other.Evidence, ref)
@@ -157,11 +172,12 @@ func sameIssueEvidenceLocations(first, second []Evidence) bool {
 	type sourceLocation struct {
 		material materialKey
 		location string
+		region   string
 	}
 	locations := func(refs []Evidence) map[sourceLocation]bool {
 		result := make(map[sourceLocation]bool)
 		for _, ref := range refs {
-			result[sourceLocation{ref.materialKey(), ref.Location}] = true
+			result[sourceLocation{ref.materialKey(), ref.Location, ref.VisualRegionID}] = true
 		}
 		return result
 	}

@@ -34,10 +34,20 @@ var evaluateRules = [...]func(*evaluation, auditInput){
 // 参数 docs 为实际备案材料，unit 为关联名录，asOf 为本次执行日期。
 // 返回值 每项的状态、理由及真实原文依据。
 func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
+	return evaluateSelectedRules(docs, unit, asOf, catalog)
+}
+
+// evaluateSelectedRules 用途 按正式目录顺序运行指定的本地正文规则。
+// 参数 docs 为备案原件，unit 为名录，asOf 为核对日期，rules 为本轮待核规则。
+// 返回值 每项的状态、理由及原件依据。
+func evaluateSelectedRules(docs []Document, unit Unit, asOf time.Time, rules []Rule) []Result {
 	data := auditInput{collect(docs), unit, asOf, docs}
-	results := make([]Result, 0, len(catalog))
+	results := make([]Result, 0, len(rules))
 	ambiguous := hasAmbiguousObjectNumbers(docs)
 	for index, rule := range catalog {
+		if !slices.ContainsFunc(rules, func(selected Rule) bool { return selected.ID == rule.ID }) {
+			continue
+		}
 		outcome := evaluation{objectAmbiguous: ambiguous}
 		evaluateRules[index](&outcome, data)
 		result := Result{RuleID: rule.ID, Status: "pass", Message: "已核对规则所需字段，未发现不一致。", Evidence: outcome.Evidence}
@@ -172,6 +182,14 @@ func evaluateObjectNumber(out *evaluation, in auditInput) {
 			}
 		}
 	}
+	// 有原件物理表一时，表内数量关系由 preserveFilingFormFindings 按同一物理表复算。
+	if slices.ContainsFunc(in.docs, func(doc Document) bool {
+		return doc.Kind == form && slices.ContainsFunc(doc.Lines, func(line Line) bool {
+			return line.FormRow != nil && line.FormRow.Table == 1
+		})
+	}) {
+		current = nil
+	}
 	checkCumulativeObjectCount(out, current, total)
 }
 
@@ -228,7 +246,7 @@ func (out *evaluation) matchDirectory(label string, values []value, registered s
 	}
 }
 
-// evaluateDates 用途 比较备案表同一对象的填表与定级日期，以及原件对应的同口径日期。
+// evaluateDates 用途 核对备案表同一对象的两个填报日期，以及可完整配对的双边日期。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateDates(out *evaluation, in auditInput) {
@@ -241,7 +259,7 @@ func evaluateDates(out *evaluation, in auditInput) {
 	if len(operation) == 0 {
 		out.Manual = append(out.Manual, "备案表投入运行时间无法确认")
 	}
-	compareMaterialDates(out, in.docs, a, b)
+	compareMaterialDates(out, in.docs, b)
 	for _, date := range operation {
 		if date > in.date.Format("2006-01-02") {
 			out.Manual = append(out.Manual, "填写的投入运行时间晚于预审日期，请确认是否为计划日期")
@@ -250,27 +268,59 @@ func evaluateDates(out *evaluation, in auditInput) {
 	}
 }
 
-// compareMaterialDates 用途 按同一定级对象核对两份主材料的同口径日期。
-// 参数 out、docs、filing、classification 为结论、原件和双方已定位字段。
-// 返回值 无，无法可靠配对时记录待核实。
-func compareMaterialDates(out *evaluation, docs []Document, filing, classification map[string][]value) {
-	if len(classification["classification_date"])+len(classification["commission_date"]) == 0 {
-		return
-	}
+// compareMaterialDates 用途 按已确认的同一定级对象核对两份主材料的同口径日期。
+// 参数 out、docs、classification 为结论、原件及报告已定位的日期字段。
+// 返回值 无，无法可靠配对或日期值不唯一时记录待核实。
+func compareMaterialDates(out *evaluation, docs []Document, classification map[string][]value) {
 	formDoc, reportDoc := uniqueFilingReportPair(docs)
-	if formDoc == nil || reportDoc == nil || !compatibleReportedLevelObjects(*formDoc, *reportDoc) {
-		out.read(classification["classification_date"], dateValue)
-		out.read(classification["commission_date"], dateValue)
-		out.Manual = append(out.Manual, "请按同一定级对象配对备案表与定级报告，再核对同口径日期")
+	reportHasDates := len(classification["classification_date"])+len(classification["commission_date"]) != 0
+	if reportDoc == nil || formDoc == nil {
+		if reportHasDates {
+			out.Manual = append(out.Manual, dateComparisonPending)
+		}
 		return
 	}
-	if len(classification["classification_date"]) != 0 {
-		out.compare("备案表与定级报告的定级时间", true, dateValue,
-			filing["classification_date"], classification["classification_date"])
+	right := crossMaterialDateFields(*reportDoc)
+	if !reportHasDates && len(right) == 0 {
+		return
 	}
-	if len(classification["commission_date"]) != 0 {
-		out.compare("投入运行日期", true, dateValue, filing["commission_date"], classification["commission_date"])
+	if out.objectAmbiguous || !sameDateComparisonObject(*formDoc, *reportDoc) {
+		out.addEvidence(dateFieldEvidence(right)...)
+		out.Manual = append(out.Manual, dateComparisonPending)
+		return
 	}
+	resolved := localDateResolutions(*formDoc, *reportDoc)
+	for _, field := range comparedDateFields {
+		if len(classification[field.id])+len(right[field.id]) == 0 {
+			continue
+		}
+		index := slices.IndexFunc(resolved, func(item crossDateResolution) bool {
+			return item.finding.Field == crossDateFieldPrefix+field.id
+		})
+		if index < 0 {
+			out.addEvidence(dateFieldEvidence(right)...)
+			out.Manual = append(out.Manual, "请核对备案表与定级报告的"+field.label+"实填值")
+			continue
+		}
+		item := resolved[index]
+		out.addEvidence(item.finding.Evidence...)
+		out.findings = append(out.findings, item.finding)
+		if item.finding.Kind == "cross_defect" {
+			out.Failed = append(out.Failed, item.statement)
+		}
+	}
+}
+
+// dateFieldEvidence 用途 汇总已定位的双边可比日期作为人工核对线索。
+// 参数 fields 为按同口径识别的实填日期。
+// 返回值 按规则顺序排列的原件日期出处。
+func dateFieldEvidence(fields map[string][]value) []Evidence {
+	var refs []Evidence
+	for _, field := range comparedDateFields {
+		_, found := valuesFor(fields[field.id], strings.TrimSpace)
+		refs = append(refs, found...)
+	}
+	return refs
 }
 
 // evaluateSeals 捕获写明的缺章结论，纸质或图片章印交由人工。

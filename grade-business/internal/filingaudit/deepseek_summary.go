@@ -21,6 +21,8 @@ const (
 // ErrSummaryBudgetExhausted 表示同一任务已用完累计终审预算，剩余项需要复核。
 var ErrSummaryBudgetExhausted = errors.New("汇总终审达到累计时间上限")
 
+var errSummaryPartiallyVerified = errors.New("终审回包包含已核验项及缺项")
+
 // WithPriorSummaryDuration 把同一任务已消耗的终审时间带入本轮续审。
 // 参数 ctx 为模型执行上下文，elapsed 为已持久化的终审耗时。
 // 返回值 带有累计终审计时的上下文。
@@ -42,10 +44,28 @@ func (d *DeepSeek) summarizeWithBudget(ctx context.Context, files []reviewedDocu
 	deadline := time.Now().Add(time.Duration(seconds)*time.Second - spent)
 	timed := context.WithValue(ctx, summaryRequestDeadlineKey, deadline)
 	checks, err := d.summarizeReviews(timed, files, unit, store)
-	if ctx.Err() == nil && !time.Now().Before(deadline) && errors.Is(err, ErrSummaryIncomplete) {
+	if ctx.Err() == nil && !time.Now().Before(deadline) && errors.Is(err, ErrSummaryIncomplete) &&
+		!errors.Is(err, ErrModelBatchBudget) {
 		return checks, errors.Join(ErrSummaryIncomplete, ErrSummaryBudgetExhausted)
 	}
 	return checks, err
+}
+
+// saveSummaryProgress 保存已核验的结果及截断或超时后的分组续审入口。
+// 参数 ctx、store、key、results、requestErr 为本次领取、检查点存储、来源范围、已核验项及请求错误。
+// 返回值 持久化或租约错误，暂时的服务不可用仍沿初次请求路线重试。
+func saveSummaryProgress(ctx context.Context, store ReviewCheckpoints, key string, results []Result, requestErr error) error {
+	timedOut := !errors.Is(ctx.Err(), context.Canceled) && IsReviewTimeout(requestErr)
+	if store == nil || len(results) == 0 && !timedOut && !errors.Is(requestErr, modelOutputLimit) {
+		return nil
+	}
+	if timedOut && ctx.Err() != nil {
+		// 保存资格仍由领取租约控制，批次超时只结束模型调用。
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+	}
+	return store.Save(ctx, key, BatchResult{Checks: results})
 }
 
 // completedSummaryItems 用途为从被截断的终审 JSON 提取已闭合的规则对象，交给原有校验器。
@@ -104,6 +124,77 @@ type summaryInput struct {
 	Files             []summaryFile     `json:"fileReviews"`
 	Sources           []promptSource    `json:"sources"`
 	ConfirmedFindings map[string]string `json:"confirmedFindings,omitempty"`
+}
+
+// validateSummaryItems 用途 用终审逐条核验的发现替代同一规则的模型概述。
+// 参数 raw、sources、rules 为真实模型回包、可校验原文和本轮审核范围。
+// 返回值 可继续复用的规则结论及回包结构错误。
+func validateSummaryItems(raw []byte, sources []preparedSource, rules []Rule) ([]Result, error) {
+	items, err := validateScopedItems(raw, sources, rules)
+	for i := range items {
+		item := &items[i]
+		if item.Message == invalidEvidenceMessage || item.Status != "fail" && item.Status != "manual" {
+			continue
+		}
+		var details []string
+		var hasDefect, hasPending bool
+		for _, finding := range item.findings {
+			switch finding.Kind {
+			case "defect", "cross_defect":
+				hasDefect = true
+				details = append(details, finding.Text)
+			case "pending", "compare":
+				hasPending = true
+				details = append(details, finding.Text)
+			case "checked":
+				details = append(details, "【已核对】"+strings.TrimPrefix(finding.Text, "【已核对】"))
+			}
+		}
+		if item.Status == "fail" && hasDefect || item.Status == "manual" && hasPending {
+			item.Message = strings.Join(details, "\n")
+		}
+	}
+	return items, err
+}
+
+// redactSummaryCertificateNumbers 用途 隐藏终审引用和历史核验意见中的已知平台备案编号。
+// 参数 files、reviews、sources、confirmed 为原件、终审临时意见、来源和已确认的审核结论。
+// 返回值 供发送的已确认意见副本，真实原件和值仍可在本机核验。
+func redactSummaryCertificateNumbers(files []reviewedDocument, reviews []summaryFile,
+	sources []preparedSource, confirmed map[string]Result,
+) map[string]Result {
+	docs := make([]Document, 0, len(files))
+	for _, file := range files {
+		docs = append(docs, file.doc)
+	}
+	numbers := documentPlatformNumbers(docs...)
+	if len(numbers) == 0 {
+		return confirmed
+	}
+	maskProofReviewNumbers(reviews, numbers)
+	maskProofSourceNumbers(sources, numbers)
+	sanitized := make(map[string]Result, len(confirmed))
+	for rule, check := range confirmed {
+		check.Message = maskKnownPlatformNumbers(check.Message, numbers)
+		sanitized[rule] = check
+	}
+	return sanitized
+}
+
+// maskProofReviewNumbers 用途 对准备外送的材料名和历史审核意见做已知编号脱敏。
+// 参数 reviews、numbers 为本轮报告意见的副本和已确定的平台编号。
+// 返回值 无，原始审核结论与持久化证据保持原样。
+func maskProofReviewNumbers(reviews []summaryFile, numbers []string) {
+	if len(numbers) == 0 {
+		return
+	}
+	for i := range reviews {
+		reviews[i].Name = maskKnownPlatformNumbers(reviews[i].Name, numbers)
+		for j := range reviews[i].Checks {
+			check := &reviews[i].Checks[j]
+			check.Message = maskKnownPlatformNumbers(check.Message, numbers)
+		}
+	}
 }
 
 // newSummaryInput 用途为构建终审输入并告知模型后端已经保留的问题。
@@ -219,11 +310,30 @@ func resolvedSummaryDates(files []reviewedDocument) (Result, bool) {
 	if len(outcome.Manual) > 0 || len(outcome.Evidence) == 0 {
 		return Result{}, false
 	}
-	result := Result{RuleID: "classification_date", Status: "pass", Evidence: outcome.Evidence,
-		Message: "同一对象两份材料的定级和投入运行日期一致，备案表定级时间与填表日期为同一天。"}
-	if len(outcome.Failed) > 0 {
-		result.Status = "fail"
-		result.Message = strings.Join(outcome.Failed, "。") + "。"
+	formDoc, reportDoc := uniqueFilingReportPair(docs)
+	if formDoc == nil || reportDoc == nil {
+		return Result{}, false
 	}
+	matches := verifiedDatePair(*formDoc, *reportDoc, outcome.Evidence, false)
+	conflicts := verifiedDatePair(*formDoc, *reportDoc, outcome.Evidence, true)
+	_, _, findings := dateComparisonDetails(slices.Concat(matches, conflicts))
+	result := Result{RuleID: "classification_date", Status: "pass", Evidence: outcome.Evidence, findings: findings,
+		Message: "同一对象两份材料的定级和投入运行日期一致，备案表定级时间与填表日期为同一天。"}
+	if len(outcome.Failed) == 0 {
+		return result, true
+	}
+	result.Status, result.CrossMaterial = "fail", len(conflicts) != 0
+	for _, conflict := range conflicts {
+		oldLine := "备案表与定级报告的" + conflict.label + "存在明确差异"
+		if index := slices.Index(outcome.Failed, oldLine); index >= 0 {
+			outcome.Failed[index] = conflict.statement
+		}
+	}
+	var table evaluation
+	evaluateFilingFormDates(&table, []Document{*formDoc})
+	if finding, known := filingDateConflictFinding(table); known {
+		result.findings = append(result.findings, finding)
+	}
+	result.Message = strings.Join(outcome.Failed, "。\n") + "。"
 	return result, true
 }

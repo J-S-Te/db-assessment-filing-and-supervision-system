@@ -126,7 +126,11 @@ func evaluateFilingFormDates(out *evaluation, docs []Document) {
 func evaluateFilingDateFields(out *evaluation, doc Document) {
 	var classification *value
 	started, pending := false, true
+	actual := actualProtectionLines(doc.Lines)
 	for index, line := range doc.Lines {
+		if actual[index].Text == "" {
+			continue
+		}
 		if filingDateSection.MatchString(fieldText(line.Text)) {
 			if started && pending {
 				checkFilingDatePair(out, classification, nil)
@@ -134,7 +138,7 @@ func evaluateFilingDateFields(out *evaluation, doc Document) {
 			started, pending, classification = true, true, nil
 			continue
 		}
-		key, field := filingDateFieldAt(doc, index)
+		key, field := filingDateFieldAt(doc, index, actual)
 		switch key {
 		case "classification_date":
 			if classification != nil {
@@ -152,9 +156,9 @@ func evaluateFilingDateFields(out *evaluation, doc Document) {
 }
 
 // filingDateFieldAt 用途 保留表三实填日期及空白日期栏的边界。
-// 参数 doc 和 index 为备案表原件及当前行。
+// 参数 doc、index、actual 为备案表原件、当前行及排除示例后的同序原件。
 // 返回值 日期字段标识和原件值；其他行返回空。
-func filingDateFieldAt(doc Document, index int) (string, *value) {
+func filingDateFieldAt(doc Document, index int, actual []Line) (string, *value) {
 	line := doc.Lines[index]
 	heading := headingPrefix.ReplaceAllString(fieldText(line.Text), "")
 	match := filingFormFieldLabel.FindStringSubmatch(heading)
@@ -166,6 +170,13 @@ func filingDateFieldAt(doc Document, index int) (string, *value) {
 		return "", nil
 	}
 	_, raw, quote := fieldAt(doc.Lines, index, auditFieldLabels)
+	if quote != "" && quote != fieldText(line.Text) {
+		next := doc.Lines[index+1]
+		if actual[index+1].Text == "" || !protectionFieldValueFollows(line.Structure, next.Structure) {
+			return key, nil
+		}
+		line, quote = next, fieldText(next.Text)
+	}
 	return key, &value{raw, doc.evidenceAt(line.Location, evidenceQuote(quote))}
 }
 
@@ -175,7 +186,7 @@ func filingDateFieldAt(doc Document, index int) (string, *value) {
 func checkFilingDatePair(out *evaluation, classification, filledDate *value) {
 	var dates [2]string
 	for i, field := range []*value{classification, filledDate} {
-		if field != nil {
+		if field != nil && field.source.Location != "" {
 			out.read([]value{*field}, strings.TrimSpace)
 			dates[i] = dateValue(field.text)
 		}

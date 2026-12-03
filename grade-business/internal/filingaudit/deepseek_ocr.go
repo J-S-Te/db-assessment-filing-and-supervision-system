@@ -39,7 +39,8 @@ func (d *DeepSeek) readTopologyOCR(ctx context.Context, image Image, store Revie
 	if err := form.Close(); err != nil {
 		return "", err
 	}
-	return d.requestTopologyOCR(ctx, &body, form.FormDataContentType(), store)
+	return d.requestTopologyOCR(withUsageImage(ctx, image, "topology-ocr"),
+		&body, form.FormDataContentType(), store)
 }
 
 // requestTopologyOCR 用途为向同一 DeepSeek 服务提交一次有界补识别请求并记录耗时。
@@ -51,12 +52,14 @@ func (d *DeepSeek) requestTopologyOCR(ctx context.Context, body io.Reader, conte
 		return "", err
 	}
 	endpoint.Path, endpoint.RawPath, endpoint.RawQuery = "/v1/tools/ocr", "", ""
+	waiting := time.Now()
 	select {
 	case d.slots <- struct{}{}:
 		defer func() { <-d.slots }()
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
+	waited := time.Since(waiting)
 	if store != nil {
 		if err := store.BeforeRequest(ctx); err != nil {
 			return "", err
@@ -70,9 +73,14 @@ func (d *DeepSeek) requestTopologyOCR(ctx context.Context, body io.Reader, conte
 	}
 	request.Header.Set("Authorization", "Bearer "+d.key)
 	request.Header.Set("Content-Type", contentType)
+	ctx, err = reserveModelRequest(ctx, 0)
+	if err != nil {
+		return "", err
+	}
 	usage := Usage{Model: "deepseek-ocr", Stage: ObservingImages, Outcome: "transport_error"}
 	started := time.Now()
 	if observer, _ := ctx.Value(usageObserverKey).(func(context.Context, Usage)); observer != nil {
+		usage.Trace = modelCallTrace(withUsageAttempt(ctx, nil, 1, "", waited), nil, ObservingImages, started)
 		defer func() {
 			usage.DurationMS = time.Since(started).Milliseconds()
 			observer(ctx, usage)

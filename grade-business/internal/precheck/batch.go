@@ -3,6 +3,7 @@ package precheck
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"grade-business/internal/filingaudit"
@@ -23,6 +24,11 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 		}
 		modelContext, cancel := context.WithTimeout(ctx, s.assessor.Timeout())
 		defer cancel()
+		// 通用单件模型不负责图文续审，无需接收本机转写。
+		docs = slices.Clone(docs)
+		for i := range docs {
+			docs[i].LocalTopologyText = nil
+		}
 		checks, err := s.assessor.Assess(modelContext, docs, unit)
 		return filingaudit.BatchResult{Checks: checks}, err, nil
 	}
@@ -40,6 +46,15 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 		err := run.BeforeRequest(modelContext)
 		if err == nil {
 			modelContext = filingaudit.WithUsageObserver(modelContext, run.recordUsage)
+			if limited, ok := model.(interface {
+				ModelBatchLimits() filingaudit.ModelBatchLimits
+			}); ok {
+				if limit := limited.ModelBatchLimits(); limit.Calls > 0 || limit.Tokens > 0 {
+					modelContext = filingaudit.WithModelRequestGate(modelContext, func(ctx context.Context, tokens int64) error {
+						return run.reserveModelBudget(ctx, limit, tokens)
+					})
+				}
+			}
 			modelContext = filingaudit.WithPriorSummaryDuration(modelContext, run.summaryElapsed)
 			modelContext = filingaudit.WithSummaryOutputResumeJob(modelContext, run.job)
 			result, err = resumable.AssessWithCheckpoints(modelContext, docs, unit, recordProgress, run)

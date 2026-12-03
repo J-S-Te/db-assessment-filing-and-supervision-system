@@ -4,5 +4,7 @@
   "include_images": false,
   "vision_regions": [],
   "timeout_seconds": 180,
-  "max_tokens": 16384
+  "max_tokens": 16384,
+  "max_batch_model_calls": 0,
+  "max_batch_tokens": 0
 }

@@ -2,8 +2,12 @@ package filingaudit
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
+	"time"
 )
 
 // Usage 保存一次模型 HTTP 调用的状态和可核验计量。
@@ -18,6 +22,28 @@ type Usage struct {
 	PromptTokens, CacheHitTokens      int64
 	CacheMissTokens, CompletionTokens int64
 	ReasoningTokens                   int64
+	Trace                             *ModelCallTrace
+}
+
+// ModelCallTrace 将审核范围、实际 HTTP 调用和重试关联起来，只保存元数据。
+type ModelCallTrace struct {
+	CallID              string   `json:"callId,omitempty"`
+	ScopeKey            string   `json:"scopeKey,omitempty"`
+	InputDigest         string   `json:"inputDigest,omitempty"`
+	RuleGroup           string   `json:"ruleGroup,omitempty"`
+	Window              int      `json:"window,omitempty"`
+	WindowCount         int      `json:"windowCount,omitempty"`
+	RuleIDs             []string `json:"ruleIds,omitempty"`
+	FocusField          string   `json:"focusField,omitempty"`
+	Attempt             int      `json:"attempt,omitempty"`
+	RetryReason         string   `json:"retryReason,omitempty"`
+	MaxTokens           int      `json:"maxTokens,omitempty"`
+	SlotWaitMS          int64    `json:"slotWaitMs,omitempty"`
+	StartedUnixMS       int64    `json:"startedUnixMs,omitempty"`
+	TextInputBytes      *int     `json:"textInputBytes,omitempty"`
+	EvidenceSourceCount *int     `json:"evidenceSourceCount,omitempty"`
+	ImageCount          int      `json:"imageCount,omitempty"`
+	ReasoningReported   bool     `json:"reasoningReported,omitempty"`
 }
 
 type usageContextKey uint8
@@ -25,6 +51,7 @@ type usageContextKey uint8
 const (
 	usageObserverKey usageContextKey = iota
 	usageStageKey
+	usageTraceKey
 	maxUsageTokens = 10_000_000
 )
 
@@ -40,6 +67,165 @@ func WithUsageObserver(ctx context.Context, observe func(context.Context, Usage)
 // 返回值 携带阶段标识的上下文。
 func withUsageStage(ctx context.Context, stage string) context.Context {
 	return context.WithValue(ctx, usageStageKey, stage)
+}
+
+// withUsageAttempt 为本次实发请求记录首次请求摘要及当前重试原因。
+// 参数 ctx、firstWire、attempt、reason、wait 分别为上下文、首次请求、序号增量、原因及排槽时长。
+// 返回值 携带本次请求范围和尝试信息的上下文。
+func withUsageAttempt(ctx context.Context, firstWire []byte, attempt int, reason string, wait time.Duration) context.Context {
+	trace, _ := ctx.Value(usageTraceKey).(ModelCallTrace)
+	if trace.ScopeKey == "" {
+		trace.ScopeKey = usageDigest(firstWire)
+	}
+	trace.Attempt += attempt
+	if reason != "" {
+		trace.RetryReason = reason
+	}
+	trace.SlotWaitMS = wait.Milliseconds()
+	return context.WithValue(ctx, usageTraceKey, trace)
+}
+
+// withUsageScope 将请求关联到稳定的审核范围或检查点键。
+// 参数 ctx 为本次审核上下文，scope 为已有的审核范围摘要，reason 为本次调度原因。
+// 返回值 带有范围和调度信息的上下文。
+func withUsageScope(ctx context.Context, scope, reason string) context.Context {
+	trace, _ := ctx.Value(usageTraceKey).(ModelCallTrace)
+	trace.ScopeKey = scope
+	if reason != "" {
+		trace.RetryReason = reason
+	}
+	return context.WithValue(ctx, usageTraceKey, trace)
+}
+
+// withUsageImage 关联同一原图区域的视觉和 OCR 请求，不留下原图或位置明文。
+// 参数 ctx、image、group 为当前上下文、送检区域与请求类别。
+// 返回值 携带图像范围、规则及图像摘要的上下文。
+func withUsageImage(ctx context.Context, image Image, group string) context.Context {
+	trace, _ := ctx.Value(usageTraceKey).(ModelCallTrace)
+	trace.InputDigest = usageDigest(image.Data)
+	if trace.ScopeKey == "" {
+		trace.ScopeKey, _ = fingerprint(image.RuleID, image.Location, trace.InputDigest)
+	}
+	trace.RuleGroup = group
+	trace.RuleIDs = []string{image.RuleID}
+	trace.ImageCount = 1
+	return context.WithValue(ctx, usageTraceKey, trace)
+}
+
+// usageDigest 生成请求或图像的日志关联摘要。
+// 参数 payload 为请求或者图像的完整字节。
+// 返回值 可记录的 SHA-256 十六进制摘要。
+func usageDigest(payload []byte) string {
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
+// modelCallTrace 生成一次实际 HTTP 请求的独立标识并读取最终请求参数。
+// 参数 ctx、wire、stage、started 为审核范围、实际请求、阶段和请求起点。
+// 返回值 不含原文、原图或提示词的用量上下文。
+func modelCallTrace(ctx context.Context, wire []byte, stage string, started time.Time) *ModelCallTrace {
+	trace, _ := ctx.Value(usageTraceKey).(ModelCallTrace)
+	trace.CallID = rand.Text()
+	trace.StartedUnixMS = started.UnixMilli()
+	if trace.Attempt == 0 {
+		trace.Attempt = 1
+	}
+	if len(wire) != 0 {
+		trace.InputDigest = usageDigest(wire)
+	}
+	if trace.ScopeKey == "" {
+		trace.ScopeKey = trace.InputDigest
+	}
+	if stage != ObservingImages {
+		readUsageRuleScope(wire, &trace)
+	}
+	return &trace
+}
+
+// readUsageRuleScope 从实际请求累计消息文字字节，读取本轮规则和证据来源数量。
+// 参数 wire 为实际请求，trace 为记录这些非原文字段的目标。
+// 返回值 无，输入不可读时保留先前已有的范围信息。
+func readUsageRuleScope(wire []byte, trace *ModelCallTrace) {
+	var request struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(wire, &request) != nil {
+		return
+	}
+	var textBytes int
+	var userInput string
+	for _, message := range request.Messages {
+		text, size := usageTextInput(message.Content)
+		textBytes += size
+		if message.Role == "user" {
+			userInput = text
+		}
+	}
+	trace.TextInputBytes = &textBytes
+	readUsageEvidenceScope(userInput, trace)
+}
+
+// readUsageEvidenceScope 取出当轮结构化证据清单的长度与规则元数据。
+// 参数 userInput 为实际送出的末条用户消息文字，trace 为计量记录。
+// 返回值 无，无法识别清单时证据来源数仍未知。
+func readUsageEvidenceScope(userInput string, trace *ModelCallTrace) {
+	var scope struct {
+		Group      string `json:"ruleGroup"`
+		FocusField string `json:"focusField"`
+		Window     struct {
+			Number int `json:"number"`
+			Total  int `json:"total"`
+		} `json:"window"`
+		Rules []struct {
+			ID string `json:"ruleId"`
+		} `json:"rules"`
+		Sources *[]struct{} `json:"sources"`
+	}
+	if json.Unmarshal([]byte(userInput), &scope) != nil {
+		return
+	}
+	if scope.Sources != nil {
+		count := len(*scope.Sources)
+		trace.EvidenceSourceCount = &count
+	}
+	trace.RuleGroup = usageRequestID(scope.Group)
+	trace.Window, trace.WindowCount = scope.Window.Number, scope.Window.Total
+	for _, rule := range scope.Rules {
+		if HasRule(rule.ID) {
+			trace.RuleIDs = append(trace.RuleIDs, rule.ID)
+		}
+	}
+	if len(trace.RuleIDs) == 1 && scope.FocusField != "" {
+		if field, ok := matchAssetDataField(trace.RuleIDs[0], scope.FocusField); ok && field.id == scope.FocusField {
+			trace.FocusField = field.id
+		}
+	}
+}
+
+// usageTextInput 对照正文输入使用的两种封装读取结构化请求。
+// 参数 raw 为一条消息的 JSON 内容。
+// 返回值 第一个文字块与全部文字块的 UTF-8 字节量，忽略图片及其他内容。
+func usageTextInput(raw json.RawMessage) (string, int) {
+	var content string
+	if json.Unmarshal(raw, &content) == nil {
+		return content, len(content)
+	}
+	var parts []aiContent
+	var size int
+	if json.Unmarshal(raw, &parts) == nil {
+		for _, part := range parts {
+			if part.Type == "text" {
+				if size == 0 {
+					content = part.Text
+				}
+				size += len(part.Text)
+			}
+		}
+	}
+	return content, size
 }
 
 // usageRequestID 选取格式可控的供应商请求标识。
@@ -104,6 +290,9 @@ func (usage *Usage) readCounts(raw json.RawMessage) {
 	if json.Unmarshal(value.CompletionDetails, &completion) == nil {
 		if count := optionalUsageCount(completion.Reasoning); count != nil && *count <= usage.CompletionTokens {
 			usage.ReasoningTokens = *count
+			if usage.Trace != nil {
+				usage.Trace.ReasoningReported = true
+			}
 		}
 	}
 	usage.readCacheCounts(value)

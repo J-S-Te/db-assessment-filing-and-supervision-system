@@ -2,6 +2,7 @@ package precheck
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -9,6 +10,67 @@ import (
 
 	"grade-business/internal/filingaudit"
 )
+
+// TestRecommendationMatchesVerifiedIssues 用途 核对公开摘要、计数和明细都使用证据核验后的清单。
+// 参数 t 为含 25 条已确认问题、两类待核内容和额外规则文字的测试上下文。
+// 返回值 无。
+func TestRecommendationMatchesVerifiedIssues(t *testing.T) {
+	job := Job{Status: "succeeded", Source: "deepseek", Checks: []filingaudit.Result{
+		{RuleID: "assets", Status: "fail", Message: "模型汇总把已确认问题写成 26 项"},
+		{RuleID: "seals", Status: "fail", Message: "模型额外声称公章有问题"},
+	}, Coverage: &filingaudit.Coverage{Status: "partial"}}
+	for i := 1; i <= 25; i++ {
+		job.Issues = append(job.Issues, filingaudit.Issue{ID: fmt.Sprintf("%064x", i),
+			RuleID: "assets", Kind: "defect", Status: "confirmed", Message: fmt.Sprintf("原件问题 %d", i)})
+	}
+	job.Issues = append(job.Issues, job.Issues[0],
+		filingaudit.Issue{ID: "manual", RuleID: "seals", Kind: "pending", Status: "pending", Message: "核对公章原件"},
+		filingaudit.Issue{ID: "gap", Kind: "coverage", Status: "pending", Message: "材料扫描缺页"})
+	response := httptest.NewRecorder()
+	reply(response, 200, job, nil)
+	var body struct {
+		Advice struct {
+			Summary        string              `json:"summary"`
+			ConfirmedCount int                 `json:"confirmedIssueCount"`
+			PendingCount   int                 `json:"pendingIssueCount"`
+			Confirmed      []filingaudit.Issue `json:"confirmedIssues"`
+			Pending        []filingaudit.Issue `json:"pendingIssues"`
+		} `json:"recommendation"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	rec := body.Advice
+	if !strings.Contains(rec.Summary, "等 25 项需补正问题") || strings.Contains(rec.Summary, "26") ||
+		strings.Contains(rec.Summary, "模型额外声称") {
+		t.Fatalf("摘要必须以证据核验后清单为准：%s", rec.Summary)
+	}
+	if rec.ConfirmedCount != 25 || len(rec.Confirmed) != 25 || rec.Confirmed[24].ID != job.Issues[24].ID ||
+		rec.PendingCount != 1 || len(rec.Pending) != 1 || rec.Pending[0].ID != "manual" {
+		t.Fatalf("计数、明细、问题标识必须来自原快照：%+v", rec)
+	}
+}
+
+// TestLegacyRecommendationKeepsRuleHints 用途 验证没有逐条快照的旧审核仍有规则提示且不会生成问题。
+// 参数 t 为旧版带引文的规则级结论及公开响应验证上下文。
+// 返回值 无。
+func TestLegacyRecommendationKeepsRuleHints(t *testing.T) {
+	job := Job{Status: "succeeded", Checks: []filingaudit.Result{
+		{RuleID: "assets", Status: "fail", Message: "模型声称共有 26 项问题，资产编号不一致",
+			Evidence: []filingaudit.Evidence{{Quote: "资产编号不一致"}}},
+		{RuleID: "seals", Status: "manual", Message: "报告现场用章待核实"},
+	}}
+	got := recommendReview(job)
+	if got.ConfirmedIssueCount != 0 || got.PendingIssueCount != 0 {
+		t.Fatalf("旧批次没有逐条快照，不应生成逐条记录：%+v", got)
+	}
+	if len(got.FailedChecks) != 1 || len(got.ManualChecks) != 1 ||
+		!strings.Contains(got.Summary, "规则级补正提示为被测对象资产") ||
+		!strings.Contains(got.Summary, "规则级人工复核提示为报告用章") ||
+		strings.Contains(got.Summary, "26 项问题") {
+		t.Fatalf("旧批次应保留规则级审核提示：%+v", got)
+	}
+}
 
 // TestRecommendationUsesRuleExecution 用途 防止证据未核实的规则被计为通过。
 // 参数 t 为 11 条规则及执行状态的测试上下文。
@@ -172,11 +234,39 @@ func TestRecommendationSeparatesMissingConclusions(t *testing.T) {
 		{ID: "c", RuleID: "classification_date", Status: "pending", Message: checks[2].Message},
 	}} {
 		got := recommendReview(Job{Status: "succeeded", Checks: checks, Issues: issues})
-		if got.RuleCounts.WithoutResult != 10 || got.RuleCounts.Pending != 1 || got.PendingIssueCount != 1 {
+		wantPendingIssues := 0
+		if issues != nil {
+			wantPendingIssues = 1
+		}
+		if got.RuleCounts.WithoutResult != 10 || got.RuleCounts.Pending != 1 ||
+			got.PendingIssueCount != wantPendingIssues {
 			t.Fatalf("未出结论占位不能计为具体待核事项：%+v", got)
 		}
-		if !strings.Contains(got.Summary, checks[2].Message) || strings.Contains(got.Summary, "汇总终审未完成") {
+		wantHint := checks[2].Message
+		if issues == nil {
+			wantHint = "规则级人工复核提示为定级时间"
+		}
+		if !strings.Contains(got.Summary, wantHint) || strings.Contains(got.Summary, "汇总终审未完成") {
 			t.Fatalf("只展示实际待核事项：%s", got.Summary)
 		}
+	}
+}
+
+// TestRecommendationKeepsInvalidModelEvidenceOutOfHumanCount 用途 验证旧覆盖记录不会把技术缺项记成人工待核规则。
+// 参数 t 为两种证据不足类型的测试上下文。
+// 返回值 无。
+func TestRecommendationKeepsInvalidModelEvidenceOutOfHumanCount(t *testing.T) {
+	job := Job{Status: "succeeded", Source: "deepseek", Coverage: &filingaudit.Coverage{
+		Status: "partial", RuleExecutions: []filingaudit.RuleExecution{
+			{RuleID: "seals", Status: "insufficient_evidence"},
+			{RuleID: "classification_date", Status: "insufficient_evidence"},
+			{RuleID: "object_number", Status: "insufficient_evidence"},
+		}}, Checks: []filingaudit.Result{
+		{RuleID: "seals", Status: "manual", Message: "模型结论缺少可核对的原件依据，请人工核实。"},
+		{RuleID: "classification_date", Status: "manual", Message: "报告定级日期待核实"},
+	}}
+	got := recommendReview(job)
+	if got.RuleCounts.WithoutResult != 10 || got.RuleCounts.Pending != 1 || len(got.ManualChecks) != 1 {
+		t.Fatalf("技术缺项与人工证据待核应分别统计：%+v", got)
 	}
 }

@@ -42,17 +42,25 @@ var filingDetailLabels = []struct {
 // 参数 doc 为含原始物理行列的备案表。
 // 返回值 按表内字段分组的实填值和原件定位。
 func filingDetailFacts(doc Document) map[string][]value {
-	facts := make(map[string][]value)
-	if doc.Kind != form {
-		return facts
+	var rows []*filingFormRow
+	if doc.Kind == form {
+		for _, line := range doc.Lines {
+			if row := line.FormRow; row != nil && len(row.Cells) != 0 {
+				rows = append(rows, row)
+			}
+		}
 	}
+	return filingDetailFactsFromRows(doc, rows)
+}
+
+// filingDetailFactsFromRows 用途 从指定物理表格行提取实填值，引用仍使用完整原件定位。
+// 参数 doc 为原件，rows 为按原件顺序选择的非空表格行。
+// 返回值 当前行范围内的实填值及其证据。
+func filingDetailFactsFromRows(doc Document, rows []*filingFormRow) map[string][]value {
+	facts := make(map[string][]value)
 	var internalCells []filingFormCell
 	lastPage := -1
-	for _, line := range doc.Lines {
-		row := line.FormRow
-		if row == nil || len(row.Cells) == 0 {
-			continue
-		}
+	for _, row := range rows {
 		field, cells := filingDetailRow(row)
 		if field == filingInternalFlowField {
 			addInternalFlowFacts(facts, doc, internalCells)

@@ -238,3 +238,122 @@ func topologyRefocusInput() (Document, Image) {
 		Question: "核对网络拓扑图", Location: "第 11 段", MIME: "image/png", Data: []byte("synthetic-image")}
 	return doc, image
 }
+
+// TestTopologyRefocusResumesBeforeRequest 验证实际发出定焦前中断时，续审从保存的局部观察继续。
+// 参数 t 为回环图像接口、请求检查和 JSON 持久化夹具的测试上下文。
+// 返回值 无。
+func TestTopologyRefocusResumesBeforeRequest(t *testing.T) {
+	for _, scenario := range []struct {
+		name, first string
+		initial     int
+	}{
+		{"局部图像", `{"status":"partial","value":"局部连线"}`, 1},
+		{"格式纠正后使用 OCR", `{"status":"wrong","value":"无效内容"}`, 2},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			const focused = `{"status":"observed","value":"核心交换机连接到业务区"}`
+			fixture := newTopologyRefocusFixture(t, scenario.first, focused, http.StatusOK)
+			fixture.initialCalls = scenario.initial
+			store := &beforeFocusInterruptedStore{memoryReviewCheckpoints: memoryReviewCheckpoints{
+				results: make(map[string]BatchResult)}, interruptAt: scenario.initial + 2}
+			doc, image := topologyRefocusInput()
+			_, err := fixture.model.observeImage(t.Context(), doc, image, 0, store)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("定焦发出前的中断应传回：%v", err)
+			}
+			result, err := fixture.model.observeImage(t.Context(), doc, image, 0, store)
+			if err != nil || result == nil || result.Ref.Kind != "image" {
+				t.Fatalf("应发出尚未开始的定焦，通过持久化的初次观察续审：%+v，%v", result, err)
+			}
+			fixture.mu.Lock()
+			defer fixture.mu.Unlock()
+			if len(fixture.requests) != scenario.initial+1 || fixture.ocrCalls != 1 {
+				t.Fatalf("续审仅能补尚未发出的定焦请求：视觉 %d，OCR %d", len(fixture.requests), fixture.ocrCalls)
+			}
+			focusPrompt := fixture.requests[scenario.initial].Messages[0].Content.(string)
+			if got := focusPrompt == topologyFormatRefocusPrompt; got != (scenario.initial == 2) {
+				t.Fatalf("续审定焦须保留此前响应格式失败上下文：%q", focusPrompt)
+			}
+		})
+	}
+}
+
+type beforeFocusInterruptedStore struct {
+	memoryReviewCheckpoints
+	before, interruptAt int
+}
+
+// BeforeRequest 用途 在定焦外送前模拟租约检查中断。
+// 参数 ctx 为本次审核任务。
+// 返回值 达到指定请求次数时模拟取消，其余使用真实任务状态。
+func (store *beforeFocusInterruptedStore) BeforeRequest(ctx context.Context) error {
+	store.before++
+	if store.before == store.interruptAt {
+		return context.Canceled
+	}
+	return ctx.Err()
+}
+
+// Save 用途 让测试检查点按生产 JSON 契约保存及恢复。
+// 参数 ctx、key、result 为本次任务、检查点键和原始内容。
+// 返回值 检查点序列化、恢复或保存错误。
+func (store *beforeFocusInterruptedStore) Save(ctx context.Context, key string, result BatchResult) error {
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	var stored BatchResult
+	if err := json.Unmarshal(encoded, &stored); err != nil {
+		return err
+	}
+	return store.memoryReviewCheckpoints.Save(ctx, key, stored)
+}
+
+// TestTopologyRefocusDoesNotRetryUnmarkedCurrentCheckpoint 验证旧版当前键的无标记局部结果不会二次外送。
+// 参数 t 为回环图像 API 和原定焦版本检查点的测试上下文。
+// 返回值 无。
+func TestTopologyRefocusDoesNotRetryUnmarkedCurrentCheckpoint(t *testing.T) {
+	fixture := newTopologyRefocusFixture(t, "", "", http.StatusGatewayTimeout)
+	doc, image := topologyRefocusInput()
+	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
+	key, _, err := fixture.model.visualCheckpoint(t.Context(), store, doc, image, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.results[key] = BatchResult{Checks: []Result{{RuleID: "assets", Status: "manual",
+		TopologyStatus: topologyPartial, Evidence: []Evidence{{Kind: "image_location", Quote: "历史局部线索"}}}}}
+
+	result, err := fixture.model.observeImage(t.Context(), doc, image, 0, store)
+	if err != nil || result == nil || result.Ref.Kind != "image_location" || result.Ref.Quote != "历史局部线索" {
+		t.Fatalf("无法确定定焦是否已外送时应保留历史局部线索：%+v，%v", result, err)
+	}
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	if len(fixture.requests) != 0 || fixture.ocrCalls != 0 {
+		t.Fatalf("旧版当前键的无标记检查点不允许重发：视觉 %d，OCR %d", len(fixture.requests), fixture.ocrCalls)
+	}
+}
+
+// TestTopologyVisionTraceKeepsScopeForOCRAndRefocus 验证三次实拍调用保有同一裁切范围及调用用途。
+// 参数 t 为回环视觉、OCR 和定焦供应商接口的测试上下文。
+// 返回值 无。
+func TestTopologyVisionTraceKeepsScopeForOCRAndRefocus(t *testing.T) {
+	const first = `{"status":"partial","value":"边界可见一条连线"}`
+	const focused = `{"status":"observed","value":"核心交换机连接到业务区"}`
+	fixture := newTopologyRefocusFixture(t, first, focused, http.StatusOK)
+	doc, image := topologyRefocusInput()
+	var calls []Usage
+	ctx := WithUsageObserver(t.Context(), func(_ context.Context, usage Usage) { calls = append(calls, usage) })
+	if _, err := fixture.model.observeImage(ctx, doc, image, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 3 || calls[0].Trace == nil || calls[1].Trace == nil || calls[2].Trace == nil {
+		t.Fatalf("首次视觉、OCR 和定焦的实发调用都应可追踪：%+v", calls)
+	}
+	vision, ocr, refocus := calls[0].Trace, calls[1].Trace, calls[2].Trace
+	if vision.ScopeKey == "" || vision.ScopeKey != ocr.ScopeKey || vision.ScopeKey != refocus.ScopeKey ||
+		vision.RuleGroup != "topology-vision" || ocr.RuleGroup != "topology-ocr" ||
+		refocus.RetryReason != "visual_refocus" || vision.CallID == ocr.CallID || vision.CallID == refocus.CallID {
+		t.Fatalf("三个独立请求应关联同一个原图并保留阶段用途：视觉 %+v，OCR %+v，定焦 %+v", vision, ocr, refocus)
+	}
+}

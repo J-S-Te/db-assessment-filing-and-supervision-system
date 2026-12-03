@@ -10,6 +10,7 @@ type Coverage struct {
 	Status         string          `json:"status"`
 	Gaps           []CoverageGap   `json:"gaps,omitempty"`
 	RuleExecutions []RuleExecution `json:"ruleExecutions,omitempty"`
+	Subchecks      []AuditSubcheck `json:"subchecks,omitempty"`
 }
 
 // RuleExecution 保存规则的实际执行结果，和模型返回成功、业务结论分别计量。
@@ -59,15 +60,25 @@ type CoverageGap struct {
 	ScopeID      string `json:"scopeId,omitempty"`
 	Location     string `json:"location,omitempty"`
 	Reason       string `json:"reason"`
+	visualRule   string
+	visualRegion string
 }
 
 // Add 用途 在发现未完成的核验时记录问题并降低覆盖状态。
 // 参数 doc 为可选的来源文档，location、reason 为范围和原因。
 // 返回值 无。
 func (coverage *Coverage) Add(doc Document, location, reason string) {
+	coverage.add(doc, location, reason, "", "")
+}
+
+// add 用途为记录某个已知规则和裁切版本的图像缺口，或普通材料缺口。
+// 参数 doc、location、reason 为原件定位和原因，rule、region 为可选图像规则及版本。
+// 返回值 无。
+func (coverage *Coverage) add(doc Document, location, reason, rule, region string) {
 	coverage.Status = "partial"
 	gap := CoverageGap{AttachmentID: doc.AttachmentID, FileName: maskPersonalData(doc.FileName),
-		ScopeID: doc.ScopeID, Location: maskPersonalData(location), Reason: maskPersonalData(reason)}
+		ScopeID: doc.ScopeID, Location: maskPersonalData(location), Reason: maskPersonalData(reason),
+		visualRule: rule, visualRegion: region}
 	if !slices.Contains(coverage.Gaps, gap) {
 		coverage.Gaps = append(coverage.Gaps, gap)
 	}
@@ -77,10 +88,16 @@ func (coverage *Coverage) Add(doc Document, location, reason string) {
 // 参数 docs、batch、checks 为原件、模型处理结果与最终核验结果，finished 表示模型完成终审。
 // 返回值 可供人工定位未覆盖范围的批次覆盖记录。
 func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished bool) *Coverage {
-	coverage := &Coverage{Status: "complete", RuleExecutions: ruleExecutions(catalog, checks)}
+	plan := batch.SubcheckPlan
+	if plan == nil {
+		plan = PlanAuditSubchecks(docs, Unit{})
+	}
+	coverage := &Coverage{Status: "complete", RuleExecutions: ruleExecutions(catalog, checks),
+		Subchecks: resolveAuditSubchecks(plan, checks)}
 	if batch.Coverage != nil {
 		coverage.Status, coverage.Gaps = batch.Coverage.Status, slices.Clone(batch.Coverage.Gaps)
 	}
+	recordRequiredFieldGaps(coverage)
 	if !finished {
 		if batch.comparisonFinished {
 			coverage.Add(Document{}, "汇总终审", "部分模型终审规则未完成")
@@ -129,39 +146,59 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 	}
 	for _, check := range checks {
 		for _, ref := range check.Evidence {
-			if ref.materialKey() == doc.materialKey() && ref.Kind == "image_location" &&
-				!hasVisualEvidence(doc, ref.Location, check.RuleID, checks) {
-				coverage.Add(doc, ref.Location, missingImageCoverageReason(doc, ref.Location, check))
+			if ref.materialKey() != doc.materialKey() || ref.Kind != "image_location" ||
+				hasVisualEvidence(doc, ref.Location, check.RuleID, checks) {
+				continue
 			}
+			if doc.Kind == report && check.RuleID == "assets" && hasApprovedTopologyAt(doc, ref.Location) {
+				// 已批准区域自己的缺口包含可操作坐标，来源图像的定位不再重复记一次。
+				continue
+			}
+			coverage.add(doc, ref.Location, missingImageCoverageReason(doc, ref.Location, check.RuleID),
+				check.RuleID, ref.VisualRegionID)
 		}
 	}
 	for _, image := range doc.Images {
-		if image.Approved && !hasVisualEvidence(doc, image.Location, image.RuleID, checks) {
-			coverage.Add(doc, image.Location, "该处批准的图像区域缺少可复核的结论")
+		if !image.Approved || hasApprovedImageEvidence(doc, image, checks) {
+			continue
 		}
+		region := ""
+		if isReportTopology(doc, image) {
+			region = visualRegionID(image)
+		}
+		coverage.add(doc, image.Location, approvedImageCoverageReason, image.RuleID, region)
 	}
 }
 
+const (
+	approvedImageCoverageReason = "该处批准的图像区域缺少可复核的结论"
+	unapprovedTopologyReason    = "当前原件缺少已批准的视觉核验区域，设备连线和网络边界待核实"
+)
+
 // missingImageCoverageReason 用途 区分拓扑文字已读和设备连线尚未接受图文核验的原因。
-// 参数 doc、location、check 分别为原件、图像证据位置和相关规则结果。
-// 返回值 与该原图可用核验范围一致的覆盖缺口说明。
-func missingImageCoverageReason(doc Document, location string, check Result) string {
-	if doc.Kind != report || check.RuleID != "assets" || check.TopologyStatus != topologyPending {
+// 参数 doc、location、rule 分别为原件、原图位置和相关规则。
+// 返回值 与该原图实际可用核验范围一致的缺口说明。
+func missingImageCoverageReason(doc Document, location, rule string) string {
+	if doc.Kind != report || rule != "assets" || slices.ContainsFunc(doc.Images, func(image Image) bool {
+		return image.Approved && image.RuleID == rule && image.Location == location && !isReportTopology(doc, image)
+	}) {
 		return "此处图像仍需核验，原图位置可供人工查阅"
 	}
-	if slices.ContainsFunc(doc.Images, func(image Image) bool {
-		return image.Approved && isReportTopology(doc, image) &&
-			(image.Location == location || strings.HasPrefix(image.Location, location+" · "))
-	}) {
-		return "此处拓扑图的已批准区域尚未完成视觉核验，设备连线和网络边界待核实"
-	}
-	const noApprovedRegion = "当前原件缺少已批准的视觉核验区域，设备连线和网络边界待核实"
 	if slices.ContainsFunc(doc.LocalTopologyText, func(text TopologyText) bool {
 		return text.Location == location && strings.TrimSpace(text.Text) != ""
 	}) {
-		return "本机已提取拓扑图文字。" + noApprovedRegion
+		return "本机已提取拓扑图文字。" + unapprovedTopologyReason
 	}
-	return noApprovedRegion
+	return unapprovedTopologyReason
+}
+
+// hasApprovedTopologyAt 用途为查找原图位置或其中显式标出的当前批准拓扑裁切。
+// 参数 doc、location 分别为原件和待核位置。
+// 返回值 该原图位置有当前批准拓扑区域时为真。
+func hasApprovedTopologyAt(doc Document, location string) bool {
+	return slices.ContainsFunc(doc.Images, func(image Image) bool {
+		return image.Approved && isReportTopology(doc, image) && visualLocationIncludes(location, image.Location)
+	})
 }
 
 // recordDocumentReviewCoverage 用途 留存正文可读但模型尚未核定的材料。
@@ -194,7 +231,9 @@ func recordPDFVisualCoverage(coverage *Coverage, doc Document, checks []Result) 
 		for _, hint := range pageVisualHints {
 			if slices.ContainsFunc(hint.words, func(word string) bool { return strings.Contains(line.Text, word) }) &&
 				!hasVisualEvidence(doc, line.Location, hint.rule, checks) {
-				coverage.Add(doc, line.Location, hint.reason)
+				if hint.rule != "assets" || !hasApprovedTopologyAt(doc, line.Location) {
+					coverage.add(doc, line.Location, hint.reason, hint.rule, "")
+				}
 			}
 		}
 	}
@@ -209,21 +248,85 @@ var pageVisualHints = [...]struct {
 	{"protection_level", "该页的矩阵选格缺少图像核验依据", []string{"保护等级矩阵"}},
 }
 
-// hasVisualEvidence 用途 检查最终结论是否实际引用来自该位置的可用观察。
-// 参数 doc、location、rule、checks 为原件、位置、核验事项和最终结论。
-// 返回值 存在相应的已送检图像证据时为真。
+// hasVisualEvidence 用途为检查最终结论是否有来自该位置的可用图像观察。
+// 参数 doc、location、rule、checks 为原件、位置、核验规则和最终结论。
+// 返回值 有同原件、同规则的该处实际观察时为真。
 func hasVisualEvidence(doc Document, location, rule string, checks []Result) bool {
+	return hasVisualEvidenceMatching(doc, rule, checks, func(ref Evidence) bool {
+		return visualLocationIncludes(location, ref.Location) && currentVisualRegion(doc, rule, ref)
+	})
+}
+
+// hasApprovedImageEvidence 用途为按精准裁切坐标及版本检查一个已批准区域。
+// 参数 doc、image、checks 为该区域所属原件、当前裁切及已验证的审核结论。
+// 返回值 现行批准区域已取得有效视觉观察时为真。
+func hasApprovedImageEvidence(doc Document, image Image, checks []Result) bool {
+	return hasVisualEvidenceMatching(doc, image.RuleID, checks, func(ref Evidence) bool {
+		if ref.Location != image.Location {
+			return false
+		}
+		if !isReportTopology(doc, image) {
+			return true
+		}
+		if ref.VisualRegionID != "" {
+			return ref.VisualRegionID == visualRegionID(image)
+		}
+		return currentVisualRegion(doc, image.RuleID, ref)
+	})
+}
+
+// hasVisualEvidenceMatching 用途为统一视觉观察的材料、审核规则和内容门禁。
+// 参数 doc、rule、checks 为来源、规则和当前结论，matches 核对目标图像区域及版本。
+// 返回值 至少有一条具有完整观察的来源符合指定区域时为真。
+func hasVisualEvidenceMatching(doc Document, rule string, checks []Result, matches func(Evidence) bool) bool {
+	if doc.AttachmentID == "" {
+		return false
+	}
 	for _, check := range checks {
-		if check.RuleID != rule || check.TopologyStatus != "" && check.TopologyStatus != topologyObserved {
+		if check.RuleID != rule {
 			continue
 		}
 		if slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
 			return ref.materialKey() == doc.materialKey() &&
-				ref.Kind == "image" && ref.Quote != "" &&
-				(ref.Location == location || strings.HasPrefix(ref.Location, location+" · "))
+				ref.Kind == "image" && strings.TrimSpace(ref.Quote) != "" && matches(ref)
 		}) {
 			return true
 		}
 	}
 	return false
+}
+
+// currentVisualRegion 用途为验证观察仍来自此版本的当前批准拓扑裁切。
+// 参数 doc、rule、ref 为当前原件、审核规则及已有出处。
+// 返回值 带摘要出处必须命中当前裁切，旧出处要求同坐标没有其他裁切版本。
+func currentVisualRegion(doc Document, rule string, ref Evidence) bool {
+	if doc.Kind != report || rule != "assets" {
+		return true
+	}
+	var versions []string
+	otherAssetRegion := false
+	for _, image := range doc.Images {
+		if !image.Approved || image.RuleID != rule || image.Location != ref.Location {
+			continue
+		}
+		if !isReportTopology(doc, image) {
+			otherAssetRegion = true
+			continue
+		}
+		version := visualRegionID(image)
+		if !slices.Contains(versions, version) {
+			versions = append(versions, version)
+		}
+	}
+	if ref.VisualRegionID == "" {
+		return !otherAssetRegion && len(versions) < 2
+	}
+	return slices.Contains(versions, ref.VisualRegionID)
+}
+
+// visualLocationIncludes 用途为区分精准图像位置、显式子区域和仅字符前缀相同的位置。
+// 参数 location、candidate 为待核位置及实际原件出处。
+// 返回值 实际出处位于同处或其显式子区域时为真。
+func visualLocationIncludes(location, candidate string) bool {
+	return location != "" && (candidate == location || strings.HasPrefix(candidate, location+" · "))
 }

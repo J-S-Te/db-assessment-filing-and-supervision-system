@@ -287,6 +287,10 @@ func (d *DeepSeek) assessDocumentWindow(ctx context.Context, file Document, line
 	part := Document{AttachmentID: file.AttachmentID, FileName: file.FileName,
 		Kind: file.Kind, ScopeID: file.ScopeID, Lines: lines}
 	sources, truncated := prepareAISources(part)
+	numbers := documentPlatformNumbers(file)
+	maskProofSourceNumbers(sources, numbers)
+	meta.First = maskKnownPlatformNumbers(meta.First, numbers)
+	meta.Last = maskKnownPlatformNumbers(meta.Last, numbers)
 	for index := range sources {
 		// 只向模型发送当前分块，服务端仍用同一原件的完整正文复核实际字段。
 		sources[index].OriginalText = file.Lines
@@ -607,6 +611,7 @@ func preserveIndividualFindings(results []Result, files []reviewedDocument) {
 				}
 			}
 		}
+		clearResolvedDatePending(check)
 		if check.Status == "pass" && slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
 			return finding.Kind == "pending" || finding.Kind == "compare"
 		}) {

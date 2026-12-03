@@ -34,7 +34,7 @@ func (stub *isolatedAssessment) Assess(ctx context.Context, docs []filingaudit.D
 	stub.started <- docs[0].FileName
 	select {
 	case <-stub.resume:
-		return []filingaudit.Result{{RuleID: "object_number", Message: docs[0].FileName}}, nil
+		return []filingaudit.Result{{RuleID: "object_number", Status: "manual", Message: docs[0].FileName}}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

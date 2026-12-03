@@ -85,35 +85,36 @@ func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
 	}
 }
 
-// filingFormFindings 用途 复算备案表的单位信息、日期、数量和表六检查。
-// 参数 doc 为单份备案表原件。
-// 返回值 按正式审核项分组的本地核对事实。
-func filingFormFindings(doc Document) map[string]evaluation {
-	if doc.Kind != form {
-		return nil
+// filingFormFinding 用途 复算当前规则对应的备案表字段。
+// 参数 doc 为单份备案表原件，ruleID 为本次复算的正式规则编号。
+// 返回值 本地核对发现及对应的原件依据。
+func filingFormFinding(doc Document, ruleID string) evaluation {
+	var result evaluation
+	switch ruleID {
+	case "object_number":
+		inspectFilingCounts(doc, &result)
+		var relation evaluation
+		verifyFilingCountRelation(&relation, doc)
+		if len(relation.Failed) > 0 {
+			result.Failed = append(result.Failed, relation.Failed...)
+			result.addEvidence(relation.Evidence...)
+		}
+		var number evaluation
+		evaluateFilingNumber(&number, doc)
+		if len(number.Failed) > 0 {
+			result.Failed = append(result.Failed, number.Failed...)
+			result.addEvidence(number.Evidence...)
+		}
+	case "carried_data":
+		inspectFilingDataTables(doc, &result)
+	case "system_and_unit":
+		fields := collect([]Document{doc})[form]
+		districtCodeCheck(&result, fields["district_code"])
+		affiliationCheck(&result, fields["relation"])
+	case "classification_date":
+		evaluateFilingFormDates(&result, []Document{doc})
 	}
-	var counts, data, unit, dates evaluation
-	fields := collect([]Document{doc})[form]
-	inspectFilingCounts(doc, &counts)
-	var relation evaluation
-	verifyFilingCountRelation(&relation, doc)
-	if len(relation.Failed) > 0 {
-		counts.Failed = append(counts.Failed, relation.Failed...)
-		counts.addEvidence(relation.Evidence...)
-	}
-	var number evaluation
-	evaluateFilingNumber(&number, doc)
-	if len(number.Failed) > 0 {
-		counts.Failed = append(counts.Failed, number.Failed...)
-		counts.addEvidence(number.Evidence...)
-	}
-	inspectFilingDataTables(doc, &data)
-	districtCodeCheck(&unit, fields["district_code"])
-	affiliationCheck(&unit, fields["relation"])
-	evaluateFilingFormDates(&dates, []Document{doc})
-	return map[string]evaluation{
-		"object_number": counts, "carried_data": data, "system_and_unit": unit, "classification_date": dates,
-	}
+	return result
 }
 
 // inspectFilingCounts 按 Word 表一各字段块读取分级值，避免跨块拼接。
@@ -291,9 +292,11 @@ func filingLineEvidence(doc Document, line Line, text string) Evidence {
 // 返回值 无，已有明确问题与本次复算问题一起保留。
 func preserveFilingFormFindings(results []Result, docs []Document) {
 	for _, doc := range docs {
-		findings := filingFormFindings(doc)
+		if doc.Kind != form {
+			continue
+		}
 		for index, current := range results {
-			finding := findings[current.RuleID]
+			finding := filingFormFinding(doc, current.RuleID)
 			if len(finding.Failed) == 0 {
 				continue
 			}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -265,28 +266,67 @@ func TestForcePrecheckClaimConflict(t *testing.T) {
 
 type checkpointTimeoutProbe struct {
 	checkpointAssessorProbe
-	timeouts int
+	timeouts []bool
+	claims   int
 }
 
-// AssessWithCheckpoints 用途 模拟保存已完成项之后，未完成项连续超时并最终恢复。
+// AssessWithCheckpoints 用途 按预设领取产生新核验项或复用同一检查点，再模拟模型超时。
 // 参数 ctx、docs、unit、progress、store 为模型上下文、合成材料、名录、进度和真实检查点。
 // 返回值 已核验的项、模拟超时或持久化错误。
 func (model *checkpointTimeoutProbe) AssessWithCheckpoints(ctx context.Context,
-	docs []filingaudit.Document, unit filingaudit.Unit, progress filingaudit.BatchProgress,
+	docs []filingaudit.Document, _ filingaudit.Unit, progress filingaudit.BatchProgress,
 	store filingaudit.ReviewCheckpoints,
 ) (filingaudit.BatchResult, error) {
-	result, err := model.checkpointAssessorProbe.AssessWithCheckpoints(ctx, docs, unit, progress, store)
-	if err == nil && model.timeouts > 0 {
-		model.timeouts--
-		return result, context.DeadlineExceeded
+	key := strings.Repeat("b", 64)
+	result, _, err := store.Load(ctx, key)
+	if err != nil {
+		return result, err
 	}
-	return result, err
+	claim := model.claims
+	model.claims++
+	if claim >= len(model.timeouts) {
+		for _, rule := range filingaudit.Rules() {
+			if !slices.ContainsFunc(result.Checks, func(item filingaudit.Result) bool { return item.RuleID == rule.ID }) {
+				result.Checks = append(result.Checks, filingaudit.Result{RuleID: rule.ID, Status: "manual",
+					Message: "合成材料的对应字段需要人工复核"})
+			}
+		}
+		return result, progress(filingaudit.ReviewingMaterials, result.Materials, len(docs))
+	}
+	if err := store.BeforeRequest(ctx); err != nil {
+		return result, err
+	}
+	if model.timeouts[claim] {
+		result.Checks = append(result.Checks, timeoutCheckpointCheck(docs[1], len(result.Checks)))
+		model.calls++
+	}
+	if len(result.Checks) != 0 {
+		if err := store.Save(ctx, key, result); err != nil {
+			return result, err
+		}
+	}
+	if err := progress(filingaudit.ReviewingMaterials, nil, len(docs)); err != nil {
+		return result, err
+	}
+	return result, errors.Join(filingaudit.ErrSummaryIncomplete, context.DeadlineExceeded)
 }
 
-// TestCheckpointTimeoutRetriesUntilSuccess 用途 验证连续超时有界退避且能从原批次继续。
-// 参数 t 提供隔离 PostgreSQL 与合成材料。
-// 返回值 无。
-func TestCheckpointTimeoutRetriesUntilSuccess(t *testing.T) {
+// timeoutCheckpointCheck 用途 为模拟模型构造一条独立、有原件引文的已核验规则。
+// 参数 report 为合成报告，index 为本轮新完成的规则下标。
+// 返回值 可由真实检查点累计的报告核验结果。
+func timeoutCheckpointCheck(report filingaudit.Document, index int) filingaudit.Result {
+	ruleIDs := []string{"assets", "business_description", "carried_data"}
+	line := report.Lines[index]
+	return filingaudit.Result{RuleID: ruleIDs[index], Status: "pass", Message: line.Text,
+		Evidence: []filingaudit.Evidence{{AttachmentID: report.AttachmentID, FileName: report.FileName,
+			Location: line.Location, Quote: line.Text}}}
+}
+
+// checkpointTimeoutService 用途 准备含本地名录差异与可独立核验报告内容的预审批次。
+// 参数 t 为隔离数据库测试，model 为接管模型调用的检查点探针。
+// 返回值 真实预审服务及合成备案的标识。
+func checkpointTimeoutService(t *testing.T, model *checkpointTimeoutProbe) (*Service, string) {
+	t.Helper()
 	pool := isolatedPool(t)
 	var filing string
 	if err := pool.QueryRow(t.Context(), `INSERT INTO business_cases
@@ -298,44 +338,195 @@ func TestCheckpointTimeoutRetriesUntilSuccess(t *testing.T) {
 	service := New(pool, func(ctx context.Context, _ string) (Snapshot, error) {
 		return Snapshot{Revision: 1}, ctx.Err()
 	}, func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
-		return []filingaudit.Document{{Kind: "filing_form"}}, filingaudit.Unit{}, nil
+		return []filingaudit.Document{
+			{AttachmentID: "form", FileName: "备案表.doc", Kind: "filing_form", Lines: []filingaudit.Line{
+				{Location: "第 1 段", Text: "统一社会信用代码：91330000000000000A"},
+			}},
+			{AttachmentID: "report", FileName: "定级报告.doc", Kind: "classification_report", Lines: []filingaudit.Line{
+				{Location: "第 2 段", Text: "机房内设两台业务交换机"},
+				{Location: "第 3 段", Text: "系统提供单位内部档案查询"},
+				{Location: "第 4 段", Text: "业务数据库保存档案目录"},
+			}},
+		}, filingaudit.Unit{Code: "91330000000000000B"}, nil
 	})
-	const timeoutCount = maxPrecheckAttempts + 2
-	model := &checkpointTimeoutProbe{timeouts: timeoutCount}
 	service.WithAssessor(model)
+	return service, filing
+}
+
+// TestCheckpointTimeoutRetriesUntilSuccess 用途 验证新增核验结果重置超时退避，且同批次可继续超过队列尝试次数。
+// 参数 t 提供隔离 PostgreSQL 与合成材料。
+// 返回值 无。
+func TestCheckpointTimeoutRetriesUntilSuccess(t *testing.T) {
+	model := &checkpointTimeoutProbe{timeouts: []bool{false, false, true, false, false, true, true}}
+	service, filing := checkpointTimeoutService(t, model)
 	job, err := service.Start(t.Context(), filing)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for attempt := 1; attempt <= timeoutCount; attempt++ {
+	for i, delay := range []float64{15, 30, 15, 30, 60, 15, 15} {
 		if err := service.runOne(t.Context(), filing); err != nil {
 			t.Fatal(err)
 		}
-		waiting, err := service.Get(t.Context(), filing, job.ID)
-		if err != nil || waiting.Status != "running" || waiting.Stage != "" ||
-			waiting.StageStartedAt != nil || waiting.Fallback != errResumeTimedOutReview.Error() {
-			t.Fatalf("第 %d 次超时应保留原批次等待续审：%+v，%v", attempt, waiting, err)
-		}
-		var delay float64
-		err = pool.QueryRow(t.Context(), `SELECT extract(epoch FROM lease_until-statement_timestamp())
-			FROM filing_prechecks WHERE id=$1`, job.ID).Scan(&delay)
-		expected := float64(15 * (int(1) << min(attempt-1, 3)))
-		if err != nil || delay < expected-3 || delay > expected {
-			t.Fatalf("第 %d 次无新增核验结果时应等待约 %g 秒，实际 %g 秒：%v",
-				attempt, expected, delay, err)
-		}
-		tag, err := pool.Exec(t.Context(), `UPDATE filing_prechecks SET lease_until=now()-interval '1 second'
-			WHERE id=$1 AND claim_token IS NULL AND attempt=0 AND lease_until>statement_timestamp()`, job.ID)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("续审应释放领取，保留等待期及崩溃次数：%v", err)
-		}
+		assertCheckpointResumeWait(t, service, filing, job.ID, i+1, delay)
 	}
 	if err := service.runOne(t.Context(), filing); err != nil {
 		t.Fatal(err)
 	}
 	result, err := service.Get(t.Context(), filing, job.ID)
 	if err != nil || result.Status != "succeeded" || result.Source != "deepseek" ||
-		result.Fallback != "" || model.calls != 1 || len(result.Checks) == 0 {
+		result.Fallback != "" || model.calls != 3 || model.claims <= maxPrecheckAttempts || len(result.Checks) == 0 {
 		t.Fatalf("恢复后应复用已核验项并在原批次写入 AI 结果：%+v，%v", result, err)
+	}
+}
+
+// TestCheckpointTimeoutWithoutProgressPublishesPartial 用途 验证连续三次无新增规则后原批次收口并发布合并证据。
+// 参数 t 提供隔离 PostgreSQL、合成原件和模型替身。
+// 返回值 无。
+func TestCheckpointTimeoutWithoutProgressPublishesPartial(t *testing.T) {
+	model := &checkpointTimeoutProbe{timeouts: []bool{true, false, false, false}}
+	service, filing := checkpointTimeoutService(t, model)
+	job, err := service.Start(t.Context(), filing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		if err := service.runOne(t.Context(), filing); err != nil {
+			t.Fatal(err)
+		}
+		assertCheckpointResumeWait(t, service, filing, job.ID, i+1, 0)
+	}
+	if err := service.runOne(t.Context(), filing); err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.Get(t.Context(), filing, job.ID)
+	if err != nil || result.ID != job.ID || result.Status != "succeeded" || result.FinishedAt == nil ||
+		result.ResumeWaitStartedAt != nil || result.Source != "deepseek" || result.Fallback == "" ||
+		result.Coverage == nil || result.Coverage.Status != "partial" || len(result.Coverage.Gaps) == 0 {
+		t.Fatalf("第三次无新增规则应结束原批次并发布部分核验结果：%+v，%v", result, err)
+	}
+	assertTimeoutPublishedEvidence(t, result)
+	if err := service.runOne(t.Context(), filing); err != nil {
+		t.Fatal(err)
+	}
+	if model.claims != 4 {
+		t.Fatalf("已发布部分结论的批次又被续领，共 %d 次", model.claims)
+	}
+}
+
+// TestCheckpointDeadlineCountsAsModelTimeout 用途 验证模型批次截止时被中断的检查点操作仍计入模型超时。
+// 参数 t 用于报告续审分类与预期不一致的错误。
+// 返回值 无。
+func TestCheckpointDeadlineCountsAsModelTimeout(t *testing.T) {
+	run := aiExecution{err: context.DeadlineExceeded}
+	_, err := finishTimedOutModelReview(t.Context(), &run, filingaudit.BatchResult{})
+	if !errors.Is(err, errResumeTimedOutAIReview) {
+		t.Fatalf("检查点抵达模型批次截止时间时应计入模型超时，实际 %v", err)
+	}
+}
+
+// TestCheckpointVisualProgressSurvivesRestart 用途 验证同一图像的完整观察会持久化重置超时计数。
+// 参数 t 为隔离数据库、合成原件和模型替身提供测试上下文。
+// 返回值 无。
+func TestCheckpointVisualProgressSurvivesRestart(t *testing.T) {
+	model := &checkpointTimeoutProbe{timeouts: []bool{false, false, false, false, false}}
+	service, filing := checkpointTimeoutService(t, model)
+	ctx := t.Context()
+	job, err := service.Start(ctx, filing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := filingaudit.Result{RuleID: "assets", Status: "manual", Message: "图像观察",
+		TopologyStatus: "partial", Evidence: []filingaudit.Evidence{{Kind: "image_location", Quote: "机房"}}}
+	key := strings.Repeat("c", 64)
+	saveBeforeRestart := func() {
+		t.Helper()
+		claim, err := service.claimFiling(ctx, filing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := claim.run.Save(ctx, key, filingaudit.BatchResult{Checks: []filingaudit.Result{check}}); err != nil {
+			t.Fatal(err)
+		}
+		service.releaseStoppedReview(ctx, &claim.run)
+	}
+	saveBeforeRestart()
+	for i := range 2 {
+		if err := service.runOne(ctx, filing); err != nil {
+			t.Fatal(err)
+		}
+		assertCheckpointResumeWait(t, service, filing, job.ID, i+1, 0)
+	}
+
+	check.TopologyStatus = "observed"
+	check.Evidence[0].Kind = "image"
+	check.Evidence[0].Quote = "机房内可见两台业务交换机"
+	saveBeforeRestart()
+	if err := service.runOne(ctx, filing); err != nil {
+		t.Fatal(err)
+	}
+	assertCheckpointResumeWait(t, service, filing, job.ID, 3, 0)
+
+	// 重启后直接保存同一观察不算新增结果。
+	saveBeforeRestart()
+	if err := service.runOne(ctx, filing); err != nil {
+		t.Fatal(err)
+	}
+	assertCheckpointResumeWait(t, service, filing, job.ID, 4, 0)
+	if err := service.runOne(ctx, filing); err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.Get(ctx, filing, job.ID)
+	if err != nil || result.Status != "succeeded" || result.Source != "local_rules" ||
+		result.Coverage == nil || result.Coverage.Status != "partial" {
+		t.Fatalf("第三次无进展后应发布本地兜底和覆盖缺口：%+v，%v", result, err)
+	}
+}
+
+// assertCheckpointResumeWait 用途 核对同批次等待、退避和尝试次数，并推进隔离数据库的等待时钟。
+// 参数 t、service、filing、job 为测试、预审服务、备案和批次标识，attempt、expected 为领取序号及预期秒数，零表示只检查等待状态。
+// 返回值 无。
+func assertCheckpointResumeWait(t *testing.T, service *Service, filing, job string, attempt int, expected float64) {
+	t.Helper()
+	waiting, err := service.Get(t.Context(), filing, job)
+	if err != nil || waiting.Status != "running" || waiting.Stage != "" ||
+		waiting.StageStartedAt != nil || waiting.Fallback != errResumeTimedOutReview.Error() {
+		t.Fatalf("第 %d 次领取超时应保留原批次等待续审：%+v，%v", attempt, waiting, err)
+	}
+	if expected > 0 {
+		var delay float64
+		err = service.pool.QueryRow(t.Context(), `SELECT extract(epoch FROM lease_until-statement_timestamp())
+			FROM filing_prechecks WHERE id=$1`, job).Scan(&delay)
+		if err != nil || delay < expected-3 || delay > expected {
+			t.Fatalf("第 %d 次领取应等待约 %g 秒，实际 %g 秒：%v", attempt, expected, delay, err)
+		}
+	}
+	tag, err := service.pool.Exec(t.Context(), `UPDATE filing_prechecks SET lease_until=now()-interval '1 second'
+		WHERE id=$1 AND claim_token IS NULL AND attempt=0 AND lease_until>statement_timestamp()`, job)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("续审应释放领取，保留等待期及崩溃次数：%v", err)
+	}
+}
+
+// assertTimeoutPublishedEvidence 用途 核对发布结果同时保留已验模型证据与本地规则发现。
+// 参数 t 为测试上下文，result 为从数据库读取的已终结批次。
+// 返回值 无。
+func assertTimeoutPublishedEvidence(t *testing.T, result Job) {
+	t.Helper()
+	var verified, local bool
+	for _, check := range result.Checks {
+		switch check.RuleID {
+		case "assets":
+			verified = check.Status == "pass" && slices.ContainsFunc(check.Evidence, func(ref filingaudit.Evidence) bool {
+				return ref.AttachmentID == "report" && ref.Location == "第 2 段" && ref.Quote == "机房内设两台业务交换机"
+			})
+		case "system_and_unit":
+			local = check.Status == "fail" && slices.ContainsFunc(check.Evidence, func(ref filingaudit.Evidence) bool {
+				return ref.AttachmentID == "form" && ref.Location == "第 1 段" &&
+					strings.Contains(ref.Quote, "91330000000000000A")
+			})
+		}
+	}
+	if !verified || !local {
+		t.Fatalf("部分结论应同时保留模型已验项与本地名录差异，实际 %+v", result.Checks)
 	}
 }

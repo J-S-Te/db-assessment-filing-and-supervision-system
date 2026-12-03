@@ -101,15 +101,66 @@ func evaluateFilingObjectFact(out *evaluation, doc Document, field string) {
 // 参数 out 为复算结果，doc 为单份备案表。
 // 返回值 无。
 func verifyFilingCountRelation(out *evaluation, doc Document) {
+	if tables := filingSubcheckTables(doc, 1); len(tables) != 0 {
+		blocks := filingCountBlocks(doc)
+		for _, table := range tables {
+			verifyPhysicalFilingCountRelation(out, doc, countBlocksOnPage(blocks, table.table.page))
+		}
+		return
+	}
 	fields := collect([]Document{doc})[form]
 	current := out.read(fields[filingCurrentCount], objectCountValue)
 	total := out.read(fields[filingTotalCount], objectCountValue)
 	if len(current) != 1 || len(total) != 1 {
-		out.Manual = append(out.Manual, "请分别核对表一 14 本次对象数与表一 15 含本次备案的累计对象数")
+		out.Manual = append(out.Manual, filingCountRelationPending)
 		return
 	}
 	currentCount, _ := strconv.Atoi(current[0])
 	totalCount, _ := strconv.Atoi(total[0])
+	compareFilingCountTotals(out, currentCount, totalCount)
+}
+
+const filingCountRelationPending = "请分别核对表一 14 本次对象数与表一 15 含本次备案的累计对象数"
+
+// verifyPhysicalFilingCountRelation 用途 比较同一物理表中的两个唯一实填总数。
+// 参数 out、doc、blocks 为核验结果、原件和同一物理表的数量块。
+// 返回值 无，栏位缺失、重复或不可读时保留待核。
+func verifyPhysicalFilingCountRelation(out *evaluation, doc Document, blocks []filingCountBlock) {
+	if len(blocks) != 2 || blocks[0].key == blocks[1].key {
+		out.Manual = append(out.Manual, filingCountRelationPending)
+		return
+	}
+	current, total := blocks[0], blocks[1]
+	if current.key == filingTotalCount {
+		current, total = total, current
+	}
+	currentCount, currentRef, hasCurrent := filingPhysicalTotal(doc, current)
+	totalCount, totalRef, hasTotal := filingPhysicalTotal(doc, total)
+	if !hasCurrent || !hasTotal {
+		out.Manual = append(out.Manual, filingCountRelationPending)
+		return
+	}
+	out.addEvidence(currentRef, totalRef)
+	compareFilingCountTotals(out, currentCount, totalCount)
+}
+
+// filingPhysicalTotal 用途 读取表一 14 或 15 标签后的实际总数格。
+// 参数 doc 和 block 为原件及同一张物理表的已识别数量栏。
+// 返回值 可复算总数、原文位置及是否读取齐全。
+func filingPhysicalTotal(doc Document, block filingCountBlock) (int, Evidence, bool) {
+	if len(block.cells) < 2 {
+		return 0, Evidence{}, false
+	}
+	cell := block.cells[1]
+	count, err := strconv.Atoi(objectCountValue(cell.Text))
+	ref := filingCellEvidence(doc, cell)
+	return count, ref, err == nil && ref.Location != "" && ref.Quote != ""
+}
+
+// compareFilingCountTotals 用途 复算本次与累计总数关系。
+// 参数 out 为核验结果，currentCount 和 totalCount 为原件实填的本次及累计总数。
+// 返回值 无，累计无法包含本次数量时附加明确缺陷。
+func compareFilingCountTotals(out *evaluation, currentCount, totalCount int) {
 	if totalCount < currentCount {
 		out.Failed = append(out.Failed, fmt.Sprintf("表一 15 累计总数 %d 小于表一 14 本次备案对象数 %d", totalCount, currentCount))
 		return

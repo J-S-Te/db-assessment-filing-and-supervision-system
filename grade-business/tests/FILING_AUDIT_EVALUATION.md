@@ -17,13 +17,23 @@ python3 tests/filing_audit_eval.py gold.json observed.json > report.json
 
 报告分别提供 `automated`、`endToEnd`、`byRule` 和有标签时的 `byStratum`。未完成采集的样本在 `missingCases`，其标注缺陷仍进入召回分母。没有任何闭合复核时，`endToEnd` 为空。阶段内有缺失样本或无法匹配的确认问题时，`scoringComplete` 为假。无法匹配确认问题时精确率置空。不同分层允许重叠。
 
+## 子项覆盖与证据定位评测
+
+在黄金样本的 `cases[].subchecks` 中加入事先标注的应审子项。每条填 `ruleId`、`key`、`scopeKey`，相同规则和子项键下的不同设备、材料或区域各用自己的范围键。标注时根据同份冻结材料确定预期范围，保留与审核回执相同的范围键或在两侧一致脱敏。需要评价原件定位的子项可另外标注非空 `evidence` 列表。
+
+为观测样本从 `GET /api/v1/filings/{id}/prechecks/{jobId}` 采集同一批次、同一材料版本的 `coverage.subchecks`，放到 `cases[].coverage` 下，与该批次的问题分页或扁平缺陷记录一并评测。保留每条 `ruleId`、`key`、`scopeKey`、`status` 和完整证据列表。证据仅保留脱敏的 `attachmentId`、`location`、适用的 `scopeId`、`visualRegionId`、`wordAnchor` 和归档成员。ZIP 成员可用 `memberPath`，或保留脱敏后的 `外层.zip / 成员路径` 格式。Word 表格证据保留同份文件的 `paragraph`、`table`、`row`、`column`。评分不需要报告原文或证据引文。
+
+- `subcheckCoverage` 以全部标注子项为分母。唯一且身份匹配的回执计入 `recorded`，其中 `checked` 和 `issue_found` 计入 `verified`。`not_applicable`、`insufficient_evidence` 和 `execution_failed` 在 `byStatus` 单独计数。缺失、重复和计划外回执各有明细。旧批次缺 `scopeKey` 的回执无法匹配新版应审子项。
+- `evidenceExactMatch` 以标有证据的子项为分母。观察到的完整原件位置集合与标注一致才计一次匹配。证据顺序或同一位置的重复项不影响结果。原件、归档成员、合订范围、图像区域或 Word 坐标不符，缺少双边证据之一，或者多返回其他位置时，均计入 `mismatched`。缺失或重复的对应子项列入 `missingSubchecks`，仍计入证据评分分母。
+- 历史标注无需新增字段。只有标注包含 `subchecks` 时报告才追加子项覆盖指标，只有标有原件证据时才追加证据精确匹配指标。原有自动审核及人工复核缺陷评分仍按自己的标注计算。
+
 ## 必传材料单独验收
 
 必传缺件来自预审批次的 `findings`，逐条内容审核接口的 `issuePages` 范围是材料内容及覆盖缺口。验收必传缺件可复用原来的扁平 `automated`、`final` 输入。对确实不存在的附件采用固定虚拟定位。例如将规则 `classification_report.missing` 编码为 `ruleId`，以 `classification_report` 为 `field`，用 `@missing` 和 `必传材料清单` 作为 `attachmentId` 与 `location`，`subject` 使用样本相同的脱敏对象名。按同一口径转换标注和已确认结果，并将这个分项的指标单独报告。
 
 ## 可执行的合成样本
 
-在仓库根目录运行以下命令。它验证分页、去重、人工补录、未闭合复核、归档定位与分层指标。
+在仓库根目录运行以下命令。它验证分页、去重、人工补录、未闭合复核、归档定位、分层指标，以及可选的子项覆盖和精确证据指标。
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p test_filing_audit_eval.py

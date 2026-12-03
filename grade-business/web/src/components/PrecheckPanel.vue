@@ -3,8 +3,11 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import { filingAuditScopeLabels } from '../lib/domain'
-import type { Precheck } from '../lib/domain'
-import { formatPrecheckDuration, precheckProgress, precheckTotalDuration } from '../lib/precheckProgress'
+import type { FilingRuleEvidence, Precheck } from '../lib/domain'
+import {
+  formatPrecheckDuration, precheckFieldProgress, precheckObservationOffset, precheckProgress,
+  precheckResumeWaitDuration, precheckTotalDuration,
+} from '../lib/precheckProgress'
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ path: string; revision: string; reviewLink?: string }>()
@@ -20,7 +23,8 @@ const publishedChecks = computed(() => latest.value && !latest.value.stale &&
   (latest.value.status === 'succeeded' || latest.value.status === 'failed') ? latest.value.checks : undefined)
 let timer: ReturnType<typeof setTimeout> | undefined
 let request: AbortController | undefined
-const now = ref(Date.now())
+let observationReceivedAt = performance.now()
+const timeSinceObservation = ref(0)
 let elapsedTimer: ReturnType<typeof setInterval> | undefined
 const reviewStates = {
   pending: '等待审核', reviewing: '独立审核中', retrying: '正在续审',
@@ -33,13 +37,17 @@ const ruleExecutionLabels = {
 const isActive = computed(() => !latest.value?.stale && hasActiveJob.value)
 const activeMaterialCount = computed(() => latest.value?.materialReviews?.filter(item =>
   item.status === 'reviewing' || item.status === 'retrying').length ?? 0)
-const progress = computed(() => precheckProgress(latest.value, now.value))
+const progress = computed(() => precheckProgress(latest.value, timeSinceObservation.value))
+const fieldProgress = computed(() => precheckFieldProgress(latest.value?.coverage?.subchecks))
 const timingLabels = {
-  queued: '排队', materials: '读取材料', deepseek: '主材料及适用附件独立审核',
+  queued: '首次排队', materials: '读取材料', deepseek: '主材料及适用附件独立审核',
   deepseek_compare: '续审与跨材料核对', deepseek_vision: '图像核验', deepseek_summary: '汇总终审',
   local_rules: '本地规则', fallback: '本地规则兜底',
 } satisfies Record<keyof NonNullable<Precheck['stageDurationsMs']>, string>
-const totalDuration = computed(() => precheckTotalDuration(latest.value, now.value))
+const totalDuration = computed(() => precheckTotalDuration(latest.value, timeSinceObservation.value))
+const resumeWaitDuration = computed(() => precheckResumeWaitDuration(latest.value, timeSinceObservation.value))
+const ruleCounts = computed(() => latest.value?.recommendation?.ruleCounts)
+const ruleTotal = computed(() => Object.values(ruleCounts.value ?? {}).reduce((sum, count) => sum + count, 0))
 const stageTimes = computed(() => {
   const durations = latest.value?.stageDurationsMs
   if (latest.value?.stale || !durations) return []
@@ -49,6 +57,23 @@ const stageTimes = computed(() => {
   })
 })
 const adviceTitles = { correct: '建议补正', manual_review: '建议人工复核', pass: '建议通过材料审核' }
+const issueLists = computed(() => {
+  const recommendation = latest.value?.recommendation
+  return [
+    { title: '已确认问题', items: recommendation?.confirmedIssues },
+    { title: '待人工核实事项', items: recommendation?.pendingIssues },
+  ].filter(list => list.items?.length)
+})
+
+/**
+ * 用途 显示具体原件、合订材料范围和证据位置，便于区分同一附件的双方引用。
+ * 参数 evidence 为当前预审发布的原文依据。
+ * 返回值 证据链接文字，缺少可展示描述时使用查看材料。
+ */
+function evidenceLabel(evidence: FilingRuleEvidence) {
+  return [evidence.fileName, evidence.scopeId && filingAuditScopeLabels[evidence.scopeId], evidence.location]
+    .filter(Boolean).join(' · ') || '查看材料'
+}
 
 /**
  * 用途 停止前一项预审的查询和计时。
@@ -90,8 +115,11 @@ async function read(identifier = 'latest', quiet = false) {
  * 返回值 无。
  */
 function update(result: Precheck) {
+  const receivedAt = performance.now()
+  const offset = precheckObservationOffset(latest.value, result, receivedAt - observationReceivedAt)
+  observationReceivedAt = receivedAt - offset
+  timeSinceObservation.value = offset
   latest.value = result
-  now.value = Date.now()
   if (result.status === 'queued' || result.status === 'running') {
     timer = setTimeout(() => void read(result.id, true), 700)
   }
@@ -154,7 +182,9 @@ watch(() => [props.path, props.revision], () => {
 }, { immediate: true })
 watch(isActive, active => {
   clearInterval(elapsedTimer)
-  if (active) elapsedTimer = setInterval(() => { now.value = Date.now() }, 1000)
+  if (active) elapsedTimer = setInterval(() => {
+    timeSinceObservation.value = performance.now() - observationReceivedAt
+  }, 1000)
 })
 onBeforeUnmount(() => {
   clearInterval(elapsedTimer)
@@ -201,14 +231,14 @@ onBeforeUnmount(() => {
               <CheckCircle2 v-if="'complete' in progress && progress.complete" :size="17" aria-hidden="true" />
               <Clock3 v-else :size="17" aria-hidden="true" />{{ progress.message }}
             </span>
-            <span v-if="latest.recommendation?.ruleCounts" class="precheck-progress-count">
-              已判定 {{ latest.recommendation.ruleCounts.verified }} 项
-              · 待复核 {{ latest.recommendation.ruleCounts.pending }} 项
-              <template v-if="latest.recommendation.ruleCounts.notApplicable">
-                · 不适用 {{ latest.recommendation.ruleCounts.notApplicable }} 项
+            <span v-if="ruleCounts" class="precheck-progress-count">
+              共 {{ ruleTotal }} 项 · 已判定 {{ ruleCounts.verified }} 项
+              · 待人工复核 {{ ruleCounts.pending }} 项
+              <template v-if="ruleCounts.notApplicable">
+                · 不适用 {{ ruleCounts.notApplicable }} 项
               </template>
-              <template v-if="latest.recommendation.ruleCounts.withoutResult">
-                · 未出结论 {{ latest.recommendation.ruleCounts.withoutResult }} 项
+              <template v-if="ruleCounts.withoutResult">
+                · 未出结论 {{ ruleCounts.withoutResult }} 项
               </template>
             </span>
             <span v-else-if="latest.status === 'succeeded' && latest.checks?.length" class="precheck-progress-count">
@@ -224,7 +254,8 @@ onBeforeUnmount(() => {
           <div v-if="progress.detail" class="precheck-stage-detail">
             <span>{{ progress.detail }}</span>
             <span v-if="progress.elapsedSeconds !== undefined" class="precheck-progress-count">
-              本阶段已用时 {{ formatPrecheckDuration(progress.elapsedSeconds * 1000) }}
+              {{ latest.resumeWaitStartedAt ? '本次已等待' : '本阶段已用时' }}
+              {{ formatPrecheckDuration(progress.elapsedSeconds * 1000) }}
             </span>
           </div>
           <div class="precheck-meter" :class="{ 'precheck-meter-running': progress.value === undefined }">
@@ -236,10 +267,14 @@ onBeforeUnmount(() => {
         <p v-if="latest.status === 'failed'" class="form-message error-message" role="alert">
           {{ latest.failure || '本次预审失败，请重新发起。' }}
         </p>
-        <dl v-if="totalDuration !== undefined || stageTimes.length" class="precheck-stage-times" aria-label="预审耗时">
+        <dl v-if="totalDuration !== undefined || resumeWaitDuration || stageTimes.length" class="precheck-stage-times" aria-label="预审耗时">
           <div v-if="totalDuration !== undefined" class="precheck-total-time">
             <dt>总用时</dt>
             <dd>{{ formatPrecheckDuration(totalDuration) }}</dd>
+          </div>
+          <div v-if="resumeWaitDuration">
+            <dt>累计续审等待</dt>
+            <dd>{{ formatPrecheckDuration(resumeWaitDuration) }}</dd>
           </div>
           <div v-for="stage in stageTimes" :key="stage.label">
             <dt>{{ stage.label }}</dt>
@@ -283,10 +318,33 @@ onBeforeUnmount(() => {
           </details>
           <p v-else-if="latest.coverage?.status === 'unknown'" class="hint-row">审核覆盖情况待核实，请查看原件。</p>
           <details v-if="latest.coverage?.ruleExecutions?.length" class="material-checklist">
-            <summary>逐项审核状态</summary>
+            <summary>逐项审核状态<span v-if="fieldProgress">
+              · 字段已核对 {{ fieldProgress.checked }} / {{ fieldProgress.total }} 项
+              <template v-if="fieldProgress.remaining"> · 待核对 {{ fieldProgress.remaining }} 项</template>
+            </span></summary>
             <ul class="finding-list">
               <li v-for="rule in latest.coverage.ruleExecutions" :key="rule.ruleId">
                 {{ rule.title }} · {{ ruleExecutionLabels[rule.status] }}
+                <ul v-if="latest.coverage.subchecks?.some(item => item.ruleId === rule.ruleId)" class="finding-list">
+                  <template v-for="(item, subcheckIndex) in latest.coverage.subchecks" :key="subcheckIndex">
+                    <li v-if="item.ruleId === rule.ruleId">
+                      <span>{{ item.title }} · {{ ruleExecutionLabels[item.status] }}</span>
+                      <p v-if="item.message">{{ item.message }}</p>
+                      <ul v-if="item.evidence?.length" class="precheck-issue-evidence">
+                        <li v-for="(evidence, evidenceIndex) in item.evidence" :key="evidenceIndex">
+                          <RouterLink v-if="reviewLink && evidence.wordAnchor && evidence.attachmentId" class="text-action"
+                            :to="{ path: reviewLink, query: { focus: [latest.id, subcheckIndex, evidenceIndex].join(':') } }">
+                            {{ evidenceLabel(evidence) }}
+                          </RouterLink>
+                          <a v-else-if="evidence.attachmentId" class="text-action" :href="attachmentURL(path, evidence.attachmentId)">
+                            {{ evidenceLabel(evidence) }}
+                          </a>
+                          <span v-if="evidence.quote"> {{ evidence.quote }}</span>
+                        </li>
+                      </ul>
+                    </li>
+                  </template>
+                </ul>
               </li>
             </ul>
           </details>
@@ -309,17 +367,36 @@ onBeforeUnmount(() => {
               已确认 {{ latest.recommendation.confirmedIssueCount ?? 0 }} 个问题
               · 待核实 {{ latest.recommendation.pendingIssueCount ?? 0 }} 个事项
             </p>
+            <details v-for="list in issueLists" :key="list.title" class="material-checklist">
+              <summary>{{ list.title }} · {{ list.items?.length }} 项</summary>
+              <ol class="precheck-issue-list">
+                <li v-for="issue in list.items" :key="issue.issueId">
+                  <span>{{ issue.message }}</span>
+                  <template v-if="issue.place"> · {{ issue.place }}</template>
+                  <ul v-if="issue.evidence?.length" class="precheck-issue-evidence">
+                    <li v-for="(evidence, index) in issue.evidence" :key="index">
+                      <a v-if="evidence.attachmentId" class="text-action"
+                        :href="attachmentURL(path, evidence.attachmentId)">
+                        {{ evidenceLabel(evidence) }}
+                      </a>
+                      <span v-else>{{ [evidence.fileName, evidence.location].filter(Boolean).join(' · ') }}</span>
+                      <span v-if="evidence.quote"> {{ evidence.quote }}</span>
+                    </li>
+                  </ul>
+                </li>
+              </ol>
+            </details>
             <details v-if="latest.recommendation.action !== 'pass' &&
               (latest.recommendation.missingMaterials?.length || latest.recommendation.failedChecks?.length ||
                 latest.recommendation.manualChecks?.length || latest.recommendation.incomplete)"
               class="material-checklist" :open="!latest.recommendation.summary">
-              <summary>查看涉及的审核项</summary>
+              <summary>查看涉及的规则和必传材料</summary>
               <ul>
                 <li v-if="latest.recommendation.missingMaterials?.length">
                   补传 {{ latest.recommendation.missingMaterials.join('、') }}
                 </li>
                 <li v-if="latest.recommendation.failedChecks?.length">
-                  核对并修正 {{ latest.recommendation.failedChecks.join('、') }}
+                  核对标记为不通过的规则 {{ latest.recommendation.failedChecks.join('、') }}
                 </li>
                 <li v-if="latest.recommendation.manualChecks?.length">
                   人工复核 {{ latest.recommendation.manualChecks.join('、') }}
@@ -380,6 +457,10 @@ onBeforeUnmount(() => {
 .precheck-advice { border-block-start: 1px solid var(--line, #d8e3ed); margin-block: .75rem; padding-block: .75rem; }
 .precheck-advice h3 { margin: 0 0 .35rem; font-size: 1rem; }
 .precheck-advice p, .precheck-advice ul { margin-block: .35rem; }
+.precheck-issue-list { margin: .5rem 0; padding-inline-start: 1.6rem; overflow-wrap: anywhere; }
+.precheck-issue-list > li + li { border-block-start: 1px solid var(--line, #d8e3ed); padding-block-start: .5rem; }
+.precheck-issue-list > li { margin-block-end: .5rem; }
+.precheck-issue-evidence { padding-inline-start: 1.2rem; color: var(--muted, #526476); font-size: .875rem; }
 .precheck-advice small { color: var(--muted, #526476); }
 .review-link { margin-block-start: .75rem; }
 </style>

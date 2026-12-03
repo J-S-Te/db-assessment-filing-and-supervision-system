@@ -56,7 +56,8 @@ const targetDocument = computed(() => documents.value.find(document => document.
 const layoutCitation = computed(() => {
   const target = props.target?.attachment.id === attachmentId.value ? props.target : undefined
   const document = targetDocument.value
-  return target?.paragraph && document ? { document, paragraph: target.paragraph, quote: target.quote } : undefined
+  return target?.paragraph && document
+    ? { document, paragraph: target.paragraph, quote: target.quote, pictureName: target.pictureName } : undefined
 })
 const located = computed(() => props.target?.attachment.id === attachmentId.value &&
   props.target?.paragraph && targetDocument.value &&

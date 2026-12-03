@@ -18758,6 +18758,26 @@ components:
                   status:
                     type: string
                     enum: [checked, issue_found, insufficient_evidence, execution_failed, not_applicable]
+            subchecks:
+              type: array
+              description: 按材料范围独立登记的字段、日期及拓扑核验项，带独立状态和可复核证据。
+              items:
+                type: object
+                additionalProperties: false
+                required: [ruleId, key, title, status]
+                properties:
+                  ruleId: {type: string}
+                  key: {type: string}
+                  scopeKey:
+                    type: string
+                    pattern: '^[a-f0-9]{64}$'
+                    description: 新登记字段的材料范围指纹。与 ruleId、key 组合标识同一字段回执。
+                  title: {type: string}
+                  status: {type: string, enum: [checked, issue_found, insufficient_evidence]}
+                  message: {type: string}
+                  evidence:
+                    type: array
+                    items: {$ref: "#/components/schemas/FilingMaterialEvidence"}
             gaps:
               type: array
               items:
@@ -18777,13 +18797,34 @@ components:
           type: string
           description: 预审执行中的当前阶段，等待自动续审时省略
           enum: [materials, deepseek, deepseek_compare, deepseek_vision, deepseek_summary, local_rules, fallback]
+        createdAt:
+          type: string
+          format: date-time
+          description: 批次进入队列的时刻
+        finishedAt:
+          type: string
+          format: date-time
+          description: 批次成功、失败或取消的时刻，旧批次没有记录时省略
+        observedAt:
+          type: string
+          format: date-time
+          description: 服务端观测到响应中批次状态的时刻
+        resumeWaitStartedAt:
+          type: string
+          format: date-time
+          description: 当前自动续审等待的起点，已领取或终止后省略
+        resumeWaitDurationMs:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 已结算的累计自动续审等待，含主动移交后到实际重领或终止的全部时间，旧记录无计量时省略
         stageStartedAt:
           type: string
           format: date-time
-          description: 当前排队或执行阶段的开始时间
+          description: 首次排队或当前执行阶段的开始时间
         stageDurationsMs:
           type: object
-          description: 已结束阶段的实际耗时，单位毫秒
+          description: 首次排队及已结算执行阶段的耗时，单位毫秒
           additionalProperties: false
           properties:
             queued: {type: integer, minimum: 0}
@@ -18822,14 +18863,14 @@ components:
           required: [action, summary, ruleCounts, confirmedIssueCount, pendingIssueCount]
           properties:
             action: {type: string, enum: [correct, manual_review, pass]}
-            summary: {type: string, description: 概括已确认的缺项或差异与待核事项}
+            summary: {type: string, description: 概括逐条核验快照、缺件、覆盖范围与历史规则级提示}
             missingMaterials: {type: array, items: {type: string}}
             failedChecks: {type: array, items: {type: string}}
             manualChecks: {type: array, items: {type: string}}
             incomplete: {type: boolean}
             ruleCounts:
               type: object
-              description: 按最终状态分类的规则数量，已判定包括通过与不通过，覆盖缺口另列
+              description: 按正式规则目录分类，已判定包括通过与不通过，人工待核事项及技术未出结论分别计数
               required: [verified, pending, notApplicable, withoutResult]
               properties:
                 verified: {type: integer, minimum: 0}
@@ -18838,6 +18879,14 @@ components:
                 withoutResult: {type: integer, minimum: 0}
             confirmedIssueCount: {type: integer, minimum: 0, description: 去重后的已确认独立问题数}
             pendingIssueCount: {type: integer, minimum: 0, description: 去重后的独立待核事项数，覆盖缺口另列}
+            confirmedIssues:
+              type: array
+              description: 与已确认计数和摘要同源的逐条快照，保留原问题标识
+              items: {$ref: "#/components/schemas/FilingAuditIssue"}
+            pendingIssues:
+              type: array
+              description: 与待核计数和摘要同源的逐条快照，覆盖缺口另列
+              items: {$ref: "#/components/schemas/FilingAuditIssue"}
         failure:
           type: string
     FilingAuditIssue:
@@ -18889,6 +18938,18 @@ components:
           type: string
           enum: [pending, observed, partial, unreadable, failed]
           description: 拓扑图像核验过程的状态，本机 OCR 标签作为原件依据另列。
+        topologyComparisons:
+          type: array
+          items:
+            type: object
+            required: [subject, status, message, evidence]
+            properties:
+              subject: {type: string}
+              status: {type: string, enum: [matched, different, pending]}
+              message: {type: string}
+              evidence:
+                type: array
+                items: {$ref: "#/components/schemas/FilingMaterialEvidence"}
         industry:
           type: object
           required: [status]
@@ -18907,16 +18968,28 @@ components:
                 quote: {type: string}
         evidence:
           type: array
-          items:
-            type: object
-            required: [attachmentId, fileName, location, quote]
-            properties:
-              attachmentId: {type: string, format: uuid}
-              fileName: {type: string}
-              scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
-              location: {type: string}
-              quote: {type: string}
-              kind: {type: string, enum: [image, image_location, embedded_certificate_image_cloud, embedded_certificate_image_bigdata]}
+          items: {$ref: "#/components/schemas/FilingMaterialEvidence"}
+    FilingMaterialEvidence:
+      type: object
+      required: [attachmentId, fileName, location, quote]
+      properties:
+        attachmentId: {type: string, format: uuid}
+        fileName: {type: string}
+        scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
+        location: {type: string}
+        quote: {type: string}
+        kind: {type: string, enum: [image, image_location, embedded_certificate_image_cloud, embedded_certificate_image_bigdata]}
+        visualRegionId: {type: string}
+        wordAnchor:
+          type: object
+          description: Word 原件解析器的段落和可选的物理单元格坐标。
+          additionalProperties: false
+          required: [paragraph]
+          properties:
+            paragraph: {type: integer, minimum: 1}
+            table: {type: integer, minimum: 1}
+            row: {type: integer, minimum: 1}
+            column: {type: integer, minimum: 1}
     FilingMaterialReviewItem:
       type: object
       required: [ruleId, title, method]

@@ -216,6 +216,14 @@ const (
 // 返回值 不含供应商正文和材料内容的错误说明。
 func (failure modelFailure) Error() string { return string(failure) }
 
+// reasoningOnlyOutputLimit 标记有可信计量的纯推理截断，沿用原模型错误说明。
+type reasoningOnlyOutputLimit struct{ modelFailure }
+
+// Unwrap 用途 暴露通用输出截断错误，供组内重试及用户提示沿用原判断。
+// 参数 无。
+// 返回值 通用模型输出截断错误。
+func (failure reasoningOnlyOutputLimit) Unwrap() error { return failure.modelFailure }
+
 // ModelFailureMessage 用途 提取可对用户展示的模型失败原因。
 // 参数 err 为逐件或终审的执行错误。
 // 返回值 已知模型错误说明，未知错误返回空。
@@ -251,14 +259,25 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 	usage := Usage{Model: d.config.Model, Stage: stage, Outcome: "transport_error"}
 	var requestSettings struct {
 		ReasoningEffort string `json:"reasoning_effort"`
+		MaxTokens       int    `json:"max_tokens"`
 	}
 	_ = json.Unmarshal(body, &requestSettings)
+	ctx, err = reserveModelRequest(ctx, int64(len(body))+int64(requestSettings.MaxTokens))
+	if err != nil {
+		return nil, err
+	}
+	if beforeSend, _ := ctx.Value(modelBeforeSendKey).(func() error); beforeSend != nil {
+		if err := beforeSend(); err != nil {
+			return nil, err
+		}
+	}
 	usage.ReasoningEffort = requestSettings.ReasoningEffort
 	if usage.ReasoningEffort == "" {
 		usage.ReasoningEffort = "high" // 未指定档位的请求使用 DeepSeek 的默认思考强度。
 	}
-	started := time.Now()
 	if observe, _ := ctx.Value(usageObserverKey).(func(context.Context, Usage)); observe != nil {
+		usage.Trace = modelCallTrace(ctx, body, stage, time.Now())
+		usage.Trace.MaxTokens = requestSettings.MaxTokens
 		defer func() {
 			if d.key != "" && strings.Contains(usage.RequestID, d.key) {
 				usage.RequestID = ""
@@ -266,6 +285,7 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 			observe(ctx, usage)
 		}()
 	}
+	started := time.Now()
 	raw, err := d.readCompletion(request, &usage)
 	usage.DurationMS = time.Since(started).Milliseconds()
 	if errors.Is(err, modelOutputLimit) && stage == SummarizingReview {
@@ -276,6 +296,9 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		hasInvalidEvidence, validationErr := validate(raw)
 		if validationErr != nil {
 			usage.Validation = "invalid"
+			if errors.Is(validationErr, modelIncomplete) || errors.Is(validationErr, errSummaryPartiallyVerified) {
+				usage.Validation = "incomplete"
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -366,8 +389,14 @@ func readDeepSeekCompletion(body io.Reader, usage *Usage) ([]byte, error) {
 	if usage.FinishReason != "stop" {
 		usage.Outcome = "incomplete_response"
 		if usage.FinishReason == "length" {
+			content := choices[0].Message.Content
 			if usage.Stage == SummarizingReview {
-				return []byte(choices[0].Message.Content), modelOutputLimit
+				return []byte(content), modelOutputLimit
+			}
+			if usage.Stage == ReviewingMaterials && strings.TrimSpace(content) == "" &&
+				usage.Reported && usage.CompletionTokens > 0 &&
+				usage.CompletionTokens == usage.ReasoningTokens {
+				return nil, reasoningOnlyOutputLimit{modelOutputLimit}
 			}
 			return nil, modelOutputLimit
 		}
@@ -411,13 +440,15 @@ func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
 			if finding.Source == "local_rules" {
 				changes = append(changes, filingAdjustment{raw.Text, finding})
 			}
-			if finding.Kind != "checked" {
+			if finding.Kind != "checked" || item.RuleID == "assets" &&
+				(strings.HasPrefix(finding.Field, "topology_asset_") || topologyCheckedFinding(finding)) {
 				result.findings = mergeReviewFindings(result.findings, []reviewFinding{finding})
 			}
 		}
 	}
 	changes = append(changes, unstructuredFilingAdjustments(result, index, len(item.Findings) > 0)...)
 	result = reconcileFilingResult(result, changes)
+	result = guardTopologyAssetResult(result)
 	return guardFilingCertificateStatus(guardUnusedBigData(result, index), index)
 }
 
@@ -437,6 +468,9 @@ func verifyBaseAIItem(item aiItem, index map[string]preparedSource) Result {
 		quote := strings.Join(strings.Fields(citation.Quote), " ")
 		if quote == "" || !strings.Contains(source.Prompt.Text, quote) {
 			continue
+		}
+		if isTopologyOCRHint(source.Ref) && !strings.HasPrefix(quote, topologyOCRLabelPrefix) {
+			quote = topologyOCRLabelPrefix + quote
 		}
 		ref.Quote = evidenceQuote(quote)
 		result.Evidence = append(result.Evidence, ref)

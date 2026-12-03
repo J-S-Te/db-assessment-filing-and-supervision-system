@@ -9,7 +9,8 @@ import (
 
 const readBatchFields = `id,filing_id,revision,policy_version,check_profile,created_at,status,findings,
 	check_results,check_source,fallback_reason,failure,progress_stage,material_reviews,material_review_total,
-	unit_fingerprint,stage_durations_ms,audit_coverage,audit_issues,industry_type,cancelled_at`
+	unit_fingerprint,stage_durations_ms,audit_coverage,audit_issues,industry_type,cancelled_at,
+	finished_at,resume_wait_duration_ms`
 
 const archiveBatchFields = readBatchFields + `,materials,policy_rules,attempt,lease_until,claim_token,force_ai`
 
@@ -18,8 +19,12 @@ const insertCurrentBatch = `INSERT INTO filing_prechecks AS current
 	ON CONFLICT (filing_id,revision,policy_version) DO UPDATE SET force_ai=
 		CASE WHEN current.status='queued' THEN current.force_ai OR EXCLUDED.force_ai ELSE current.force_ai END
 	RETURNING id::text,status,findings,check_results,check_source,fallback_reason,failure,
-		progress_stage,material_reviews,material_review_total,stage_durations_ms,force_ai,
-		CASE WHEN status='queued' THEN created_at WHEN status='running' THEN progress_started_at END,audit_coverage`
+		CASE WHEN (` + resumeWaitStartSQL + `) IS NULL THEN progress_stage ELSE '' END,
+		material_reviews,material_review_total,stage_durations_ms,force_ai,
+		CASE WHEN status='queued' THEN created_at
+			WHEN status='running' AND (` + resumeWaitStartSQL + `) IS NULL THEN progress_started_at END,
+		audit_coverage,created_at,COALESCE(finished_at,cancelled_at),clock_timestamp(),
+		(` + resumeWaitStartSQL + `),resume_wait_duration_ms`
 
 // startBatch 锁定当前版本的批次，完成或失败后原子归档并创建新批次。
 // 参数 ctx、filing、snapshot、policy 为请求上下文、备案、材料快照与规则版本，force 表示显式重审。
@@ -63,13 +68,15 @@ func archiveBatch(ctx context.Context, tx pgx.Tx, id string) error {
 	return err
 }
 
-// scanBatch 读取提交审核接口返回的当前批次信息。
+// scanBatch 用途 读取提交审核接口返回的批次状态和数据库计时。
 // 参数 row 为已执行的批次提交查询。
 // 返回值 批次的状态、是否为强制重审，或数据库扫描错误。
 func scanBatch(row pgx.Row) (Job, bool, error) {
 	var job Job
 	var force bool
 	err := row.Scan(&job.ID, &job.Status, &job.Findings, &job.Checks, &job.Source, &job.Fallback,
-		&job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal, &job.StageDurationsMS, &force, &job.StageStartedAt, &job.Coverage)
+		&job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal, &job.StageDurationsMS, &force,
+		&job.StageStartedAt, &job.Coverage, &job.CreatedAt, &job.FinishedAt, &job.ObservedAt,
+		&job.ResumeWaitStartedAt, &job.ResumeWaitDurationMS)
 	return job, force, err
 }

@@ -164,20 +164,128 @@ backup_database() {
   printf '数据库备份和适用的隔离演练已通过：%s\n' "$backup/database.dump"
 }
 
-# 用途 确认记录中的上一版与当前实际在运行的不可变应用镜像一致。
-# 参数 release 为已发布目录。
-# 返回值 输出实际运行的镜像 ID，记录与运行容器不符时失败。
-running_release_image() {
-  local release=$1 expected container state image
-  expected=$(sed -n 's/^GRADE_TEST_APP_IMAGE=//p' "$release/image.env") || return 1
-  valid_image_reference "$expected" || return 1
-  container=$(compose_release "$release" ps -q app) || return 1
-  [[ -n "$container" ]] || return 1
-  state=$(docker inspect --format '{{.State.Running}} {{.Config.Image}} {{.Image}}' "$container") ||
+# 用途 确认调用目标为发布账号拥有的专用目录。
+# 参数 path 为调用方提供的测试发布目录。
+# 返回值 路径有效时成功，否则拒绝探测或发布。
+valid_deploy_directory() {
+  local path=$1
+  [[ "$path" == "$deploy_dir" && -d "$path" && -O "$path" && -w "$path" &&
+    "$(realpath -e -- "$path")" == "$path" ]]
+}
+
+# 用途 从 Compose 文件位置识别专用发布目录下的一次完整发布。
+# 参数 config 为当前指针或 Docker Compose 标记中的配置文件路径。
+# 返回值 输出可信发布目录，路径越界、存在软链或缺少发布文件时失败。
+release_directory() {
+  local config=$1 directory=${1%/compose.yaml} leaf
+  leaf=${directory#"$deploy_dir/releases/"}
+  [[ "$config" == "$directory/compose.yaml" && "$directory" == "$deploy_dir/releases/$leaf" &&
+    "$leaf" =~ ^[a-zA-Z0-9._-]+$ && "$leaf" != . && "$leaf" != .. &&
+    -O "$directory" &&
+    "$(realpath -e -- "$directory")" == "$directory" ]] || return 1
+  local name
+  for name in compose.yaml image.env platform.revision; do
+    [[ -f "$directory/$name" && -O "$directory/$name" && ! -L "$directory/$name" ]] || return 1
+  done
+  printf '%s\n' "$directory"
+}
+
+# 用途 读取一份发布记录中的源码修订和固定镜像摘要。
+# 参数 directory 为通过路径约束的发布目录。
+# 返回值 输出可验证的修订和摘要引用，缺失或格式不符时失败。
+read_release_record() {
+  local directory=$1 revision reference
+  revision=$(cat -- "$directory/platform.revision") || return 1
+  reference=$(sed -n 's/^GRADE_TEST_APP_IMAGE=//p' "$directory/image.env") || return 1
+  [[ "$revision" =~ ^[0-9a-f]{40}$ ]] && valid_image_reference "$reference" || return 1
+  printf '%s %s\n' "$revision" "$reference"
+}
+
+# 用途 在当前记录落后时，从实际 Compose 容器验证可用于回滚的发布记录。
+# 参数 container、image 为当前容器及其不可变镜像 ID。
+# 返回值 输出真实运行的修订、摘要和 Compose 发布目录，证据不一致时拒绝。
+resolve_running_release() {
+  local container=$1 image=$2
+  local config directory record revision expected configured_id actual_revision
+  config=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$container") ||
     return 1
-  image=${state#"true $expected "}
+  directory=$(release_directory "$config") || return 1
+  record=$(read_release_record "$directory") || return 1
+  read -r revision expected <<< "$record"
+  configured_id=$(docker image inspect --format '{{.Id}}' "$expected") || return 1
+  [[ "$configured_id" == "$image" ]] || return 1
+  actual_revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") ||
+    return 1
+  [[ "$actual_revision" == "$revision" ]] || return 1
+  printf '%s %s %s\n' "$revision" "$expected" "$directory"
+}
+
+# 用途 核对当前 Compose 应用与发布记录，建立后续发布的回滚依据。
+# 参数 recorded 为当前发布目录，recorded_revision 和 expected 为其中记录的修订及镜像。
+# 返回值 输出运行修订、引用、目录、容器和镜像 ID，无法确认时拒绝发布。
+running_release_image() {
+  local recorded=$1 recorded_revision=$2 expected=$3 container state running reference image verified
+  container=$(compose_release "$recorded" ps --all --quiet app) || return 1
+  if [[ -z "$container" ]]; then
+    echo '当前发布的 Compose app 容器不存在。' >&2
+    return 1
+  fi
+  if [[ "$container" == *$'\n'* ]]; then
+    echo '当前发布匹配到多个 Compose app 容器。' >&2
+    return 1
+  fi
+  state=$(docker inspect --format '{{.State.Running}} {{.Config.Image}} {{.Image}}' "$container") || return 1
+  read -r running reference image <<< "$state"
+  if [[ "$running" != true ]]; then
+    echo '当前发布的 Compose app 容器未运行。' >&2
+    return 1
+  fi
   [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
-  printf '%s\n' "$image"
+  if [[ "$reference" == "$expected" ||
+    "$(docker image inspect --format '{{.Id}}' "$expected" 2>/dev/null)" == "$image" ]]; then
+    printf '%s %s %s %s %s\n' "$recorded_revision" "$expected" "$recorded" "$container" "$image"
+    return 0
+  fi
+  verified=$(resolve_running_release "$container" "$image") || {
+    echo '运行容器的镜像 ID 与发布记录不一致，且未找到可验证的运行发布目录。' >&2
+    return 1
+  }
+  printf '%s %s %s\n' "$verified" "$container" "$image"
+}
+
+# 用途 同时读取发布指针和实际运行应用的可信状态。
+# 参数 无，从当前专用部署目录读取。
+# 返回值 输出记录修订及实际运行详情，首次发布返回 none，无法核对时失败。
+current_runtime() {
+  local current="$deploy_dir/current" link directory record revision expected runtime unmanaged
+  if [[ ! -e "$current" && ! -L "$current" ]]; then
+    unmanaged=$(docker ps --all --quiet --filter "label=com.docker.compose.project=$project" \
+      --filter label=com.docker.compose.service=app) || return 1
+    if [[ -n "$unmanaged" ]]; then
+      echo '找不到当前发布记录，但已有 Compose app 容器，拒绝按首次发布处理。' >&2
+      return 1
+    fi
+    printf 'none none none\n'
+    return 0
+  fi
+  [[ -L "$current" ]] || return 1
+  link=$(realpath -e -- "$current") || return 1
+  directory=$(release_directory "$link/compose.yaml") || return 1
+  record=$(read_release_record "$directory") || return 1
+  read -r revision expected <<< "$record"
+  runtime=$(running_release_image "$directory" "$revision" "$expected") || return 1
+  printf '%s %s\n' "$revision" "$runtime"
+}
+
+# 用途 给流水线返回候选历史需要包含的记录版本与实际运行版本。
+# 参数 path 为当前测试部署目录。
+# 返回值 只输出两个修订及运行镜像引用，不写入测试环境。
+probe_current_runtime() {
+  local path=$1 runtime recorded running reference unused
+  valid_deploy_directory "$path" || return 1
+  runtime=$(current_runtime) || return 1
+  read -r recorded running reference unused <<< "$runtime"
+  printf '%s %s %s\n' "$recorded" "$running" "$reference"
 }
 
 # 用途 独立应用已通过隔离演练的候选数据库迁移。
@@ -237,19 +345,17 @@ restore_application() {
 }
 
 # 用途 备份并演练升级后迁移数据库，通过内外探针后切换当前发布记录。
-# 参数 依次为部署目录、ACR 摘要引用、Compose 配置、候选提交和已核对的线上提交。
+# 参数 依次为部署目录、ACR 摘要、Compose 配置、候选提交和已核验的线上快照。
 # 返回值 发布实际健康时成功，失败时返回非零。
 deploy_test() {
-  if [[ $# != 5 || "$1" != "$deploy_dir" || ! -d "$deploy_dir" ||
-    ! -O "$deploy_dir" || ! -w "$deploy_dir" ||
-    "$(realpath -e -- "$deploy_dir")" != "$deploy_dir" ]]; then
+  if [[ $# != 5 ]] || ! valid_deploy_directory "$1"; then
     echo '需要管理员预先创建由部署账号拥有的独立 /opt 目录。' >&2
     return 1
   fi
 
-  local image=$2 payload=$3 revision=$4 expected_previous=$5
-  local candidate previous='' previous_image='' previous_revision=none database_release
-  local current_app review_enabled
+  local image=$2 payload=$3 revision=$4 expected_runtime=$5
+  local candidate previous='' previous_image='' database_release snapshot
+  local recorded_revision running_revision running_reference current_app review_enabled
   local digest=${image#"$image_repository@sha256:"}
   valid_image_reference "$image" &&
     [[ ${#payload} -le 16384 && "$revision" =~ ^[0-9a-f]{40}$ ]] || return 1
@@ -259,14 +365,12 @@ deploy_test() {
   flock -w 60 9
   [[ ! -L "$deploy_dir/releases" && ! -L "$deploy_dir/backups" ]] || return 1
   mkdir -p -- "$deploy_dir/releases" "$deploy_dir/backups"
-  if [[ -e "$deploy_dir/current" || -L "$deploy_dir/current" ]]; then
-    [[ -L "$deploy_dir/current" ]] || return 1
-    previous=$(realpath -e -- "$deploy_dir/current")
-    [[ "$previous" == "$deploy_dir/releases/"* && -f "$previous/compose.yaml" &&
-      -f "$previous/image.env" ]] || return 1
-    previous_revision=$(cat -- "$previous/platform.revision") || return 1
-  fi
-  if [[ "$previous_revision" != "$expected_previous" ]]; then
+  snapshot=$(current_runtime) || {
+    echo '无法确认实际运行的上一版应用镜像，发布已中止。' >&2
+    return 1
+  }
+  read -r recorded_revision running_revision running_reference previous current_app previous_image <<< "$snapshot"
+  if [[ "$recorded_revision $running_revision $running_reference" != "$expected_runtime" ]]; then
     echo '线上修订已变化，发布必须重新核对提交历史。' >&2
     return 1
   fi
@@ -288,11 +392,9 @@ deploy_test() {
   compose_release "$candidate" config --quiet
   database_release=$candidate
   if [[ -n "$previous" ]]; then
-    previous_image=$(running_release_image "$previous") || {
-      echo '无法确认实际运行的上一版应用镜像，发布已中止。' >&2
-      return 1
-    }
-    current_app=$(compose_release "$previous" ps -q app) || return 1
+    if [[ "$recorded_revision" != "$running_revision" ]]; then
+      printf '已核验实际运行版本 %s，将使用其发布目录备份和演练回滚。\n' "$running_revision"
+    fi
     review_enabled=$(docker inspect --format '{{range .Config.Env}}{{if and (eq (index (split . "=") 0) "GRADE_BUSINESS_AI_REVIEW_CONFIG") (ne . "GRADE_BUSINESS_AI_REVIEW_CONFIG=")}}true{{end}}{{end}}' "$current_app") || return 1
     if [[ "$review_enabled" == true ]] &&
       ! compose_release "$candidate" run --rm -T --no-deps --pull never app report-review-config </dev/null; then
@@ -304,6 +406,10 @@ deploy_test() {
     compose_release "$candidate" up --detach --wait --wait-timeout 90 postgres
   fi
   backup_database "$database_release" "$image" "$previous_image"
+  if [[ "$(current_runtime)" != "$snapshot" ]]; then
+    echo '备份后实际运行版本或当前容器已变化，发布已中止。' >&2
+    return 1
+  fi
   if ! apply_live_migration "$image"; then
     echo '测试环境数据库迁移失败，应用切换已中止。' >&2
     return 1
@@ -327,4 +433,8 @@ deploy_test() {
   return 1
 }
 
-deploy_test "$@"
+if [[ $# == 2 && "$1" == probe-current ]]; then
+  probe_current_runtime "$2"
+else
+  deploy_test "$@"
+fi

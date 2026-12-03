@@ -11,29 +11,31 @@ import (
 )
 
 type ruleGroup struct {
-	id, label string
-	rules     []string
-	keywords  []string
+	id, label          string
+	rules              []string
+	keywords           []string
+	comparisonFollowup bool
 }
 
 var auditRuleGroups = []ruleGroup{
-	{"identity", "对象与责任", []string{"object_number", "system_and_unit", "classification_date", "responsible_person", "responsible_entity"},
-		[]string{"定级对象", "单位", "编号", "数量", "机构", "主管", "人员", "姓名", "职务", "部门", "责任", "区划", "隶属关系", "运维", "日期", "时间", "信用代码", "行政"}},
-	{"business", "业务描述", []string{"business_description"},
-		[]string{"业务描述", "承载业务", "系统服务描述", "子系统名称", "业务功能", "服务范围", "服务对象", "业务独立", "支撑对象", "承载对象"}},
-	{"protection", "安全保护等级", []string{"protection_level"},
-		[]string{"等级", "侵害", "一般损害", "严重损害", "损害程度", "重要数据", "核心数据", "表三"}},
-	{"assets_data", "资产与数据", []string{"assets", "carried_data"},
-		[]string{"资产", "设备", "拓扑", "部署", "网络", "技术", "边界", "互联", "数据", "存储", "交换", "云计算",
+	{id: "identity", label: "对象与责任", rules: []string{"object_number", "system_and_unit", "classification_date", "responsible_person", "responsible_entity"},
+		keywords: []string{"定级对象", "单位", "编号", "数量", "机构", "主管", "人员", "姓名", "职务", "部门", "责任", "区划", "隶属关系", "运维", "日期", "时间", "信用代码", "行政"}},
+	{id: "business", label: "业务描述", rules: []string{"business_description"},
+		keywords: []string{"业务描述", "承载业务", "系统服务描述", "子系统名称", "业务功能", "服务范围", "服务对象", "业务独立", "支撑对象", "承载对象"}},
+	{id: "protection", label: "安全保护等级", rules: []string{"protection_level"},
+		keywords: []string{"等级", "侵害", "一般损害", "严重损害", "损害程度", "重要数据", "核心数据", "表三"}},
+	{id: "assets_data", label: "资产与数据", rules: []string{"assets", "carried_data"},
+		keywords: []string{"资产", "设备", "拓扑", "部署", "网络", "技术", "边界", "互联", "数据", "存储", "交换", "云计算",
 			"云平台", "云服务", "公有云", "私有云", "混合云", "租户", "机房", "托管", "备份", "范围"}},
-	{"filing_materials", "用章与备案证明", []string{"seals", "filing_certificate"},
-		[]string{"签章", "盖章", "公章", "签字", "用章", "证明", "云平台", "云计算", "云服务商", "云服务客户", "大数据", "备案编号", "授权"}},
+	{id: "filing_materials", label: "用章与备案证明", rules: []string{"seals", "filing_certificate"},
+		keywords: []string{"签章", "盖章", "公章", "签字", "用章", "证明", "云平台", "云计算", "云服务商", "云服务客户", "大数据", "备案编号", "授权"}},
 }
 
 const reviewEvidenceQuotePrompt = `每条 evidence 都同时返回 sourceId 和 quote。来源是短句时，quote 填完整原文。长段落只引用足以支持结论的最短连续原文。`
 
 const groupedReviewPrompt = `
-本请求只核对 rules 列出的规则。各规则最多生成一个条目，严禁输出其他规则。每项给出具体结论和关键理由。
+本请求只核对 rules 列出的规则。每条规则必须且只能返回一项。资料不足时返回 manual，说明待核的材料、字段或关系，仍须保留该项。严禁输出其他规则。
+每项给出具体结论和关键理由。
 evidence 最多 4 条。` + reviewEvidenceQuotePrompt + `跨材料一致或矛盾的 comparisons 始终附双方原文短句。避免重复引用同一原文。
 已知不同出处时分别保留。资料不足时指出待补的原文或字段。以完整 JSON 结束。`
 
@@ -90,9 +92,10 @@ func useGroupedReview(ctx context.Context, store ReviewCheckpoints, scope string
 }
 
 // assessGroups 用途为执行固定规则组并按正式目录合并，只补跑尚无有效结果的规则。
-// 参数 ctx、store、scope、rules、progress、assess 为上下文、检查点、阶段指纹、目标规则、可选进度和分组审核器。
-// 返回值 按目录排序的有效规则结果，覆盖不完整时附带错误。
-func assessGroups(ctx context.Context, store ReviewCheckpoints, scope string, rules []Rule,
+// 参数 ctx、store、scope、stage 为上下文、检查点、阶段指纹和当前阶段。
+// 参数 rules、progress、assess 为目标规则、可选进度及分组审核器。
+// 返回值 按目录排序的有效规则结果，预算终止后仍保留其余组的检查点结果。
+func assessGroups(ctx context.Context, store ReviewCheckpoints, scope, stage string, rules []Rule,
 	progress groupProgress, assess groupedAssessment,
 ) ([]Result, error) {
 	if store != nil {
@@ -106,30 +109,49 @@ func assessGroups(ctx context.Context, store ReviewCheckpoints, scope string, ru
 	}
 	out := make(map[string]Result, len(catalog))
 	var deferred error
-	for _, group := range auditRuleGroups {
+	groups := selectedAuditRuleGroups(rules)
+	for len(groups) > 0 {
 		if err := ctx.Err(); err != nil {
 			deferred = err
 			break
 		}
+		group := groups[0]
+		groups = groups[1:]
+		var items []Result
+		var err error
+		if stage == ComparingMaterials && progress == nil && group.id == "protection" &&
+			len(groups) > 0 && groups[0].id == "assets_data" {
+			items, err = assessParallelComparisonPair(ctx, store, scope, [2]ruleGroup{group, groups[0]}, assess)
+			groups = groups[1:]
+		} else {
+			items, err = assessOneGroup(ctx, store, scope, group, len(out), progress, assess)
+		}
+		putRuleResults(out, items)
+		if err != nil && !errors.Is(err, ErrModelBatchBudget) && !recoverableGroupError(err) {
+			deferred = err
+			break
+		}
+		deferred = errors.Join(deferred, err)
+	}
+	return orderedRules(out, catalog), deferred
+}
+
+// selectedAuditRuleGroups 用途 为本阶段生成按正式目录排序的待核分组。
+// 参数 rules 为待核规则，传 nil 时选取全部规则。
+// 返回值 只包含本阶段待核规则的组，沿用对应的取证设置。
+func selectedAuditRuleGroups(rules []Rule) []ruleGroup {
+	groups := make([]ruleGroup, 0, len(auditRuleGroups))
+	for _, group := range auditRuleGroups {
 		if rules != nil {
 			group.rules = slices.DeleteFunc(slices.Clone(group.rules), func(id string) bool {
 				return !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == id })
 			})
-			if len(group.rules) == 0 {
-				continue
-			}
 		}
-		items, err := assessOneGroup(ctx, store, scope, group, len(out), progress, assess)
-		putRuleResults(out, items)
-		if err != nil {
-			if !recoverableGroupError(err) {
-				deferred = err
-				break
-			}
-			deferred = errors.Join(deferred, err)
+		if len(group.rules) > 0 {
+			groups = append(groups, group)
 		}
 	}
-	return orderedRules(out, catalog), deferred
+	return groups
 }
 
 // recoverableGroupError 用途为判断当前错误是否允许继续核对独立分组。
@@ -179,7 +201,7 @@ func assessRuleGroup(ctx context.Context, store ReviewCheckpoints, scope string,
 			}
 		}
 	}
-	for range 2 {
+	for attempt := range 2 {
 		missing := slices.DeleteFunc(slices.Clone(rules), func(r Rule) bool { return accepted[r.ID].RuleID != "" })
 		if len(missing) == 0 {
 			break
@@ -189,7 +211,13 @@ func assessRuleGroup(ctx context.Context, store ReviewCheckpoints, scope string,
 				return nil, err
 			}
 		}
-		items, err := assess(ctx, group, missing)
+		reason := ""
+		if attempt != 0 {
+			reason = "missing_rules"
+		} else if len(missing) != len(rules) {
+			reason = "checkpoint"
+		}
+		items, err := assess(withUsageScope(ctx, key, reason), group, missing)
 		putRuleResults(accepted, items)
 		if store != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrReviewCheckpoint) {
 			verified := orderedRules(accepted, groupRules)

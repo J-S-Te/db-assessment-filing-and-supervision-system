@@ -86,22 +86,41 @@ func attachTopologyReview(doc Document, checks []Result, observations []prepared
 	for _, candidate := range topologyLocationEvidence(doc) {
 		if slices.ContainsFunc(observations, func(source preparedSource) bool {
 			return source.Ref.materialKey() == candidate.materialKey() &&
-				strings.HasPrefix(source.Ref.Location, candidate.Location+" · ")
+				visualLocationIncludes(candidate.Location, source.Ref.Location) &&
+				currentVisualRegion(doc, "assets", source.Ref)
 		}) {
 			continue
 		}
-		switch status {
-		case "":
-			status = topologyPending
-		case topologyObserved:
-			status = topologyPartial
-		}
+		status = incompleteTopologyStatus(status)
 		if !slices.Contains(check.Evidence, candidate) {
 			check.Evidence = append(check.Evidence, candidate)
 		}
 	}
+	for _, image := range doc.Images {
+		if image.Approved && isReportTopology(doc, image) &&
+			!slices.ContainsFunc(observations, func(source preparedSource) bool {
+				return source.Prompt.RuleID == image.RuleID && source.Ref.materialKey() == doc.materialKey() &&
+					source.Ref.Location == image.Location && source.Ref.VisualRegionID == visualRegionID(image)
+			}) {
+			status = incompleteTopologyStatus(status)
+		}
+	}
 	check.TopologyStatus = status
 	return checks
+}
+
+// incompleteTopologyStatus 用途为在仅发现定位或另一批准位置仍未观察时更新报告摘要。
+// 参数 status 为报告截至当前区域的视觉核验状态。
+// 返回值 对应的待核或部分核验摘要，保留已知失败原因。
+func incompleteTopologyStatus(status string) string {
+	switch status {
+	case "":
+		return topologyPending
+	case topologyObserved:
+		return topologyPartial
+	default:
+		return status
+	}
 }
 
 // topologyLocationEvidence 用途为生成能打开报告内嵌图的本地位置依据。
@@ -148,17 +167,16 @@ func preserveTopologyReviews(results []Result, files []reviewedDocument) {
 	var statusLines []string
 	var states []string
 	for _, file := range files {
+		if file.doc.Kind != report {
+			continue
+		}
 		for _, item := range file.checks {
 			if item.RuleID != "assets" || item.TopologyStatus == "" {
 				continue
 			}
 			states = append(states, item.TopologyStatus)
 			statusLines = append(statusLines, maskPersonalData(file.doc.FileName)+" · "+topologyStatusText(item.TopologyStatus))
-			for _, ref := range item.Evidence {
-				if (ref.Kind == "image" || ref.Kind == "image_location") && !slices.Contains(result.Evidence, ref) {
-					result.Evidence = append(result.Evidence, ref)
-				}
-			}
+			preserveMergedTopology(result, item)
 		}
 	}
 	if len(statusLines) > 0 {
@@ -188,10 +206,10 @@ func AppendLocalTopologyEvidence(results []Result, docs []Document) {
 		labels = labels || read
 		found = found || located
 	}
+	allObserved := check.TopologyStatus == topologyObserved && allReportTopologiesObserved(docs, *check)
+	clearStaleTopologyNotices(check, docs, allObserved)
+	publishTopologyComparisons(check)
 	if check.TopologyStatus == topologyObserved {
-		if allReportTopologiesObserved(docs, *check) {
-			clearStaleTopologyNotices(check, docs)
-		}
 		return
 	}
 	if !found {
@@ -207,6 +225,40 @@ func AppendLocalTopologyEvidence(results []Result, docs []Document) {
 		check.Message = "已在本机识别拓扑图中的文字标签，设备连线和边界仍待图文核验。\n" + check.Message
 	} else {
 		check.Message = topologyLocalReadSummary + "\n" + check.Message
+	}
+}
+
+// publishTopologyComparisons 用途为在发布资产结论时保留逐项的真实图文引文。
+// 参数 check 为本轮合并后的资产规则及已经验真的结构化事项。
+// 返回值 无。一般规则引用保留原索引，两侧可核验的设备事项单独保存。
+func publishTopologyComparisons(check *Result) {
+	check.TopologyComparisons = nil
+	for _, finding := range check.findings {
+		if !strings.HasPrefix(finding.Field, "topology_asset_") || finding.Subject == "" {
+			continue
+		}
+		comparison := TopologyComparison{Subject: finding.Subject, Message: finding.Text}
+		pending := finding.Kind == "pending" || finding.Kind == "compare"
+		for _, ref := range finding.Evidence {
+			if ref.Kind == "" || topologyImageObservation(ref) || pending && isTopologyOCRHint(ref) {
+				comparison.Evidence = appendUniqueTopologyEvidence(comparison.Evidence, ref)
+			}
+		}
+		switch finding.Kind {
+		case "checked", "defect", "cross_defect":
+			comparison.Evidence = pairedTopologyAssetEvidence(comparison.Evidence, finding.Subject)
+			comparison.Status = "different"
+			if finding.Kind == "checked" {
+				comparison.Status = "matched"
+			}
+		case "pending", "compare":
+			comparison.Status = "pending"
+		}
+		if comparison.Status == "" || len(comparison.Evidence) == 0 {
+			continue
+		}
+		check.TopologyComparisons = append(check.TopologyComparisons, comparison)
+		check.Evidence = appendUniqueTopologyEvidence(check.Evidence, comparison.Evidence...)
 	}
 }
 
@@ -243,7 +295,10 @@ func reportTopologyLocationsObserved(doc Document, check Result) bool {
 		}
 	}
 	for _, image := range doc.Images {
-		if isReportTopology(doc, image) {
+		if image.Approved && isReportTopology(doc, image) {
+			if !hasApprovedImageEvidence(doc, image, []Result{check}) {
+				return false
+			}
 			locations = append(locations, image.Location)
 		}
 	}
@@ -255,26 +310,77 @@ func reportTopologyLocationsObserved(doc Document, check Result) bool {
 	})
 }
 
-// clearStaleTopologyNotices 用途为移除被本批实际图像证据证伪的通用未核图提示。
-// 参数 check、docs 为资产审核结论及当前所有原件。
-// 返回值 无，具体缺图、数量不清和图文不一致等原件事项原样保留。
-func clearStaleTopologyNotices(check *Result, docs []Document) {
+// clearStaleTopologyNotices 用途为移除已有真实图像证据的旧拓扑待核提示。
+// 参数 check、docs 为资产审核结论及实际原件，allObserved 表示本批无其他拓扑位置待核。
+// 返回值 无。独立数量、差异和仍然缺少图像的事项继续保留。
+func clearStaleTopologyNotices(check *Result, docs []Document, allObserved bool) {
+	resolved, remaining := make(map[string]bool), make(map[string]bool)
+	check.findings = slices.DeleteFunc(slices.Clone(check.findings), func(finding reviewFinding) bool {
+		if (finding.Kind != "pending" && finding.Kind != "compare") ||
+			(finding.Code != "" && finding.Code != "R02") || !staleTopologyNotice(finding.Text) {
+			return false
+		}
+		key := auditIssueTextKey(finding.Text)
+		if topologyNoticeCovered(*check, docs, finding, allObserved) {
+			resolved[key] = true
+			return true
+		}
+		remaining[key] = true
+		return false
+	})
 	lines := protectionMessageLines(check.Message)
-	retained := slices.DeleteFunc(slices.Clone(lines), staleTopologyNotice)
+	retained := slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
+		key := auditIssueTextKey(line)
+		return staleTopologyNotice(line) && !remaining[key] && (allObserved || resolved[key])
+	})
 	if len(retained) < len(lines) {
 		check.Message = strings.Join(retained, "\n")
 	}
-	check.findings = slices.DeleteFunc(slices.Clone(check.findings), func(finding reviewFinding) bool {
-		if (finding.Kind != "pending" && finding.Kind != "compare") || (finding.Code != "" && finding.Code != "R02") ||
-			!staleTopologyNotice(finding.Text) || (finding.Place != "" && len(finding.Evidence) == 0) {
+}
+
+// topologyNoticeCovered 用途为核实旧提示指向的具体图像已在本次被证实。
+// 参数 check、docs、finding、allObserved 为当前检查、原件、待核事项及本批全部图像的状态。
+// 返回值 已有匹配区域的当前图像，或同批全部报告已核图且范围无歧义时为真。
+func topologyNoticeCovered(check Result, docs []Document, finding reviewFinding, allObserved bool) bool {
+	if len(finding.Evidence) == 0 {
+		return allObserved && finding.Place == ""
+	}
+	exactImage := false
+	for _, ref := range finding.Evidence {
+		index := slices.IndexFunc(docs, func(doc Document) bool {
+			return doc.Kind == report && doc.materialKey() == ref.materialKey()
+		})
+		if index < 0 {
 			return false
 		}
-		return !slices.ContainsFunc(finding.Evidence, func(ref Evidence) bool {
-			return !slices.ContainsFunc(docs, func(doc Document) bool {
-				return doc.Kind == report && doc.materialKey() == ref.materialKey()
-			})
+		if ref.Kind != "image_location" {
+			continue
+		}
+		doc := docs[index]
+		if !topologyLocationObserved(doc, ref, check) {
+			return false
+		}
+		exactImage = true
+	}
+	return exactImage || allObserved
+}
+
+// topologyLocationObserved 用途为核实一个原图位置或其指定版本已取得真实观察。
+// 参数 doc、ref、check 为原件、待核图像的位置及最终图像证据。
+// 返回值 精准版本已观察，或该原图位置下现有已批准的图像均已有实际观察时为真。
+func topologyLocationObserved(doc Document, ref Evidence, check Result) bool {
+	checks := []Result{check}
+	if ref.VisualRegionID != "" {
+		return hasVisualEvidenceMatching(doc, "assets", checks, func(observed Evidence) bool {
+			return observed.VisualRegionID == ref.VisualRegionID &&
+				visualLocationIncludes(ref.Location, observed.Location) && currentVisualRegion(doc, "assets", observed)
 		})
-	})
+	}
+	return hasVisualEvidence(doc, ref.Location, "assets", checks) &&
+		!slices.ContainsFunc(doc.Images, func(image Image) bool {
+			return image.Approved && isReportTopology(doc, image) && visualLocationIncludes(ref.Location, image.Location) &&
+				!hasApprovedImageEvidence(doc, image, checks)
+		})
 }
 
 // staleTopologyNotice 用途为识别只声称本轮缺少图像依据的通用说明和建议。
@@ -302,10 +408,11 @@ func appendTopologyText(check *Result, doc Document) (labels, found bool) {
 		if item.Location == "" || text == "" && item.Failure == "" {
 			continue
 		}
+		unverified := !hasVisualEvidence(doc, item.Location, "assets", []Result{*check})
 		quote := "R02 网络拓扑图（内嵌图像）已定位。" + item.Failure
 		if text != "" {
 			quote = "本机 OCR 转写（仅文字）：" + text
-			labels = true
+			labels = labels || unverified
 		}
 		ref := doc.evidenceAt(item.Location, boundedEvidenceQuote(quote, 480))
 		ref.Kind = "image_location"
@@ -318,9 +425,23 @@ func appendTopologyText(check *Result, doc Document) (labels, found bool) {
 		} else {
 			check.Evidence[index] = ref
 		}
-		found = true
+		found = found || unverified
 	}
 	return labels, found
+}
+
+// topologyStatusLine 用途为识别材料视觉核验状态摘要，避免将其列为独立的报告问题。
+// 参数 line 为规则结论中的一行。
+// 返回值 由后台记录的逐材料拓扑状态时为真。
+func topologyStatusLine(line string) bool {
+	for _, state := range [...]string{
+		topologyPending, topologyObserved, topologyPartial, topologyUnreadable, topologyFailed,
+	} {
+		if strings.HasSuffix(line, " · "+topologyStatusText(state)) {
+			return true
+		}
+	}
+	return false
 }
 
 // topologyStatusText 用途为把后台实际执行状态转换为可追溯的审核提示。

@@ -46,6 +46,11 @@ func filingSourceReferences(doc Document) []filingSourceReference {
 		}
 		refs = appendFilingReferences(refs, "filing_certificate", certificateImageEvidence(doc, ""))
 	}
+	if doc.Kind == form || doc.Kind == report {
+		for _, ref := range certificateContextEvidence(doc) {
+			refs = append(refs, filingSourceReference{"filing_certificate", ref})
+		}
+	}
 	if doc.Kind == report {
 		_, evidence := valuesFor(reportConclusionNames(doc), strings.TrimSpace)
 		refs = appendFilingReferences(refs, "system_and_unit", evidence)
@@ -99,12 +104,16 @@ func appendFilingSources(files []reviewedDocument, sources []preparedSource, ind
 	for _, file := range files {
 		for _, ref := range filingSourceReferences(file.doc) {
 			entry := filingReferenceSource(file.doc, ref)
-			if _, exists := index[entry.Ref]; exists || len(sources) >= 200 {
+			// 报告 R10 同一原文在业务和证明审核中各有独立的规则归属。
+			proofContext := file.doc.Kind == report && ref.rule == "filing_certificate"
+			if _, exists := index[entry.Ref]; exists && !proofContext || len(sources) >= 200 {
 				continue
 			}
 			entry.Prompt.ID = "S" + strconv.Itoa(len(sources)+1)
 			sources = append(sources, entry)
-			index[entry.Ref] = entry.Prompt.ID
+			if !proofContext {
+				index[entry.Ref] = entry.Prompt.ID
+			}
 		}
 	}
 	return sources

@@ -26,6 +26,9 @@ type DeepSeekConfig struct {
 	ReportMaxTokens         int            `json:"report_max_tokens,omitempty"`
 	SummaryMaxTokens        int            `json:"summary_max_tokens,omitempty"`
 	RetryMaxTokens          int            `json:"retry_max_tokens,omitempty"`
+	MaxBatchModelCalls      int64          `json:"max_batch_model_calls,omitempty"`
+	MaxBatchTokens          int64          `json:"max_batch_tokens,omitempty"`
+	maxTokensExplicit       bool
 }
 
 type deepSeekFile struct {
@@ -122,6 +125,14 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	if err := decoder.Decode(&config); err != nil || decoder.Decode(&extra) != io.EOF {
 		return config, errors.New("DeepSeek 预审配置必须是一个 JSON 对象")
 	}
+	var output struct {
+		MaxTokens *int `json:"max_tokens"`
+	}
+	// 严格解析已完成。独立识别字段是否显式给出，保留相同数值时的部署语义。
+	if err := json.Unmarshal(data, &output); err != nil {
+		return config, errors.New("DeepSeek 预审输出配置无法读取")
+	}
+	config.maxTokensExplicit = output.MaxTokens != nil
 	if err := validateVisionRegions(config.VisionRegions); err != nil {
 		return config, err
 	}
@@ -148,6 +159,9 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 			return config, errors.New("DeepSeek 分阶段输出上限须为 2048–393216")
 		}
 	}
+	if config.MaxBatchModelCalls < 0 || config.MaxBatchTokens < 0 {
+		return config, errors.New("DeepSeek 整案请求次数和 token 上限不能为负数")
+	}
 	return config, nil
 }
 
@@ -167,9 +181,12 @@ func validReasoningEffort(effort string) bool {
 // 参数 无。
 // 返回值 随模型参数或提示协议变化的标识。
 func (d *DeepSeek) Profile() string {
-	raw, _ := json.Marshal(d.config)
+	config := d.config
+	// 调度预算影响允许发出的请求，已核验判断的复用条件不随额度变化。
+	config.MaxBatchModelCalls, config.MaxBatchTokens = 0, 0
+	raw, _ := json.Marshal(config)
 	digest := sha256.Sum256(raw)
-	return "deepseek-v27-" + hex.EncodeToString(digest[:])
+	return "deepseek-v28-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。

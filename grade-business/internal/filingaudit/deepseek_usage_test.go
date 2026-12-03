@@ -147,6 +147,7 @@ func TestDeepSeekUsage(t *testing.T) {
 			}
 			if len(got) > 0 {
 				got[0].DurationMS = 0
+				row.want.Trace = got[0].Trace
 			}
 			if len(got) != 1 || got[0] != row.want {
 				t.Fatalf("计量不符合预期，实际 %+v，预期 %+v", got, row.want)
@@ -171,6 +172,9 @@ func TestDeepSeekUsageTransportError(t *testing.T) {
 		t.Fatal("应返回连接错误")
 	}
 	want := Usage{Model: "deepseek-flash", Stage: "summary", Outcome: "transport_error", ReasoningEffort: "high"}
+	if len(got) == 1 {
+		want.Trace = got[0].Trace
+	}
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("传输错误计量不符合预期，实际 %+v，预期 %+v", got, want)
 	}
