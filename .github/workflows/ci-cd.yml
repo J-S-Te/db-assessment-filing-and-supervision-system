@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      test_local_rollback_revision:
+        description: 仅用于测试服历史镜像恢复，填写已核验的运行提交完整 SHA
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -166,6 +171,7 @@ jobs:
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
           IMAGE_REF: ${{ needs.image.outputs.image_ref }}
+          TEST_LOCAL_ROLLBACK_REVISION: ${{ inputs.test_local_rollback_revision }}
           ACR_PUSH_REGISTRY: ${{ vars.ACR_PUSH_REGISTRY }}
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
           ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
@@ -228,7 +234,16 @@ jobs:
               fi
             done
           fi
-          if [[ "$running_reference" == needs-cache ]]; then
+          if [[ -n "$TEST_LOCAL_ROLLBACK_REVISION" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$running_reference" != needs-cache ||
+              ! "$TEST_LOCAL_ROLLBACK_REVISION" =~ ^[0-9a-f]{40}$ ||
+              "$TEST_LOCAL_ROLLBACK_REVISION" != "$running_revision" ]]; then
+              echo '本机快照恢复要求手动指定当前待补证的运行提交，发布已中止。' >&2
+              exit 1
+            fi
+            rollback_image="local-snapshot:$running_revision"
+            printf '该次测试服恢复将以实际运行修订 %s 的本机镜像作为回滚依据。\n' "$running_revision"
+          elif [[ "$running_reference" == needs-cache ]]; then
             : "${ACR_PUSH_REGISTRY:?missing ACR_PUSH_REGISTRY}"
             : "${ACR_USERNAME:?missing ACR_USERNAME}"
             : "${ACR_PASSWORD:?missing ACR_PASSWORD}"
@@ -270,3 +285,13 @@ jobs:
             done
             cat grade-business/deploy/github-test.sh
           } | ssh "${ssh_options[@]}" -- "$target" "$remote_command"
+          if [[ -n "$TEST_LOCAL_ROLLBACK_REVISION" ]]; then
+            printf -v revision_command 'bash -s -- probe-current %q' "$DEPLOY_PATH"
+            published_snapshot=$(ssh "${ssh_options[@]}" -- "$target" "$revision_command" \
+              < grade-business/deploy/github-test.sh)
+            if [[ "$published_snapshot" != "$GITHUB_SHA $GITHUB_SHA $IMAGE_REF" ]]; then
+              echo '本机快照恢复后的发布记录、运行修订或 ACR 摘要未通过严格核验。' >&2
+              exit 1
+            fi
+            echo '新版已通过常规发布的严格运行镜像核验。'
+          fi
