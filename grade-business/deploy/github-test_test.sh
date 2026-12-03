@@ -89,8 +89,10 @@ case "$command" in
     esac
     if [[ "$1" == -f ]]; then
       [[ "$phase" == candidate && "${*:3}" == 'config --no-interpolate --no-env-resolution' ]]
-      grep -Fq 'GRADE_BUSINESS_AI_REVIEW_CONFIG: "/opt/report-runtime/config/engine.json"' "$2"
-      grep -Fq 'target: "/opt/report-runtime/config"' "$2"
+      grep -Fq 'GRADE_BUSINESS_AI_REVIEW_CONFIG: "/run/report-review/runner.json"' "$2"
+      grep -Fq 'target: "/run/report-review"' "$2"
+      grep -Fq 'group_add: ["1000"]' "$2"
+      ! grep -Fq '"2000"' "$2"
       ! grep -Fq 'target: "/app/web"' "$2"
       case "$FAIL_GATE" in
         review_named_work)
@@ -101,6 +103,12 @@ case "$command" in
           grep -Fq 'name: "approved-existing-uploads"' "$2"
           grep -A1 -F 'target: "/var/lib/grade-business/attachments/.ai-review/uploads"' "$2" |
             grep -Fq 'read_only: false'
+          ;;
+        legacy_unknown_snapshot_report_bundle)
+          grep -Fq 'target: "/opt/report-review"' "$2"
+          grep -Fq 'target: "/opt/report-python"' "$2"
+          grep -Fq 'target: "/usr/local/bin/python"' "$2"
+          grep -Fq 'target: "/usr/local/lib/python3.12"' "$2"
           ;;
         *)
           grep -Fq 'GRADE_BUSINESS_AI_REVIEW_DIR: "/opt/report-runtime/work"' "$2"
@@ -132,6 +140,8 @@ case "$command" in
         [[ "$FAIL_GATE" != review_missing ]] && grep -qx 'reuse-report-runtime' "$TRACE" || exit 17 ;;
       'run --rm -T --no-deps --pull never --entrypoint sh app -ec '*)
         echo 'report-review-workdir' >> "$TRACE" ;;
+      'run --rm -T --no-deps --pull never --entrypoint /opt/report-python/bin/python app --version')
+        echo 'report-python-runtime' >> "$TRACE" ;;
       'exec -T postgres pg_dump '*) printf 'fixture-database-archive' ;;
       'up '*" app")
         if [[ "$phase:$FAIL_GATE" == previous:public ]]; then
@@ -163,13 +173,17 @@ case "$command" in
       printf '%s\n' "$ACTIVE_RELEASE_CONFIG"
       exit 0
     fi
+    if [[ "$2" == *'.HostConfig.GroupAdd'* ]]; then
+      printf '%s\n' 1000 2000
+      exit 0
+    fi
     if [[ "$2" == *'.Config.Env'* ]]; then
-      if [[ "$FAIL_GATE" == review_* ]]; then
+      if [[ "$FAIL_GATE" == review_* || "$FAIL_GATE" == legacy_unknown_snapshot_report_bundle ]]; then
         case "$2" in
           *GRADE_BUSINESS_AI_REVIEW_CONFIG*)
-            printf '%s\n' /opt/report-runtime/config/engine.json ;;
+            printf '%s\n' /run/report-review/runner.json ;;
           *GRADE_BUSINESS_AI_REVIEW_DIR*)
-            if [[ "$FAIL_GATE" != review_named_work ]]; then
+            if [[ "$FAIL_GATE" != review_named_work && "$FAIL_GATE" != legacy_unknown_snapshot_report_bundle ]]; then
               printf '%s\n' /opt/report-runtime/work
             fi ;;
         esac
@@ -178,12 +192,15 @@ case "$command" in
     fi
     if [[ "$2" == *'.Mounts'* ]]; then
       if [[ "$FAIL_GATE" != review_unsafe ]]; then
-        printf 'bind %s /opt/report-runtime/config false\n' "${TRACE%/trace}/runtime/config"
+        printf 'bind %s /run/report-review false\n' "${TRACE%/trace}/runtime/config"
         case "$FAIL_GATE" in
           review_named_work)
             echo 'volume db-assessment-filing-and-supervision-system-test_attachments /var/lib/grade-business/attachments true'
             echo 'volume approved-existing-work /var/lib/grade-business/attachments/.ai-review true'
             echo 'volume approved-existing-uploads /var/lib/grade-business/attachments/.ai-review/uploads true'
+            ;;
+          legacy_unknown_snapshot_report_bundle)
+            echo 'volume db-assessment-filing-and-supervision-system-test_attachments /var/lib/grade-business/attachments true'
             ;;
           review_readonly)
             printf 'bind %s /opt/report-runtime/work false\n' "${TRACE%/trace}/runtime/work" ;;
@@ -333,11 +350,24 @@ case "$command" in
     fi ;;
   create)
     [[ " $* " == *' --network none '* ]]
+    if [[ " $* " == *' --read-only '* ]]; then
+      [[ "${@: -1}" == "$RUNTIME_ID" ]]
+      echo 'stage-report-runtime' >> "$TRACE"
+      echo 'report-runtime-image'
+      exit 0
+    fi
     echo scratch-db ;;
+  cp)
+    case "$1" in
+      report-runtime-image:/opt/*|report-runtime-image:/usr/local/lib/python3.12) mkdir -p -- "$2" ;;
+      report-runtime-image:/usr/local/*) touch -- "$2" ;;
+      *) exit 17 ;;
+    esac ;;
   exec)
     case " $* " in
       *' pg_restore '*) cat >/dev/null; echo restore-db >> "$TRACE" ;;
       *' psql '*) echo 1 ;;
+      *' stat -c %g -- /run/report-review/runner.json '*) echo 1000 ;;
     esac ;;
   run)
     case "${@: -1}" in
@@ -687,6 +717,12 @@ run_scenario() {
           previous_problem='候选容器的实际镜像未通过严格核验'
         fi
       fi ;;
+    legacy_unknown_snapshot_report_bundle)
+      publishes=true
+      expected=$'save-local-image\nload-local-image\npull-candidate\n'
+      expected+=${before_public/$'smoke-config\n'/$'smoke-config\nstage-report-runtime\ncleanup-report-runtime-image\nreuse-report-runtime\nreport-review-config\nreport-python-runtime\nreport-review-workdir\n'}
+      expected+=$'\nmigrate-live\nstart-candidate\nsmoke-public'
+      ;;
     legacy_unknown_snapshot_wrong_revision)
       expected=''
       previous_problem='本机回滚快照与已授权的运行修订不一致'
@@ -751,7 +787,7 @@ for scenario in previous_alias no_previous_app two_previous_apps previous_stoppe
   legacy_unknown_cache_repair legacy_unknown_cache_rollback legacy_unknown_cache_identity_mismatch \
   legacy_unknown_cache_wrong_pulled_id legacy_unknown_cache_without_proof legacy_unknown_cache_untrusted_pin \
   legacy_unknown_snapshot_success legacy_unknown_snapshot_rollback legacy_unknown_snapshot_candidate_mismatch \
-  legacy_unknown_snapshot_wrong_revision \
+  legacy_unknown_snapshot_wrong_revision legacy_unknown_snapshot_report_bundle \
   legacy_unknown_snapshot_save_failed legacy_unknown_snapshot_wrong_archive \
   stale wrong_image review_missing review_ready review_named_work review_unsafe review_readonly \
   config previous cleanup migrate public success first first_public; do

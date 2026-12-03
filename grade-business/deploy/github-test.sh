@@ -623,6 +623,54 @@ read_report_review_path() {
   docker inspect --format "$(printf "$format" "$key" "$start")" "$container"
 }
 
+# 用途 保留旧应用用于读取报告配置的原有附加组。
+# 参数 container 为已核验的运行容器，config 为报告配置文件路径。
+# 返回值 输出旧容器已有且与配置文件相符的非零 GID，未使用时输出空值。
+report_review_config_group() {
+  local container=$1 config=$2 groups group
+  groups=$(docker inspect --format '{{range .HostConfig.GroupAdd}}{{println .}}{{end}}' "$container") ||
+    return 1
+  [[ -n "$groups" ]] || return 0
+  group=$(docker exec "$container" stat -c %g -- "$config") || return 1
+  if [[ "$group" =~ ^[1-9][0-9]*$ ]] && grep -Fxq -- "$group" <<< "$groups"; then
+    printf '%s\n' "$group"
+  fi
+}
+
+# 用途 从已留存回滚快照的旧镜像提取报告 CLI、模板及 Python 3.12 运行依赖。
+# 参数 image 为经核对和归档的原应用镜像 ID。
+# 返回值 输出只读依赖的绑定清单，镜像或依赖无法读取时失败。
+stage_bundled_report_review() (
+  local image=$1 bundle temporary alias
+  [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+  bundle=$(mktemp -d "$deploy_dir/backups/report-runtime-${image:7:12}.XXXXXXXX") || return 1
+  temporary=$(docker create --network none --pull never --read-only "$image") || {
+    rmdir -- "$bundle"
+    return 1
+  }
+  trap 'result=$?
+    docker rm --volumes "$temporary" >/dev/null || result=1
+    if ((result != 0)); then rm -rf -- "$bundle"; fi
+    exit "$result"' EXIT
+
+  # 仅保留报告工具链，应用程序及前端继续来自本次候选镜像。
+  docker cp "$temporary:/opt/report-review" "$bundle/report-review" || return 1
+  docker cp "$temporary:/opt/report-python" "$bundle/report-python" || return 1
+  docker cp "$temporary:/usr/local/bin/python3.12" "$bundle/python3.12" || return 1
+  docker cp "$temporary:/usr/local/lib/libpython3.12.so.1.0" "$bundle/libpython3.12.so.1.0" ||
+    return 1
+  docker cp "$temporary:/usr/local/lib/python3.12" "$bundle/python-stdlib" || return 1
+
+  printf 'bind %s/report-review /opt/report-review false\n' "$bundle"
+  printf 'bind %s/report-python /opt/report-python false\n' "$bundle"
+  printf 'bind %s/libpython3.12.so.1.0 /usr/local/lib/libpython3.12.so.1.0 false\n' "$bundle"
+  printf 'bind %s/python-stdlib /usr/local/lib/python3.12 false\n' "$bundle"
+  for alias in python python3 python3.12; do
+    printf 'bind %s/python3.12 /usr/local/bin/%s false\n' "$bundle" "$alias"
+  done
+  echo '已从原镜像留存报告审核 CLI、模板及 Python 运行依赖。' >&2
+)
+
 # 用途 校验可直接写入 Compose 的原容器绝对路径。
 # 参数 path 为已存在的报告审核路径或 Docker 挂载路径。
 # 返回值 路径格式有效且没有相对路径片段时成功。
@@ -650,15 +698,20 @@ resolve_report_review_source() {
 }
 
 # 用途 限定可复用的容器内挂载范围，保留新版程序、前端及附件数据。
-# 参数 target 为旧容器的挂载点，work 为报告审核工件路径。
+# 参数 target、source 为容器内挂载点及其来源，work 为审核工件路径。
 # 返回值 运行依赖目录或明确覆盖工件路径的附件子挂载返回成功。
 valid_report_review_mount_target() {
-  local target=$1 work=$2
+  local target=$1 work=$2 source=$3
   case "$target" in
+    /usr/local/bin/python|/usr/local/bin/python3|/usr/local/bin/python3.12|\
+    /usr/local/lib/python3.12|/usr/local/lib/libpython3.12.so.1.0)
+      [[ "$source" == "$deploy_dir/backups/report-runtime-"* ]]
+      ;;
     /var/lib/grade-business/attachments/*)
       [[ "$work" == "$target" || "$work" == "$target/"* || "$target" == "$work/"* ]] ;;
     /var/lib/grade-business/attachments) return 1 ;;
     /opt/*|/srv/*|/etc/grade-business|/etc/grade-business/*|/run/secrets|/run/secrets/*|\
+    /run/report-review|/run/report-review/*|\
     /app/config|/app/config/*|/app/report-review|/app/report-review/*|/var/lib/grade-business/*|\
     /data/*|/report-review|/report-review/*|/review-runtime|/review-runtime/*) return 0 ;;
     *) return 1 ;;
@@ -689,14 +742,16 @@ write_report_review_mounts() {
       [[ "$target" != "$work_target" ]] || work_mounted=$writable
       continue
     fi
-    valid_report_review_mount_target "$target" "$work" || continue
+    if [[ "$type" == bind ]]; then
+      source=$(resolve_report_review_source "$source") || continue
+    fi
+    valid_report_review_mount_target "$target" "$work" "$source" || continue
     read_only=true
     if [[ "$work" == "$target" || "$work" == "$target/"* || "$target" == "$work/"* ]]; then
       [[ "$writable" != true ]] || read_only=false
     fi
     case "$type" in
       bind)
-        source=$(resolve_report_review_source "$source") || continue
         printf '      - type: bind\n        source: "%s"\n' "$source"
         printf '        bind:\n          create_host_path: false\n'
         ;;
@@ -726,9 +781,10 @@ write_report_review_mounts() {
 
 # 用途 在新版 Compose 中接入现有报告审核运行器并验证可用性。
 # 参数 release 为候选发布目录，container 为原应用容器，config 为报告审核配置路径。
+# 参数 bundled_image 为恢复发布时经核对和归档的原镜像 ID，常规发布传空。
 # 返回值 保留配置和工件路径且新版运行器依赖检查通过时成功。
 prepare_report_review() {
-  local release=$1 container=$2 config=$3 work old_attachments mounts
+  local release=$1 container=$2 config=$3 bundled_image=$4 work old_attachments mounts group bundled=''
   local overlay="$release/report-review.compose.yaml"
   work=$(read_report_review_path "$container" GRADE_BUSINESS_AI_REVIEW_DIR) || return 1
   if [[ -z "$work" ]]; then
@@ -743,10 +799,19 @@ prepare_report_review() {
   local mount_format='{{range .Mounts}}{{if eq .Type "volume"}}{{println .Type .Name .Destination .RW}}'
   mount_format+='{{else}}{{println .Type .Source .Destination .RW}}{{end}}{{end}}'
   mounts=$(docker inspect --format "$mount_format" "$container") || return 1
+  group=$(report_review_config_group "$container" "$config") || return 1
+  if [[ -n "$bundled_image" && "$config" == /run/report-review/runner.json ]] &&
+    ! awk '$3 == "/opt/report-review" || $3 == "/opt/report-python" { mounted=1 } END { exit !mounted }' <<< "$mounts"; then
+    bundled=$(stage_bundled_report_review "$bundled_image") || return 1
+    mounts+=$'\n'"$bundled"
+  fi
   {
     printf 'services:\n  app:\n    environment:\n'
     printf '      GRADE_BUSINESS_AI_REVIEW_CONFIG: "%s"\n' "$config"
     printf '      GRADE_BUSINESS_AI_REVIEW_DIR: "%s"\n' "$work"
+    if [[ -n "$group" ]]; then
+      printf '    group_add: ["%s"]\n' "$group"
+    fi
     printf '    volumes:\n'
     write_report_review_mounts "$mounts" "$config" "$work"
   } > "$overlay" || return 1
@@ -758,6 +823,10 @@ prepare_report_review() {
   rm -f -- "$overlay" || return 1
   compose_release "$release" run --rm -T --no-deps --pull never app report-review-config </dev/null ||
     return 1
+  if [[ -n "$bundled" ]]; then
+    compose_release "$release" run --rm -T --no-deps --pull never \
+      --entrypoint /opt/report-python/bin/python app --version </dev/null || return 1
+  fi
   if ! compose_release "$release" run --rm -T --no-deps --pull never --entrypoint sh app -ec '
     root=${GRADE_BUSINESS_AI_REVIEW_DIR:?}
     for requested in "$root" "$root/uploads"; do
@@ -813,7 +882,7 @@ deploy_test() {
 
   local image=$2 payload=$3 revision=$4 expected_runtime=$5 rollback_image=${6:-}
   local candidate previous previous_image database_release snapshot
-  local recorded_revision running_revision running_reference current_app report_review
+  local recorded_revision running_revision running_reference current_app report_review bundled_image=''
   local runtime_mode=strict approved_revision rollback_archive='' rollback_release=''
   local digest=${image#"$image_repository@sha256:"}
   valid_image_reference "$image" &&
@@ -876,7 +945,11 @@ deploy_test() {
       printf '已核验实际运行版本 %s，将使用其发布目录备份和演练回滚。\n' "$running_revision"
     fi
     report_review=$(read_report_review_path "$current_app" GRADE_BUSINESS_AI_REVIEW_CONFIG) || return 1
-    if [[ -n "$report_review" ]] && ! prepare_report_review "$candidate" "$current_app" "$report_review"; then
+    if [[ "$runtime_mode" == recover ]]; then
+      bundled_image=$previous_image
+    fi
+    if [[ -n "$report_review" ]] &&
+      ! prepare_report_review "$candidate" "$current_app" "$report_review" "$bundled_image"; then
       echo '候选镜像或 Compose 缺少可用的报告审核运行配置，已保留线上版本。' >&2
       return 1
     fi
