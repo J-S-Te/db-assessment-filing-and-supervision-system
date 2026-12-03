@@ -8,7 +8,7 @@ import (
 
 const legacyReportOutputTokens = 24 << 10
 const wideWindowOutputTokens = 20 << 10
-const wideReportEvidenceOutputTokens = 24 << 10
+const wideFormEvidenceOutputTokens = 24 << 10
 const objectOrDateOutputTokens = 8 << 10
 const systemAndUnitOutputTokens = 12 << 10
 
@@ -126,11 +126,11 @@ func (d *DeepSeek) expandDefaultDocumentOutputBudget(wire []byte, kind string, t
 	return setReviewOutputBudget(wire, limit, "输出要求")
 }
 
-// windowGroupOutputBudget 用途 为定级报告的资产、业务和数据组合选择更充足的首发额度。
+// windowGroupOutputBudget 用途 为备案表原文窗口的资产、业务和数据组合选择首发额度。
 // 参数 kind、rules 为原件类别及本次窗口实际待审规则。
 // 返回值 本组建议的输出上限，实际额度仍受原部署配置约束。
 func windowGroupOutputBudget(kind string, rules []Rule) int {
-	if kind != report {
+	if kind != form {
 		return wideWindowOutputTokens
 	}
 	for _, id := range []string{"assets", "business_description", "carried_data"} {
@@ -138,8 +138,8 @@ func windowGroupOutputBudget(kind string, rules []Rule) int {
 			return wideWindowOutputTokens
 		}
 	}
-	// 该组合的实跑曾在 20 Ki token 耗尽于推理，最终生成用了 22,126 token。
-	return wideReportEvidenceOutputTokens
+	// 该组合曾耗尽 20,480 个推理 token，一次完整答复用了 22,126 个输出 token。
+	return wideFormEvidenceOutputTokens
 }
 
 // retryOutputBudget 用途 获取截断后已有的输出额度边界。

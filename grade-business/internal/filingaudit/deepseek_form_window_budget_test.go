@@ -11,18 +11,29 @@ import (
 	"testing"
 )
 
-// TestReportWindowHeavyGroupAvoidsReasoningOnlyResend 用途 验证两段定级报告在实测输出范围内无需整组重发。
+// TestFilingFormWindowHeavyGroupAvoidsReasoningOnlyResend 用途 验证备案表的两个原文分段在实测输出范围内无需整组重发。
 // 参数 t 为回环模型、原文及检查点的测试上下文。
 // 返回值 无。
-func TestReportWindowHeavyGroupAvoidsReasoningOnlyResend(t *testing.T) {
+func TestFilingFormWindowHeavyGroupAvoidsReasoningOnlyResend(t *testing.T) {
 	// 第一窗采用有效答复的实测用量，第二窗复现超过旧额度的最小边界。
-	thresholds := []int{22126, 20481}
-	for index, threshold := range thresholds {
+	for index, scenario := range []struct {
+		threshold, sourceCount, firstParagraph int
+	}{{22126, 321, 2}, {20481, 150, 323}} {
 		t.Run(fmt.Sprintf("原文窗口%d", index+1), func(t *testing.T) {
 			doc, meta := windowGroupResumeMaterial()
-			doc.Kind, doc.FileName = report, "合成定级报告.doc"
-			meta.Number = index + 1
-			sources, _ := prepareAISources(doc)
+			doc.Lines = make([]Line, scenario.sourceCount)
+			for index := range doc.Lines {
+				doc.Lines[index] = Line{
+					Location: fmt.Sprintf("第 %d 段", scenario.firstParagraph+index),
+					Text:     fmt.Sprintf("附栏内容 %d", scenario.firstParagraph+index),
+				}
+			}
+			doc.Lines[0].Text = "承载业务：电子档案管理"
+			meta.Number, meta.First, meta.Last = index+1, doc.Lines[0].Location, doc.Lines[len(doc.Lines)-1].Location
+			sources, shortened := prepareAISources(doc)
+			if shortened || len(sources) != scenario.sourceCount {
+				t.Fatalf("合成备案表分段应保留 %d 条可引用依据，实际 %d 条，裁剪 %t", scenario.sourceCount, len(sources), shortened)
+			}
 			var lock sync.Mutex
 			var heavyBudgets, otherBudgets []int
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +62,7 @@ func TestReportWindowHeavyGroupAvoidsReasoningOnlyResend(t *testing.T) {
 					otherBudgets = append(otherBudgets, request.Tokens)
 				}
 				lock.Unlock()
-				if heavy && request.Tokens < threshold {
+				if heavy && request.Tokens < scenario.threshold {
 					_, _ = fmt.Fprintf(w, `{"choices":[{"finish_reason":"length","message":{"content":"","reasoning_content":"用尽推理额度"}}],
 						"usage":{"prompt_tokens":100,"completion_tokens":%d,"completion_tokens_details":{"reasoning_tokens":%d}}}`,
 						request.Tokens, request.Tokens)
@@ -71,7 +82,13 @@ func TestReportWindowHeavyGroupAvoidsReasoningOnlyResend(t *testing.T) {
 					t.Context(), doc, doc.Lines, meta, Unit{}, store, make(documentWindowCoverage),
 				)
 				if err != nil || incomplete || !reusableRuleChecks(result.Checks, Rules()) ||
-					!slices.ContainsFunc(result.Checks, windowBusinessResultHasEvidence) {
+					!slices.ContainsFunc(result.Checks, func(check Result) bool {
+						return check.RuleID == "business_description" && check.Status == "pass" &&
+							slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
+								return ref.AttachmentID == doc.AttachmentID && ref.ScopeID == doc.ScopeID &&
+									ref.Location == meta.First && ref.Quote == "电子档案管理"
+							})
+					}) {
 					t.Fatalf("第 %d 次必须保留 11 条规则和业务原文引文：结果 %+v，错误 %v", attempt+1, result.Checks, err)
 				}
 			}
