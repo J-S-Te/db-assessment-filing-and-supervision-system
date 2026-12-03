@@ -98,6 +98,9 @@ case "$command" in
           grep -Fq 'name: "approved-existing-work"' "$2"
           grep -Fq 'source: "report_review_approved-existing-work"' "$2"
           grep -Fq 'target: "/var/lib/grade-business/attachments/.ai-review"' "$2"
+          grep -Fq 'name: "approved-existing-uploads"' "$2"
+          grep -A1 -F 'target: "/var/lib/grade-business/attachments/.ai-review/uploads"' "$2" |
+            grep -Fq 'read_only: false'
           ;;
         *)
           grep -Fq 'GRADE_BUSINESS_AI_REVIEW_DIR: "/opt/report-runtime/work"' "$2"
@@ -178,7 +181,10 @@ case "$command" in
         printf 'bind %s /opt/report-runtime/config false\n' "${TRACE%/trace}/runtime/config"
         case "$FAIL_GATE" in
           review_named_work)
-            printf '%s\n' +              'volume db-assessment-filing-and-supervision-system-test_attachments /var/lib/grade-business/attachments true' +              'volume approved-existing-work /var/lib/grade-business/attachments/.ai-review true' ;;
+            echo 'volume db-assessment-filing-and-supervision-system-test_attachments /var/lib/grade-business/attachments true'
+            echo 'volume approved-existing-work /var/lib/grade-business/attachments/.ai-review true'
+            echo 'volume approved-existing-uploads /var/lib/grade-business/attachments/.ai-review/uploads true'
+            ;;
           review_readonly)
             printf 'bind %s /opt/report-runtime/work false\n' "${TRACE%/trace}/runtime/work" ;;
           *) printf 'bind %s /opt/report-runtime/work true\n' "${TRACE%/trace}/runtime/work" ;;

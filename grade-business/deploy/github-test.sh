@@ -655,7 +655,8 @@ resolve_report_review_source() {
 valid_report_review_mount_target() {
   local target=$1 work=$2
   case "$target" in
-    /var/lib/grade-business/attachments/*) [[ "$work" == "$target" || "$work" == "$target/"* ]] ;;
+    /var/lib/grade-business/attachments/*)
+      [[ "$work" == "$target" || "$work" == "$target/"* || "$target" == "$work/"* ]] ;;
     /var/lib/grade-business/attachments) return 1 ;;
     /opt/*|/srv/*|/etc/grade-business|/etc/grade-business/*|/run/secrets|/run/secrets/*|\
     /app/config|/app/config/*|/app/report-review|/app/report-review/*|/var/lib/grade-business/*|\
@@ -690,7 +691,7 @@ write_report_review_mounts() {
     fi
     valid_report_review_mount_target "$target" "$work" || continue
     read_only=true
-    if [[ "$work" == "$target" || "$work" == "$target/"* ]]; then
+    if [[ "$work" == "$target" || "$work" == "$target/"* || "$target" == "$work/"* ]]; then
       [[ "$writable" != true ]] || read_only=false
     fi
     case "$type" in
@@ -758,13 +759,23 @@ prepare_report_review() {
   compose_release "$release" run --rm -T --no-deps --pull never app report-review-config </dev/null ||
     return 1
   if ! compose_release "$release" run --rm -T --no-deps --pull never --entrypoint sh app -ec '
-    folder=${GRADE_BUSINESS_AI_REVIEW_DIR:-${GRADE_BUSINESS_ATTACHMENT_DIR:?}/.ai-review}
-    while [ ! -e "$folder" ]; do
-      [ ! -L "$folder" ] || exit 1
-      folder=${folder%/*}
-      [ -n "$folder" ] || exit 1
+    root=${GRADE_BUSINESS_AI_REVIEW_DIR:?}
+    for requested in "$root" "$root/uploads"; do
+      [ ! -L "$requested" ] || exit 1
+      if [ -e "$requested" ]; then
+        case "$(stat -c "%a" -- "$requested")" in
+          *00) ;;
+          *) exit 1 ;;
+        esac
+      fi
+      folder=$requested
+      while [ ! -e "$folder" ]; do
+        [ ! -L "$folder" ] || exit 1
+        folder=${folder%/*}
+        [ -n "$folder" ] || exit 1
+      done
+      [ -d "$folder" ] && [ -w "$folder" ] && [ -x "$folder" ] || exit 1
     done
-    [ -d "$folder" ] && [ -w "$folder" ] && [ -x "$folder" ]
   ' </dev/null; then
     echo '候选应用无法写入现有报告审核工件目录。' >&2
     return 1
