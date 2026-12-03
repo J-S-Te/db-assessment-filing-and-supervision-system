@@ -39,11 +39,12 @@ var expirePrechecksSQL = precheckQueue.ExpireSQL(`,failure='处理超时，可�
 	stage_durations_ms=` + stageDurationsThroughSQL("progress_observed_at"))
 
 var claimPrecheckSQL = precheckQueue.ClaimSQL(`,progress_stage='materials',
-	progress_started_at=clock_timestamp(),progress_observed_at=clock_timestamp(),fallback_reason='',
+	progress_started_at=clock_timestamp(),progress_observed_at=clock_timestamp(),
+	fallback_reason=CASE WHEN j.visual_recheck IS NULL THEN '' ELSE j.fallback_reason END,
 	resume_wait_started_at=NULL,resume_wait_duration_ms=`+settledResumeWaitSQL+`,
 	stage_durations_ms=`+stageDurationsThroughSQL("progress_observed_at")+` || `+firstQueueDurationSQL,
 	`j.id::text,j.filing_id::text,j.revision,j.claim_token::text,j.materials,j.policy_rules,
-	 j.policy_version,j.force_ai,j.stage_durations_ms,j.ai_timeouts_without_progress`)
+	 j.policy_version,j.force_ai,j.stage_durations_ms,j.ai_timeouts_without_progress,j.visual_recheck,j.unit_fingerprint`)
 
 const currentPrecheckClaim = `WHERE id=$1 AND claim_token=$2 AND ` + jobqueue.ActiveLeaseSQL
 
@@ -150,12 +151,13 @@ func (s *Service) profile() string {
 	return ""
 }
 
-// Register 注册预审创建、结束和结果查询接口。
+// Register 注册预审创建、图像补审、结束和结果查询接口。
 // 参数 mux 为业务路由表。
 // 返回值 无。
 func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/filings/{id}/prechecks", s.startHTTP)
 	mux.HandleFunc("POST /api/v1/filings/{id}/prechecks/{jobId}/cancel", s.cancelHTTP)
+	mux.HandleFunc("POST /api/v1/filings/{id}/prechecks/{jobId}/visual-recheck", s.visualRecheckHTTP)
 	mux.HandleFunc("GET /api/v1/filings/{id}/prechecks/{jobId}", s.getHTTP)
 }
 
@@ -348,7 +350,12 @@ func (s *Service) runOne(serviceCtx context.Context, filing string) error {
 		}
 		return s.advanceProgress(ctx, run.job, run.claim, stage, reviews, total, run.lease, durations)
 	}
-	result, err := s.checkContents(ctx, run.filing, run.revision, materials, run, recordProgress)
+	var result contentResult
+	if claimed.visual != nil {
+		result, err = s.checkVisualRecheck(ctx, &claimed, recordProgress)
+	} else {
+		result, err = s.checkContents(ctx, run.filing, run.revision, materials, run, recordProgress)
+	}
 	aiTimeout := errors.Is(err, errResumeTimedOutAIReview)
 	if aiTimeout || errors.Is(err, errResumeTimedOutReview) {
 		durations[phase] += time.Since(started).Milliseconds()

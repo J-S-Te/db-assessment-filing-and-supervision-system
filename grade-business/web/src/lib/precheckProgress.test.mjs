@@ -2,10 +2,41 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   formatPrecheckDuration, precheckFieldProgress, precheckObservationOffset, precheckProgress,
-  precheckResumeWaitDuration, precheckTotalDuration,
+  precheckResumeWaitDuration, precheckTotalDuration, visualRecheckTarget,
 } from './precheckProgress.ts'
 
 const material = { attachmentId: 'one', fileName: '材料.docx', status: 'reviewed' }
+
+const completedAI = { status: 'succeeded', stale: false, checkSource: 'deepseek' }
+const visualGap = {
+  attachmentId: 'attachment', fileName: '材料.zip / 确认版/定级报告.docx', scopeId: 'classification_report',
+  location: '第 11 段 · 内嵌图像 image1.png · assets 图像区域 (0,0 1620×1080)',
+  reason: '该处批准的图像区域缺少可复核的结论',
+}
+
+test('复核请求只携带当前已批准拓扑缺口的精确原件和裁切位置', () => {
+  const target = visualRecheckTarget(completedAI, visualGap)
+  assert.deepEqual(target, { attachmentId: visualGap.attachmentId,
+    fileName: visualGap.fileName, scopeId: visualGap.scopeId, location: visualGap.location })
+  const historical = { ...visualGap, fileName: undefined, scopeId: undefined }
+  assert.deepEqual(visualRecheckTarget(completedAI, historical),
+    { attachmentId: visualGap.attachmentId, location: visualGap.location })
+})
+
+test('正在处理、过期、非 AI 和其他待核原因没有单处图像复核入口', () => {
+  for (const job of [{ ...completedAI, stale: true }, { ...completedAI, status: 'running' },
+    { ...completedAI, status: 'failed' }, { ...completedAI, status: 'cancelled' },
+    { ...completedAI, status: 'queued' }, { ...completedAI, checkSource: 'local_rules' }]) {
+    assert.equal(visualRecheckTarget(job, visualGap), undefined)
+  }
+  for (const gap of [{ ...visualGap, attachmentId: undefined }, { ...visualGap, location: '' },
+    { ...visualGap, reason: '当前原件缺少已批准的视觉核验区域' },
+    { ...visualGap, scopeId: 'filing_form' }, { ...visualGap, visualRecheck: 'unsupported' },
+    { ...visualGap, location: visualGap.location.replace('assets', 'carried_data') },
+    { ...visualGap, location: '第 11 段 · assets 图像区域' }]) {
+    assert.equal(visualRecheckTarget(completedAI, gap), undefined)
+  }
+})
 
 test('字段进度区分同范围的多个字段并计算待核数', () => {
   const identity = { ruleId: 'system_and_unit', key: 'unit_name', scopeKey: 'filing_form:1', status: 'checked' }

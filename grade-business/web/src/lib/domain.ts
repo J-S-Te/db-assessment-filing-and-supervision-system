@@ -115,6 +115,7 @@ export interface Precheck {
       scopeId?: FilingAuditMaterialScope
       location?: string
       reason: string
+      visualRecheck?: 'topology' | 'unsupported'
     }[]
     ruleExecutions?: {
       ruleId: string

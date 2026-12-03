@@ -296,6 +296,10 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		hasInvalidEvidence, validationErr := validate(raw)
 		if validationErr != nil {
 			usage.Validation = "invalid"
+			var visualFailure visualValidationFailure
+			if errors.As(validationErr, &visualFailure) {
+				usage.recordVisualValidationReason(string(visualFailure))
+			}
 			if errors.Is(validationErr, modelIncomplete) || errors.Is(validationErr, errSummaryPartiallyVerified) {
 				usage.Validation = "incomplete"
 			}
@@ -361,9 +365,18 @@ func readDeepSeekCompletion(body io.Reader, usage *Usage) ([]byte, error) {
 	}
 	usage.Outcome = "invalid_response"
 	if err != nil {
-		return nil, classifyModelIOError(err, usage, modelInvalid)
+		failure := classifyModelIOError(err, usage, modelInvalid)
+		if errors.Is(failure, modelInvalid) {
+			usage.recordVisualValidationReason("response_read_failed")
+		}
+		return nil, failure
 	}
-	if len(raw) > maxBody || json.Unmarshal(raw, &output) != nil {
+	if len(raw) > maxBody {
+		usage.recordVisualValidationReason("response_too_large")
+		return nil, modelInvalid
+	}
+	if json.Unmarshal(raw, &output) != nil {
+		usage.recordVisualValidationReason("response_envelope_invalid")
 		return nil, modelInvalid
 	}
 	var id string
@@ -376,6 +389,7 @@ func readDeepSeekCompletion(body io.Reader, usage *Usage) ([]byte, error) {
 		Message      struct{ Content string }
 	}
 	if json.Unmarshal(output.Choices, &choices) != nil || len(choices) != 1 {
+		usage.recordVisualValidationReason("response_choice_invalid")
 		return nil, modelInvalid
 	}
 	switch choices[0].FinishReason {

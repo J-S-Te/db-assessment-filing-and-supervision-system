@@ -833,7 +833,8 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 	}
 	const earlySummaryGroupBytes = 64 << 10
 	plannedGroups := resumeGroups || len(payload) > summaryInputLimit ||
-		(len(rules) > 3 && (len(payload) >= earlySummaryGroupBytes || complexSummaryMaterials(reviews)))
+		(len(rules) > 3 && (len(payload) >= earlySummaryGroupBytes || complexSummaryMaterials(reviews))) ||
+		shouldSeparateSummaryAssetsData(input, inputSpec.MaxTokens)
 	grouped, err := useGroupedReview(ctx, store, scope, plannedGroups)
 	if err == nil && !grouped {
 		callCtx := withUsageScope(ctx, scope, "")
@@ -859,6 +860,10 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 	}
 	if len(results) == len(rules) && len(rules) != 0 {
 		return results, nil
+	}
+	// 单图补审超时后，无法确认上游是否已执行，留待人工判断。
+	if ctx.Value(summaryStopAfterTimeoutKey) == true && IsReviewTimeout(err) {
+		return results, errors.Join(ErrSummaryIncomplete, err)
 	}
 	if ctx.Err() == nil && (grouped || errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout) ||
 		errors.Is(err, modelInvalid) || errors.Is(err, modelIncomplete)) {

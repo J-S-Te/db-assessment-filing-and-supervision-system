@@ -1002,7 +1002,11 @@ func (d *DeepSeek) runConversationRequestWithRepair(ctx context.Context, stage s
 			retryReason = "format"
 			if correction != "" {
 				var marshalErr error
-				wire, marshalErr = correctConversationWire(wire, correction)
+				if stage == ObservingImages && correction == visualFormatCorrection {
+					wire, marshalErr = correctVisualConversationWire(wire)
+				} else {
+					wire, marshalErr = correctConversationWire(wire, correction)
+				}
 				if marshalErr != nil {
 					return marshalErr
 				}

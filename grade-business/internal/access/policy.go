@@ -126,6 +126,7 @@ func regulatorAllowed(method, path string) bool {
 		"POST /filings/{id}/review-actions",
 		"POST /filings/{id}/prechecks",
 		"POST /filings/{id}/prechecks/{jobId}/cancel",
+		"POST /filings/{id}/prechecks/{jobId}/visual-recheck",
 		"POST /filings/{id}/withdrawal/decision",
 		"POST " + reportAuditRoute,
 		"POST /filing-applications/{id}/review-actions",

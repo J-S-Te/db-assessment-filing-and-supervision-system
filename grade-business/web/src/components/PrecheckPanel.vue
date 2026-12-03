@@ -6,15 +6,19 @@ import { filingAuditScopeLabels } from '../lib/domain'
 import type { FilingRuleEvidence, Precheck } from '../lib/domain'
 import {
   formatPrecheckDuration, precheckFieldProgress, precheckObservationOffset, precheckProgress,
-  precheckResumeWaitDuration, precheckTotalDuration,
+  precheckResumeWaitDuration, precheckTotalDuration, visualRecheckTarget,
 } from '../lib/precheckProgress'
+import type { PrecheckCoverageGap } from '../lib/precheckProgress'
+import { hasPermission } from '../lib/session'
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ path: string; revision: string; reviewLink?: string }>()
 const latest = shallowRef<Precheck>()
 const loading = ref(false)
-const starting = ref<'regular' | 'fresh'>()
+type PrecheckStartMode = 'regular' | 'fresh' | 'visual'
+const starting = ref<PrecheckStartMode>()
 const cancelling = ref(false)
+const canRecheckVisual = computed(() => hasPermission('admin.grade.filing.audit'))
 const hasActiveJob = computed(() =>
   latest.value?.status === 'queued' || latest.value?.status === 'running')
 const startDisabled = computed(() => Boolean(starting.value) || cancelling.value || loading.value || hasActiveJob.value)
@@ -126,24 +130,52 @@ function update(result: Precheck) {
 }
 
 /**
- * 用途 为当前备案发起普通预审或从头重新预审。
- * 参数 fromScratch 表示是否忽略历史 AI 审核结果。
- * 返回值 提交预审请求的异步任务，成功后查询新任务进度。
+ * 用途 提交预审或局部复核，沿用同一任务刷新机制。
+ * 参数 endpoint 为当前备案的提交地址，mode 为本次操作，body 为可选请求数据。
+ * 返回值 提交任务，成功后更新页面和轮询状态。
  */
-async function start(fromScratch = false) {
+async function submit(endpoint: string, mode: PrecheckStartMode, body?: object) {
   if (startDisabled.value) return
   const current = renewRequest()
-  const endpoint = props.path + '/prechecks' + params({ force: fromScratch ? 'true' : undefined })
-  starting.value = fromScratch ? 'fresh' : 'regular'
+  starting.value = mode
   failure.value = ''
   try {
-    const result = await api<Precheck>(endpoint, { method: 'POST', signal: current.signal })
+    const result = await api<Precheck>(endpoint, { method: 'POST', body, signal: current.signal })
     if (request === current) update(result)
   } catch (error) {
-    if (request === current && !isAbort(error)) failure.value = errorText(error)
+    if (request === current && !isAbort(error)) {
+      const message = errorText(error)
+      failure.value = mode === 'visual' ? `图像复核提交失败。${message}` : message
+    }
   } finally {
     if (request === current) starting.value = undefined
   }
+}
+
+/**
+ * 用途 为当前备案发起普通预审或从头重新预审。
+ * 参数 fromScratch 表示是否忽略历史 AI 审核结果。
+ * 返回值 提交预审的异步任务。
+ */
+function start(fromScratch = false) {
+  const endpoint = props.path + '/prechecks' + params({ force: fromScratch ? 'true' : undefined })
+  return submit(endpoint, fromScratch ? 'fresh' : 'regular')
+}
+
+/**
+ * 用途 仅对当前预审批次发布的一处拓扑缺口提交图像复核。
+ * 参数 gap 为用户在本批覆盖结果中选中的待核验记录。
+ * 返回值 符合权限和提交条件时返回提交任务，否则为空。
+ */
+function recheckVisual(gap: PrecheckCoverageGap) {
+  const job = latest.value
+  if (!canRecheckVisual.value || !job?.coverage?.gaps?.includes(gap)) return
+
+  const target = visualRecheckTarget(job, gap)
+  if (!target) return
+
+  const endpoint = props.path + '/prechecks/' + encodeURIComponent(job.id) + '/visual-recheck'
+  return submit(endpoint, 'visual', target)
 }
 
 /**
@@ -217,7 +249,9 @@ onBeforeUnmount(() => {
       </p>
       <p v-else-if="loading" class="hint-row" role="status">正在读取预审状态…</p>
       <p v-else-if="cancelling" class="hint-row" role="status">正在结束本次预审…</p>
-      <p v-else-if="starting" class="hint-row" role="status">正在提交预审…</p>
+      <p v-else-if="starting" class="hint-row" role="status">
+        {{ starting === 'visual' ? '正在提交此处图像复核…' : '正在提交预审…' }}
+      </p>
       <p v-else-if="!latest" class="hint-row">预审完成后可查看审核结论、需补正事项和待核实问题。</p>
       <template v-else>
         <p v-if="latest.status === 'cancelled'" class="hint-row" role="status">本次预审已结束，可重新发起。</p>
@@ -309,10 +343,15 @@ onBeforeUnmount(() => {
           <details v-if="latest.coverage?.gaps?.length" class="material-checklist" open>
             <summary>待核验范围 · {{ latest.coverage.gaps.length }} 处</summary>
             <ul class="finding-list">
-              <li v-for="(gap, index) in latest.coverage.gaps" :key="index">
+              <li v-for="(gap, index) in latest.coverage.gaps" :key="index" class="precheck-gap">
                 <span>{{ [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location, gap.reason]
                   .filter(Boolean).join(' · ') }}</span>
-                <a v-if="gap.attachmentId" class="text-action" :href="attachmentURL(path, gap.attachmentId)">查看材料</a>
+                <span v-if="gap.attachmentId" class="precheck-gap-actions">
+                  <a class="text-action" :href="attachmentURL(path, gap.attachmentId)">查看材料</a>
+                  <button v-if="canRecheckVisual && visualRecheckTarget(latest, gap)" class="button neutral small"
+                    type="button" :disabled="startDisabled" :aria-label="'复核此处图像 ' + gap.location"
+                    @click="recheckVisual(gap)">复核此处图像</button>
+                </span>
               </li>
             </ul>
           </details>
@@ -418,6 +457,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .precheck-heading { flex-wrap: wrap; }
 .precheck-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-inline-start: auto; }
+.precheck-gap { flex-wrap: wrap; }
+.precheck-gap-actions { display: inline-flex; align-items: center; gap: .65rem; margin-inline-start: auto; }
 .precheck-progress {
   display: grid;
   gap: .7rem;
