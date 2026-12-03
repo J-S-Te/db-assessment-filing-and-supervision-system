@@ -345,7 +345,8 @@ func (d *DeepSeek) assessDocumentWindow(ctx context.Context, file Document, line
 				}
 				// 适度增加首发余量不改变原文窗以及分组检查点所用的请求指纹。
 				if wideFirstRequest {
-					request, err = d.expandDefaultDocumentOutputBudget(request, file.Kind, wideWindowOutputTokens)
+					budget := windowGroupOutputBudget(file.Kind, pending)
+					request, err = d.expandDefaultDocumentOutputBudget(request, file.Kind, budget)
 					if err != nil {
 						return nil, err
 					}
