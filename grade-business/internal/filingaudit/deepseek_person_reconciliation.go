@@ -30,11 +30,12 @@ func preserveVerifiedPersonnel(checks []Result, files []reviewedDocument) {
 		func(ref Evidence) bool { return ref.Location == "" || ref.Quote == "" || ref.Kind != "" }) {
 		return
 	}
-	formDoc, _ := uniqueFilingReportPair(docs)
+	formDoc, reportDoc := uniqueFilingReportPair(docs)
 	formContacts := filingContactNames(*formDoc)
 	keys, formRefs := obsoleteFilingPersonnel(files, *formDoc)
 	signature := hasPersonnelSignatureScope(docs, check.Evidence, check.findings)
-	reconcilePersonnelCheck(check, contact.Evidence, formRefs, formContacts[0], keys, signature)
+	object := dateComparisonObject(*formDoc, *reportDoc)
+	reconcilePersonnelCheck(check, contact.Evidence, formRefs, formContacts[0], keys, signature, object)
 }
 
 // obsoleteFilingPersonnel 用途 定位备案表单件给出的无关表一 06 结论和单边比较待核。
@@ -75,23 +76,27 @@ func obsoleteFilingPersonnel(files []reviewedDocument, formDoc Document) (map[st
 // reconcilePersonnelCheck 用途 分开姓名比对、独立职责缺陷与专家签字。
 // 参数 check 为终审规则，paired 与 prior 为双边证据和既有逐件引文。
 // 参数 formContact 为实读的表一 08 联系人原文。
-// 参数 obsolete、signature 分别为可消除的单件说明和是否有适用签字范围。
+// 参数 obsolete、signature、object 为单件误读、实际签字范围和统一识别的定级对象。
 // 返回值 无。只有剩余项已知且没有独立待核时才确认通过。
 func reconcilePersonnelCheck(check *Result, paired, prior []Evidence, formContact value,
-	obsolete map[string]bool, signature bool,
+	obsolete map[string]bool, signature bool, object string,
 ) {
 	check.findings = slices.Clone(check.findings)
+	var closedRefs []Evidence
 	before := len(check.findings)
 	check.findings = slices.DeleteFunc(check.findings, func(finding reviewFinding) bool {
-		return resolvedPersonnelFinding(finding, paired, formContact) ||
-			!signature && (finding.Kind == "pending" || finding.Kind == "compare") &&
-				finding.Subject == "" && len(finding.Evidence) == 0 && personnelExpertSignOnly(finding.Text)
+		resolved := resolvedPersonnelFinding(finding, paired, formContact) ||
+			!signature && unscopedExpertSignatureFinding(finding, paired, formContact, object)
+		if resolved {
+			closedRefs = append(closedRefs, finding.Evidence...)
+		}
+		return resolved
 	})
 	removed := before != len(check.findings)
 	lines, recovered := retainedPersonnelLines(check, obsolete, signature)
 	removed = removed || recovered
 	check.Evidence = slices.Clone(check.Evidence)
-	for _, ref := range slices.Concat(paired, prior) {
+	for _, ref := range slices.Concat(paired, prior, closedRefs) {
 		if !slices.Contains(check.Evidence, ref) {
 			check.Evidence = append(check.Evidence, ref)
 		}
@@ -104,6 +109,59 @@ func reconcilePersonnelCheck(check *Result, paired, prior []Evidence, formContac
 		!slices.ContainsFunc(check.findings, func(finding reviewFinding) bool { return finding.Kind != "checked" }) {
 		check.Status = "pass"
 	}
+}
+
+// unscopedExpertSignatureFinding 用途 结清混写在已核对姓名项下的无适用签字说明。
+// 参数 finding、paired、formContact、object 为待核事项、双边证据、实填姓名及定级对象。
+// 返回值 只涉及确认一致的同一姓名和未纳入的专家签字时为真。
+func unscopedExpertSignatureFinding(finding reviewFinding, paired []Evidence, formContact value, object string) bool {
+	if finding.Kind != "pending" && finding.Kind != "compare" {
+		return false
+	}
+	if finding.Subject == "" && len(finding.Evidence) == 0 {
+		return personnelExpertSignOnly(finding.Text)
+	}
+	if finding.Field != personnelContactField || finding.Code != "R05" || len(finding.Evidence) != 1 ||
+		containsOne(comparable(finding.Subject), []string{"其他对象", "另一对象", "另一个对象", "其他系统", "另一系统"}) {
+		return false
+	}
+	ref := finding.Evidence[0]
+	subject := dateObjectName(finding.Subject)
+	if ref.materialKey() == formContact.source.materialKey() ||
+		subject != "" && subject != object &&
+			(len([]rune(subject)) < 4 || !strings.Contains(dateObjectName(ref.FileName), subject)) {
+		return false
+	}
+	quote, name := comparable(ref.Quote), comparable(formContact.text)
+	if ref.Kind != "" || name == "" || !strings.Contains(quote, name) || !strings.Contains(quote, "主管人员") ||
+		!slices.ContainsFunc(paired, func(known Evidence) bool {
+			full := comparable(known.Quote)
+			return ref.materialKey() == known.materialKey() && ref.Location == known.Location &&
+				(strings.Contains(full, quote) || strings.Contains(quote, full))
+		}) {
+		return false
+	}
+	return personnelSignatureAbsenceNote(finding.Text, name)
+}
+
+// personnelSignatureAbsenceNote 用途 验证说明只含姓名已一致、专家图像缺失和复核要求。
+// 参数 text 为模型的单条待核说明，name 为双方姓名的归一化实填值。
+// 返回值 有明确的姓名确认和无图说明，且没有任何独立事项时为真。
+func personnelSignatureAbsenceNote(text, name string) bool {
+	var same, missing bool
+	clauses := strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("，,。；;\n", r) })
+	for _, clause := range clauses {
+		switch strings.TrimPrefix(comparable(clause), "但") {
+		case "", "签字需人工复核", "签字真实性及完整性待人工复核", "签名需人工复核":
+		case "双方姓名均为" + name, "双方姓名一致":
+			same = true
+		case "专家签字原件图像未提供", "未提供专家签字原件图像", "专家签字原件图像缺失":
+			missing = true
+		default:
+			return false
+		}
+	}
+	return same && missing
 }
 
 // resolvedPersonnelFinding 用途 关闭同一原件组合中已被双边原文解决的单件姓名待核。

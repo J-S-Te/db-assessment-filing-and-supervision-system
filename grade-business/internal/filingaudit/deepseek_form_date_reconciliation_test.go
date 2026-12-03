@@ -67,6 +67,45 @@ func TestSummaryKeepsAnIndependentDateQuestion(t *testing.T) {
 	}
 }
 
+// TestPreserveTableDatesWhenConstructionPhaseIsUnclear 用途 防止只记载建设月的
+// 报告引文被当作首次建设时间，影响此前已核实的表内日期。
+// 参数 t 为合成备案表、定级报告与终审结论的测试上下文。
+// 返回值 无。
+func TestPreserveTableDatesWhenConstructionPhaseIsUnclear(t *testing.T) {
+	for _, tc := range []struct {
+		name, build, extra, want string
+	}{
+		{name: "仅记载建设月份", build: "合成业务系统于2023年11月建设。", want: "manual"},
+		{name: "原文明确首次建设", build: "合成业务系统于2023年11月首次建设。", want: "fail"},
+		{name: "报告同段有实填投运日期", build: "合成业务系统于2023年11月建设，2024年3月1日投入运行。", want: "fail"},
+		{name: "另有真实日期缺项", build: "合成业务系统于2023年11月建设。", extra: "填表日期缺少盖章日期依据。", want: "fail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			formDoc := auditFixture(form, "合成备案表.doc", "系统名称：合成业务系统",
+				"何时投入运行使用 2022 年 5 月 6 日", "表三定级对象定级情况",
+				"定级时间：2025年10月10日", "填表日期：2025年10月10日")
+			reportDoc := auditFixture(report, "合成定级报告.doc", "系统名称：合成业务系统", tc.build)
+			formDoc.AttachmentID, reportDoc.AttachmentID = "filing", "report"
+			left := filingLineEvidence(formDoc, formDoc.Lines[1], formDoc.Lines[1].Text)
+			right := reportDoc.evidenceAt(reportDoc.Lines[1].Location, tc.build)
+			conflict := "备案表何时投入运行使用 2022年5月6日早于报告同一对象的2023年11月建设时间，投入运行与建设时间矛盾"
+			checks := []Result{{RuleID: "classification_date", Status: "fail",
+				Message:  "1、" + conflict + "。\n怎么处理：核实实际建设及投运日期后统一备案表与报告。\n" + tc.extra,
+				Evidence: []Evidence{left, right}, findings: []reviewFinding{{Kind: "defect", Text: conflict}}}}
+			preserveVerifiedFilingDateCoverage(checks, []reviewedDocument{{doc: formDoc}, {doc: reportDoc}})
+			check := checks[0]
+			if check.Status != tc.want {
+				t.Fatalf("日期范围状态 %s，期望 %s", check.Status, tc.want)
+			}
+			if tc.want == "manual" && (len(check.findings) != 1 || check.findings[0].Kind != "pending" ||
+				!strings.Contains(check.Message, "【已核对】") || !slices.Contains(check.Evidence, left) ||
+				!slices.Contains(check.Evidence, right)) {
+				t.Fatal("建设阶段仍待核，但已核实的表内日期及双边引用必须保留")
+			}
+		})
+	}
+}
+
 // reconcileDateSummaryFixture 用途 构建只替换模型回包的完整终审测试。
 // 参数 t、formDoc、reportDoc、summary 为测试上下文、真实解析形态的合成材料及模型日期结论。
 // 返回值 走完整终审归并后的日期规则结果。
