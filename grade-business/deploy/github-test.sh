@@ -614,6 +614,175 @@ verify_deepseek_key() {
   echo '已核对候选应用收到 DeepSeek 运行密钥。'
 }
 
+# 用途 从已核验的应用容器读取单个报告审核路径。
+# 参数 container 为实际运行容器，key 为部署脚本指定的配置或工件路径变量。
+# 返回值 输出路径，未设置时输出空值，Docker 查询失败时返回非零。
+read_report_review_path() {
+  local container=$1 key=$2 start=$((${#2} + 1))
+  local format='{{range .Config.Env}}{{if eq (index (split . "=") 0) "%s"}}{{println (slice . %d)}}{{end}}{{end}}'
+  docker inspect --format "$(printf "$format" "$key" "$start")" "$container"
+}
+
+# 用途 校验可直接写入 Compose 的原容器绝对路径。
+# 参数 path 为已存在的报告审核路径或 Docker 挂载路径。
+# 返回值 路径格式有效且没有相对路径片段时成功。
+valid_report_review_path() {
+  local path=$1
+  [[ "$path" =~ ^/[a-zA-Z0-9._/-]+$ &&
+    "/${path#/}/" != *'//'* && "/${path#/}/" != *'/../'* && "/${path#/}/" != *'/./'* ]]
+}
+
+# 用途 确认用于报告审核的宿主机绑定由现有安装目录提供。
+# 参数 source 为旧容器正在使用的宿主机绑定路径。
+# 返回值 输出核验过的真实路径，文件、目录或归属无效时失败。
+resolve_report_review_source() {
+  local source=$1 resolved
+  valid_report_review_path "$source" || return 1
+  resolved=$(realpath -e -- "$source") || return 1
+  valid_report_review_path "$resolved" || return 1
+  [[ "$resolved" != "$deploy_dir" && "$resolved" != "$deploy_dir/.env" ]] || return 1
+  case "$resolved" in
+    "$deploy_dir"/*|/opt/*|/srv/*|/etc/grade-business|/etc/grade-business/*|\
+    /data/*|/var/lib/grade-business/*) [[ -f "$resolved" || -d "$resolved" ]] || return 1 ;;
+    *) return 1 ;;
+  esac
+  printf '%s\n' "$resolved"
+}
+
+# 用途 限定可复用的容器内挂载范围，保留新版程序、前端及附件数据。
+# 参数 target 为旧容器的挂载点，work 为报告审核工件路径。
+# 返回值 运行依赖目录或明确覆盖工件路径的附件子挂载返回成功。
+valid_report_review_mount_target() {
+  local target=$1 work=$2
+  case "$target" in
+    /var/lib/grade-business/attachments/*)
+      [[ "$work" == "$target" || "$work" == "$target/"* || "$target" == "$work/"* ]] ;;
+    /var/lib/grade-business/attachments) return 1 ;;
+    /opt/*|/srv/*|/etc/grade-business|/etc/grade-business/*|/run/secrets|/run/secrets/*|\
+    /app/config|/app/config/*|/app/report-review|/app/report-review/*|/var/lib/grade-business/*|\
+    /data/*|/report-review|/report-review/*|/review-runtime|/review-runtime/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 用途 将现有报告审核目录的绑定及 Docker 卷接入候选。
+# 参数 mounts 为旧容器挂载清单，config、work 为原报告审核配置和工件的内部路径。
+# 返回值 输出 Compose 挂载及已有卷，配置或可写工件目录无法复用时失败。
+write_report_review_mounts() {
+  local mounts=$1 config=$2 work=$3 type source target writable extra volume
+  local attachments=/var/lib/grade-business/attachments
+  local config_target='' work_target='' config_mounted=false work_mounted=false
+  local read_only external=''
+  while read -r type source target writable extra; do
+    [[ -z "$extra" && "$writable" =~ ^(true|false)$ ]] && valid_report_review_path "$target" ||
+      continue
+    # 子挂载会遮盖父挂载，用覆盖实际路径的最具体挂载判断。
+    if [[ "$config" == "$target" || "$config" == "$target/"* ]] && ((${#target} > ${#config_target})); then
+      config_target=$target config_mounted=false
+    fi
+    if [[ "$work" == "$target" || "$work" == "$target/"* ]] && ((${#target} > ${#work_target})); then
+      work_target=$target work_mounted=false
+    fi
+    if [[ "$target" == "$attachments" ]]; then
+      [[ "$type" == volume && "$source" == "${project}_attachments" ]] || continue
+      [[ "$target" != "$config_target" ]] || config_mounted=true
+      [[ "$target" != "$work_target" ]] || work_mounted=$writable
+      continue
+    fi
+    valid_report_review_mount_target "$target" "$work" || continue
+    read_only=true
+    if [[ "$work" == "$target" || "$work" == "$target/"* || "$target" == "$work/"* ]]; then
+      [[ "$writable" != true ]] || read_only=false
+    fi
+    case "$type" in
+      bind)
+        source=$(resolve_report_review_source "$source") || continue
+        printf '      - type: bind\n        source: "%s"\n' "$source"
+        printf '        bind:\n          create_host_path: false\n'
+        ;;
+      volume)
+        [[ "$source" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || continue
+        printf '      - type: volume\n        source: "report_review_%s"\n' "$source"
+        external+="$source"$'\n'
+        ;;
+      *) continue ;;
+    esac
+    printf '        target: "%s"\n        read_only: %s\n' "$target" "$read_only"
+    [[ "$target" != "$config_target" ]] || config_mounted=true
+    [[ "$target" != "$work_target" ]] || work_mounted=$writable
+  done <<< "$mounts"
+  if [[ "$config_mounted" != true || "$work_mounted" != true ]]; then
+    echo '报告审核配置缺少可复用的挂载，或工件目录缺少可写的现有存储。' >&2
+    return 1
+  fi
+  if [[ -n "$external" ]]; then
+    printf 'volumes:\n'
+    while IFS= read -r volume; do
+      [[ -n "$volume" ]] || continue
+      printf '  report_review_%s:\n    external: true\n    name: "%s"\n' "$volume" "$volume"
+    done < <(printf '%s' "$external" | sort -u)
+  fi
+}
+
+# 用途 在新版 Compose 中接入现有报告审核运行器并验证可用性。
+# 参数 release 为候选发布目录，container 为原应用容器，config 为报告审核配置路径。
+# 返回值 保留配置和工件路径且新版运行器依赖检查通过时成功。
+prepare_report_review() {
+  local release=$1 container=$2 config=$3 work old_attachments mounts
+  local overlay="$release/report-review.compose.yaml"
+  work=$(read_report_review_path "$container" GRADE_BUSINESS_AI_REVIEW_DIR) || return 1
+  if [[ -z "$work" ]]; then
+    old_attachments=$(read_report_review_path "$container" GRADE_BUSINESS_ATTACHMENT_DIR) || return 1
+    old_attachments=${old_attachments:-/var/lib/grade-business/attachments}
+    work="${old_attachments%/}/.ai-review"
+  fi
+  if ! valid_report_review_path "$config" || ! valid_report_review_path "$work"; then
+    echo '报告审核运行路径格式无效。' >&2
+    return 1
+  fi
+  local mount_format='{{range .Mounts}}{{if eq .Type "volume"}}{{println .Type .Name .Destination .RW}}'
+  mount_format+='{{else}}{{println .Type .Source .Destination .RW}}{{end}}{{end}}'
+  mounts=$(docker inspect --format "$mount_format" "$container") || return 1
+  {
+    printf 'services:\n  app:\n    environment:\n'
+    printf '      GRADE_BUSINESS_AI_REVIEW_CONFIG: "%s"\n' "$config"
+    printf '      GRADE_BUSINESS_AI_REVIEW_DIR: "%s"\n' "$work"
+    printf '    volumes:\n'
+    write_report_review_mounts "$mounts" "$config" "$work"
+  } > "$overlay" || return 1
+
+  # 合并时保留凭据变量，发布记录里只保存 Compose 引用和挂载元数据。
+  compose_release "$release" -f "$overlay" config --no-interpolate --no-env-resolution \
+    > "$release/compose.merged.yaml" || return 1
+  mv -- "$release/compose.merged.yaml" "$release/compose.yaml" || return 1
+  rm -f -- "$overlay" || return 1
+  compose_release "$release" run --rm -T --no-deps --pull never app report-review-config </dev/null ||
+    return 1
+  if ! compose_release "$release" run --rm -T --no-deps --pull never --entrypoint sh app -ec '
+    root=${GRADE_BUSINESS_AI_REVIEW_DIR:?}
+    for requested in "$root" "$root/uploads"; do
+      [ ! -L "$requested" ] || exit 1
+      if [ -e "$requested" ]; then
+        case "$(stat -c "%a" -- "$requested")" in
+          *00) ;;
+          *) exit 1 ;;
+        esac
+      fi
+      folder=$requested
+      while [ ! -e "$folder" ]; do
+        [ ! -L "$folder" ] || exit 1
+        folder=${folder%/*}
+        [ -n "$folder" ] || exit 1
+      done
+      [ -d "$folder" ] && [ -w "$folder" ] && [ -x "$folder" ] || exit 1
+    done
+  ' </dev/null; then
+    echo '候选应用无法写入现有报告审核工件目录。' >&2
+    return 1
+  fi
+  echo '候选应用已复用现有报告审核运行器，并通过配置检查。'
+}
+
 # 用途 应用发布失败时重新启动上一版，首发失败时停止候选应用。
 # 参数 candidate、previous 为候选与旧版发布目录，previous_image 为已核验镜像。
 # 参数 archive 为选填的本机回滚归档目录。
@@ -644,7 +813,7 @@ deploy_test() {
 
   local image=$2 payload=$3 revision=$4 expected_runtime=$5 rollback_image=${6:-}
   local candidate previous previous_image database_release snapshot
-  local recorded_revision running_revision running_reference current_app review_enabled
+  local recorded_revision running_revision running_reference current_app report_review
   local runtime_mode=strict approved_revision rollback_archive='' rollback_release=''
   local digest=${image#"$image_repository@sha256:"}
   valid_image_reference "$image" &&
@@ -706,9 +875,8 @@ deploy_test() {
     if [[ "$recorded_revision" != "$running_revision" ]]; then
       printf '已核验实际运行版本 %s，将使用其发布目录备份和演练回滚。\n' "$running_revision"
     fi
-    review_enabled=$(docker inspect --format '{{range .Config.Env}}{{if and (eq (index (split . "=") 0) "GRADE_BUSINESS_AI_REVIEW_CONFIG") (ne . "GRADE_BUSINESS_AI_REVIEW_CONFIG=")}}true{{end}}{{end}}' "$current_app") || return 1
-    if [[ "$review_enabled" == true ]] &&
-      ! compose_release "$candidate" run --rm -T --no-deps --pull never app report-review-config </dev/null; then
+    report_review=$(read_report_review_path "$current_app" GRADE_BUSINESS_AI_REVIEW_CONFIG) || return 1
+    if [[ -n "$report_review" ]] && ! prepare_report_review "$candidate" "$current_app" "$report_review"; then
       echo '候选镜像或 Compose 缺少可用的报告审核运行配置，已保留线上版本。' >&2
       return 1
     fi
