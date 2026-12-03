@@ -84,22 +84,55 @@ matching_registry_reference() {
   return 2
 }
 
+# 用途 从实际运行镜像的本机记录中核验可用于回滚的受信仓库固定摘要。
+# 参数 image 为实际容器记录的不可变镜像 ID。
+# 返回值 输出解析到同一镜像 ID 的受信摘要，缺少证据或查询异常时失败。
+trusted_running_digest() {
+  local image=$1 digests item suffix resolved
+  digests=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image") || return 1
+  while IFS= read -r item; do
+    suffix=$(trusted_reference_suffix "$item") || continue
+    [[ "$suffix" == @sha256:* ]] || continue
+    if resolved=$(matching_registry_reference "$suffix" "$image" "$item"); then
+      printf '%s\n' "$resolved"
+      return 0
+    elif (($? == 3)); then
+      return 1
+    fi
+  done <<< "$digests"
+  echo '运行镜像缺少受信镜像库的不可变摘要。' >&2
+  return 1
+}
+
 # 用途 用实际容器镜像绑定历史引用和源码修订，并为回滚选取固定摘要。
 # 参数 reference、image、revision 为发布记录中的镜像、实际镜像 ID 和记录的 Git 修订。
 # 参数 launch_reference 为 Docker 记录的实际容器启动镜像引用。
+# 参数 verified_runtime_record 为 true 时，允许按实际容器的可信发布目录补证历史别名。
 # 返回值 输出同一镜像可用的受信固定摘要，缺少身份或出处证明时失败。
 pinned_running_reference() {
-  local reference=$1 image=$2 revision=$3 launch_reference=$4
-  local suffix resolved actual_revision digests item status=0
+  local reference=$1 image=$2 revision=$3 launch_reference=$4 verified_runtime_record=${5:-false}
+  local suffix resolved actual_revision status=0
   suffix=$(trusted_reference_suffix "$reference") || {
-    echo '历史发布镜像不是受信仓库中的有效引用。' >&2
-    return 1
+    if [[ "$verified_runtime_record" != true ]]; then
+      echo '历史发布镜像不是受信仓库中的有效引用。' >&2
+      return 1
+    fi
+    if [[ "$reference" != "$launch_reference" ]]; then
+      echo '历史配置与实际容器的启动引用不同，无法从运行镜像补证。' >&2
+      return 1
+    fi
   }
   actual_revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") ||
     return 1
   if [[ "$actual_revision" != "$revision" ]]; then
     echo '实际容器镜像的 OCI 修订与其发布记录不对应。' >&2
     return 1
+  fi
+  if [[ -z "$suffix" ]]; then
+    resolved=$(trusted_running_digest "$image") || return 1
+    echo '已从实际容器核验历史发布记录及受信固定镜像摘要。' >&2
+    printf '%s\n' "$resolved"
+    return 0
   fi
   resolved=$(matching_registry_reference "$suffix" "$image" "$reference") || status=$?
   ((status != 3)) || return 1
@@ -119,19 +152,7 @@ pinned_running_reference() {
     printf '%s\n' "$resolved"
     return 0
   fi
-  digests=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image") || return 1
-  while IFS= read -r item; do
-    suffix=$(trusted_reference_suffix "$item") || continue
-    [[ "$suffix" == @sha256:* ]] || continue
-    if resolved=$(matching_registry_reference "$suffix" "$image" "$item"); then
-      printf '%s\n' "$resolved"
-      return 0
-    elif (($? == 3)); then
-      return 1
-    fi
-  done <<< "$digests"
-  echo '运行镜像缺少受信镜像库的不可变摘要。' >&2
-  return 1
+  trusted_running_digest "$image"
 }
 
 # 用途 运行完成后自动删除的受限候选工具容器。
@@ -340,7 +361,7 @@ resolve_running_release() {
   }
   record=$(read_release_record "$directory") || return 1
   read -r revision expected <<< "$record"
-  if ! pinned=$(pinned_running_reference "$expected" "$image" "$revision" "$launch_reference"); then
+  if ! pinned=$(pinned_running_reference "$expected" "$image" "$revision" "$launch_reference" true); then
     echo 'Compose 发布引用无法证实为受信镜像库中的实际运行镜像。' >&2
     return 1
   fi
