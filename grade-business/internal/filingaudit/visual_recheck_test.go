@@ -19,9 +19,9 @@ import (
 // 参数 t 为含两张合成裁切、回环模型及受限检查点的测试上下文。
 // 返回值 无，若补审重发另一张图、丢失图文双证或重复提交完成阶段则失败。
 func TestVisualRecheckSendsOnlyTheSelectedCrop(t *testing.T) {
-	const visual = "核心交换机标注在管理区"
-	const written = "报告说明核心交换机部署在业务区"
-	const issue = "拓扑图的核心交换机标注在管理区，正文描述其部署在业务区。"
+	const visual = "核心交换机 2 台"
+	const written = "正文记载核心交换机 3 台。"
+	const issue = "核心交换机的图文数量不一致，图中为 2 台，正文为 3 台。"
 	var images, assets atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request completionInput
@@ -49,7 +49,7 @@ func TestVisualRecheckSendsOnlyTheSelectedCrop(t *testing.T) {
 			ref := []aiCitation{{SourceID: "V1", Quote: visual}, {SourceID: "TS1", Quote: written}}
 			raw, _ := json.Marshal(map[string][]aiItem{"items": {{
 				RuleID: "assets", Status: "fail", Message: issue, Evidence: ref,
-				Findings: []aiFinding{{Kind: "defect", Code: "R02", Field: "topology_asset_location",
+				Findings: []aiFinding{{Kind: "defect", Code: "R02", Field: topologyAssetCountField,
 					Subject: "核心交换机", Text: issue, Evidence: ref}},
 			}}})
 			response = string(raw)
@@ -74,8 +74,15 @@ func TestVisualRecheckSendsOnlyTheSelectedCrop(t *testing.T) {
 	}
 
 	result, err := model.RecheckVisualGap(t.Context(), []Document{doc}, Unit{}, target, "job", store)
-	if err != nil || !result.Compared || result.Assets.Status != "fail" || result.Observation.Quote != visual {
-		t.Fatalf("应保留目标图像和独立图文双证：%+v，%v", result, err)
+	if err != nil || !result.Compared || result.Assets == nil ||
+		result.Assets.Status != "fail" || result.Observation.Quote != visual {
+		t.Fatalf("应保留目标图像并证实数量差异：%+v，%v", result, err)
+	}
+	found := result.Assets.findings
+	if len(found) != 1 || len(found[0].Evidence) != 2 ||
+		found[0].Evidence[0] != result.Observation || found[0].Evidence[1].Quote != written ||
+		found[0].Evidence[1].Location != "第 8 段" {
+		t.Fatalf("数量差异必须保留当前原图和正文实填数字：%+v", found)
 	}
 	again, err := model.RecheckVisualGap(t.Context(), []Document{doc}, Unit{}, target, "job", store)
 	if err != nil || !again.Compared || images.Load() != 1 || assets.Load() != 1 {
@@ -144,7 +151,7 @@ func (store strictRecheckStore) Save(ctx context.Context, key string, result Bat
 }
 
 // recheckTestDocument 用途 构造一个同报告有两处已批准拓扑裁切的测试输入。
-// 参数 written 为原件中可核验的设备位置文字。
+// 参数 written 为原件中可核验的资产名称或数量原文。
 // 返回值 合成报告与第一张图的选中范围。
 func recheckTestDocument(written string) (Document, VisualRecheckTarget) {
 	doc := Document{Kind: report, AttachmentID: "synthetic-report", FileName: "合成报告.docx", ScopeID: report,
@@ -171,10 +178,10 @@ func TestVisualRecheckAssetTimeoutDoesNotResend(t *testing.T) {
 	defer server.Close()
 	model := newDeepSeek(defaultDeepSeekConfig(), "合成凭据")
 	model.endpoint = server.URL
-	doc, _ := recheckTestDocument("报告说明核心交换机部署在业务区")
+	doc, _ := recheckTestDocument("正文记载核心交换机 3 台。")
 	image := doc.Images[0]
 	imageRef := imageObservationSource(doc, image, 0,
-		visualObservation{Status: topologyObserved, Value: "核心交换机标注在管理区"}).Ref
+		visualObservation{Status: topologyObserved, Value: "核心交换机 2 台"}).Ref
 	store := strictRecheckStore{memoryReviewCheckpoints{results: make(map[string]BatchResult)}}
 
 	result, err := model.recheckTopologyAssets(t.Context(), doc, image, imageRef, Unit{}, "timeout", store)

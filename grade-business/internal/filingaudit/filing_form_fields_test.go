@@ -75,7 +75,7 @@ func TestFilingFormUnitFields(t *testing.T) {
 				auditFixture(ExpertOpinion, "专家意见.docx", "单位名称：合成单位", "系统名称：合成系统"),
 			}
 			unit := Unit{Name: "合成单位", Code: "TEST-CREDIT", District: "柯城区"}
-			result := Evaluate(docs, unit, time.Now())[1]
+			result := filingRuleResult(t, Evaluate(docs, unit, time.Now()), UnitInformationRuleID)
 			if result.Status != test.status || !strings.Contains(result.Message, test.problem) {
 				t.Fatalf("预期 %s %s，实际 %+v", test.status, test.problem, result)
 			}
@@ -102,7 +102,7 @@ func TestFilingFormDates(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			docs := []Document{auditFixture(form, "备案表.doc", "04 定级时间", "2026年 10月 13 日",
 				"填表日期："+test.filledDate, "投入运行日期：2018-05-20", "审核日期：2026-10-15")}
-			result := Evaluate(docs, Unit{}, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))[2]
+			result := filingRuleResult(t, Evaluate(docs, Unit{}, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)), "classification_date")
 			if result.Status != test.status || (test.status == "fail" &&
 				!strings.Contains(result.Message, "定级时间与填表日期")) {
 				t.Fatalf("预期 %s，实际 %+v", test.status, result)
@@ -124,14 +124,14 @@ func TestFilingFormDatesAcrossObjects(t *testing.T) {
 	doc := auditFixture(form, "备案表.doc", "表三（1/2）定级对象定级情况",
 		"04 定级时间", "2026年10月13日", "填表日期：", "",
 		"表三（2/2）定级对象定级情况", "04 定级时间", "", "填表日期：2026年10月14日")
-	result := Evaluate([]Document{doc}, Unit{}, time.Now())[2]
+	result := filingRuleResult(t, Evaluate([]Document{doc}, Unit{}, time.Now()), "classification_date")
 	if result.Status != "manual" || strings.Contains(result.Message, "日期不一致") {
 		t.Fatalf("两张表缺少的日期应分别核实，实际 %+v", result)
 	}
 	doc = auditFixture(form, "备案表.doc", "表三（1/2）定级对象定级情况",
 		"定级时间：2026-10-13", "填表日期：2026-10-13",
 		"表三（2/2）定级对象定级情况", "定级时间：2026-10-14", "填表日期：2026-10-14")
-	result = Evaluate([]Document{doc}, Unit{}, time.Now())[2]
+	result = filingRuleResult(t, Evaluate([]Document{doc}, Unit{}, time.Now()), "classification_date")
 	if result.Status != "manual" || strings.Contains(result.Message, "存在明确差异") {
 		t.Fatalf("不同对象分别填报一致时，缺投入运行日期须待核实，实际 %+v", result)
 	}
@@ -143,7 +143,7 @@ func TestFilingFormDatesAcrossObjects(t *testing.T) {
 func TestFilingFormFieldsNeverUseNextColumn(t *testing.T) {
 	doc := auditFixture(form, "备案表.pdf", "行政区划代码", "06 单位负责人",
 		"隶属关系 □1中央 □2省 □3地 ☑4县 单位类型 □1党政机关 ☑9其他")
-	result := Evaluate([]Document{doc}, Unit{}, time.Now())[1]
+	result := filingRuleResult(t, Evaluate([]Document{doc}, Unit{}, time.Now()), UnitInformationRuleID)
 	if result.Status != "manual" || !strings.Contains(result.Message, "未提取到表一 05 行政区划代码") ||
 		!strings.Contains(result.Message, "无法确认备案表隶属关系的勾选状态") {
 		t.Fatalf("相邻栏的文字及方框不得用于本栏的判断，实际 %+v", result)

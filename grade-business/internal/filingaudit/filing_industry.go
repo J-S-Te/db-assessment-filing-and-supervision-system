@@ -5,104 +5,164 @@ import (
 	"strings"
 )
 
-// FilingIndustry 保存 AI 预审中从备案表核验的行业填报值及可定位原文。
+// FilingIndustry 保存备案表行业勾选及本地留存的“其他”实填说明。
 type FilingIndustry struct {
-	Status   string    `json:"status"`
-	Code     string    `json:"code,omitempty"`
-	Label    string    `json:"label,omitempty"`
-	Evidence *Evidence `json:"evidence,omitempty"`
+	Status    string    `json:"status"`
+	Code      string    `json:"code,omitempty"`
+	Label     string    `json:"label,omitempty"`
+	Evidence  *Evidence `json:"evidence,omitempty"`
+	OtherText string    `json:"otherText,omitempty"`
 }
 
-// AttachFilingIndustry 用途 保存本次 AI 预审的行业类别和可核实的表一勾选依据。
-// 参数 checks 为最终审核项，docs 为同版本原件，modelLabel 为模型引用已核对的类别。
-// 返回值 唯一可确认的行业名称，材料缺失、勾选冲突或与模型不一致时为空。
+const filingIndustryField = "filing_industry"
+const filingIndustryMultiple = "备案表表一 13 行业类别明确勾选了两项或以上"
+
+type industryReading struct {
+	selection FilingIndustry
+	marks     []Evidence
+	codes     []string
+}
+
+// AttachFilingIndustry 用途 在单位信息中保存行业勾选依据及仅供留存的实填说明。
+// 参数 checks 为最终审核项，docs 为原件，modelLabel 为模型引用已核对的标准类别。
+// 返回值 可确认的行业选项名称，需要核实时返回空。
 func AttachFilingIndustry(checks []Result, docs []Document, modelLabel string) string {
-	industry := filingIndustryResult(docs, modelLabel)
-	for i := range checks {
-		if checks[i].RuleID != "system_and_unit" {
-			continue
-		}
-		checks[i].Industry = &industry
-		if industry.Evidence != nil && !slices.Contains(checks[i].Evidence, *industry.Evidence) {
-			checks[i].Evidence = append(slices.Clone(checks[i].Evidence), *industry.Evidence)
-		}
-		break
+	index := slices.IndexFunc(checks, func(check Result) bool { return check.RuleID == UnitInformationRuleID })
+	if index < 0 {
+		return ""
 	}
+	industry := filingIndustryResult(docs, modelLabel)
+	check := &checks[index]
+	check.Industry = &industry
+	if industry.Evidence != nil && !slices.Contains(check.Evidence, *industry.Evidence) {
+		check.Evidence = append(slices.Clone(check.Evidence), *industry.Evidence)
+	}
+	applyIndustrySelectionFindings(checks, docs)
 	return industry.Label
 }
 
-// filingIndustryResult 用途 核对模型行业与可确定的原表一选择。
-// 参数 docs 为本次预审原件，modelLabel 为已验证引用对应的行业名称。
-// 返回值 行业结论和可定位证据，识别到实填冲突时保留待核状态。
+// filingIndustryResult 用途 核对模型行业与原件勾选，同时收集只供落库的其他说明。
+// 参数 docs 为本次预审原件，modelLabel 为已验证引用对应的行业选项名称。
+// 返回值 可确认的标准选项、原件引用及实填说明，多选或冲突时保留待核。
 func filingIndustryResult(docs []Document, modelLabel string) FilingIndustry {
-	manual := FilingIndustry{Status: "manual"}
-	industry := manual
+	industry := FilingIndustry{Status: "manual"}
+	var remarks []string
+	var conflict bool
 	for _, doc := range docs {
-		if doc.Kind != form {
+		actual := filingIndustryFromForm(doc)
+		candidate := actual.selection
+		if candidate.OtherText != "" && !slices.Contains(remarks, candidate.OtherText) {
+			remarks = append(remarks, candidate.OtherText)
+		}
+		conflict = conflict || len(actual.marks) > 1
+		if candidate.Label == "" {
 			continue
 		}
-		actual, conflict := filingIndustryFromForm(doc)
-		if conflict {
-			return manual
-		}
-		if actual.Label == "" {
-			continue
-		}
-		if industry.Label != "" && industry.Label != actual.Label ||
-			modelLabel != "" && modelLabel != actual.Label {
-			return manual
-		}
-		industry = actual
+		conflict = conflict || (industry.Label != "" && industry.Label != candidate.Label) ||
+			(modelLabel != "" && modelLabel != candidate.Label && candidate.Code != "99")
+		industry = candidate
 	}
-	if industry.Label == "" && modelLabel != "" {
-		return FilingIndustry{Status: "verified", Label: modelLabel}
+	switch {
+	case conflict:
+		industry = FilingIndustry{Status: "manual"}
+	case industry.Label == "" && modelLabel != "":
+		industry = FilingIndustry{Status: "verified", Label: modelLabel}
 	}
+	industry.OtherText = strings.Join(remarks, "\n\n")
 	return industry
 }
 
-// filingIndustryFromForm 用途 读取表一行业类别并绑定真实勾选段落。
-// 参数 doc 为一份已识别为备案表的材料。
-// 返回值 唯一且可定位的勾选及是否存在多选冲突。
-func filingIndustryFromForm(doc Document) (FilingIndustry, bool) {
-	var industry FilingIndustry
-	var selected bool
-	for _, line := range doc.Lines {
-		row := line.FormRow
-		if row == nil || row.Table != 1 || len(row.Cells) < 2 {
-			continue
-		}
-		label := strings.TrimPrefix(comparable(row.Cells[0].Text), "13")
-		if label != "行业类别" && label != "行业类型" {
-			continue
-		}
-		for _, cell := range row.Cells[1:] {
-			matches := selectedIndustry.FindAllStringSubmatch(industryText(cell.Text), 2)
-			if len(matches) == 0 {
-				continue
+// filingIndustryFromForm 用途 逐行读取可辨认的标记，99 以后的文字仅作原样留存。
+// 参数 doc 为保留原文及坐标的单份材料。
+// 返回值 选项、全部可定位的勾选及仅供本地保存的其他说明。
+func filingIndustryFromForm(doc Document) industryReading {
+	var reading industryReading
+	var remarks []string
+	for _, field := range industryFieldRanges(doc) {
+		other, found := industryOtherInField(doc, field)
+		end := field.end
+		if found {
+			end = other.line + 1
+			if remark := filingIndustryRemark(doc, field, other); remark != "" {
+				remarks = append(remarks, remark)
 			}
-			if len(matches) > 1 || selected {
-				return FilingIndustry{}, true
+		}
+		for i := field.start; i < end; i++ {
+			line := doc.Lines[i]
+			if found && i == other.line {
+				line.Text = line.Text[:other.endOfOption]
 			}
-			selected = true
-			industry = filingIndustryInCell(doc, cell, matches[0])
+			for _, match := range selectedIndustry.FindAllStringSubmatch(industryText(line.Text), -1) {
+				reading.addIndustryMark(doc, line, match)
+			}
 		}
 	}
-	return industry, false
+	if len(reading.marks) != 1 {
+		reading.selection = FilingIndustry{}
+	}
+	reading.selection.OtherText = strings.Join(remarks, "\n\n")
+	return reading
 }
 
-// filingIndustryInCell 用途 将已识别的行业勾选绑定到所在单元格的真实段落。
-// 参数 doc、cell、match 分别为原件、选项单元格和已匹配的完整勾选及代码和名称。
-// 返回值 有原文证据的行业，缺少实际段落时为空。
-func filingIndustryInCell(doc Document, cell filingFormCell, match []string) FilingIndustry {
-	end := min(cell.End, len(doc.Lines))
-	if cell.Line < 0 || cell.Line >= end {
-		return FilingIndustry{}
+// addIndustryMark 用途 把一个清晰勾选绑定到实际段落及选项文字。
+// 参数 doc、line、match 为原件、实际段落、带勾选标记的选项及代码、名称。
+// 返回值 无。
+func (reading *industryReading) addIndustryMark(doc Document, line Line, match []string) {
+	if line.Location == "" || doc.AttachmentID == "" || slices.Contains(reading.codes, match[1]) {
+		return
 	}
-	for _, line := range doc.Lines[cell.Line:end] {
-		if line.Location != "" && doc.AttachmentID != "" && strings.Contains(industryText(line.Text), match[0]) {
-			evidence := filingLineEvidence(doc, line, match[0])
-			return FilingIndustry{Status: "verified", Code: match[1], Label: match[2], Evidence: &evidence}
+	evidence := filingLineEvidence(doc, line, match[0])
+	reading.codes = append(reading.codes, match[1])
+	reading.marks = append(reading.marks, evidence)
+	if len(reading.marks) == 1 {
+		reading.selection = FilingIndustry{Status: "verified", Code: match[1], Label: match[2], Evidence: &evidence}
+	}
+}
+
+// filingIndustryRemark 用途 提取 99 其他后的实填文字，保留段内空格和分段。
+// 参数 doc、field、other 为原件、行业字段及 99 选项的实际位置。
+// 返回值 不含选项标签或空白模板线的文本。
+func filingIndustryRemark(doc Document, field industryFieldRange, other industryOtherLocation) string {
+	first := doc.Lines[other.line].Text[other.endOfOption:]
+	parts := []string{strings.TrimLeft(fieldText(first), "：: \t　_＿")}
+	for _, line := range doc.Lines[other.line+1 : field.end] {
+		parts = append(parts, fieldText(line.Text))
+	}
+	text := strings.TrimSpace(strings.Join(parts, "\n"))
+	switch strings.Trim(text, " \n\t　_＿—-：:（()）") {
+	case "", "请注明", "请填写":
+		return ""
+	}
+	return text
+}
+
+// applyIndustrySelectionFindings 用途 在单位信息中追加可独立复查的行业多选缺陷。
+// 参数 checks 为已生成的规则结果，docs 为其中各份备案材料。
+// 返回值 无，其他规则及同一规则的既有结论保留。
+func applyIndustrySelectionFindings(checks []Result, docs []Document) {
+	index := slices.IndexFunc(checks, func(check Result) bool { return check.RuleID == UnitInformationRuleID })
+	if index < 0 {
+		return
+	}
+	for _, doc := range docs {
+		if item, found := industrySelectionSubcheck(doc); found {
+			applyProvenFieldSubcheck(&checks[index], item)
 		}
 	}
-	return FilingIndustry{}
+}
+
+// industrySelectionSubcheck 用途 判定单份备案表中能直接确认的行业多选。
+// 参数 doc 为本次批次中一份原件。
+// 返回值 多选缺陷及其全部勾选原文，只有至少两个选项可确认时返回。
+func industrySelectionSubcheck(doc Document) (AuditSubcheck, bool) {
+	reading := filingIndustryFromForm(doc)
+	if len(reading.marks) < 2 {
+		return AuditSubcheck{}, false
+	}
+	check := AuditSubcheck{
+		RuleID: UnitInformationRuleID, Key: filingIndustryField, Title: "表一 13 行业类别勾选",
+		Status: "issue_found", Message: filingIndustryMultiple, Evidence: reading.marks,
+	}
+	setFieldOccurrence(&check, doc, reading.marks[0].Location)
+	return check, true
 }

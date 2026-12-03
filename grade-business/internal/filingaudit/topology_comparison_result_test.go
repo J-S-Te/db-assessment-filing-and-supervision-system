@@ -13,15 +13,17 @@ func TestTopologyAssetComparisonsKeepPairedCitations(t *testing.T) {
 		Location: "第 11 段 · 内嵌图像 p11.png", Quote: "核心交换机", Kind: "image",
 		VisualRegionID: "e809431659f31e8b4dbaf012e225677b0268861154fabcde307775212bb23765"}
 	text := Evidence{AttachmentID: "report", FileName: "定级报告.docx",
-		Location: "第 12 段", Quote: "核心区部署核心交换机"}
+		Location: "第 12 段", Quote: "网络拓扑描述标有核心交换机"}
 	foreign := text
 	foreign.ScopeID = "other"
 	checks := []Result{{RuleID: "assets", Status: "manual", TopologyStatus: topologyObserved,
 		findings: []reviewFinding{
-			{Kind: "checked", Field: "topology_asset_location", Subject: "核心交换机",
-				Text: "图和正文均将核心交换机置于核心区", Evidence: []Evidence{image, text}},
-			{Kind: "checked", Field: "topology_asset_location", Subject: "边界设备",
-				Text: "位置一致", Evidence: []Evidence{image, foreign}},
+			{Kind: "checked", Field: topologyAssetIdentityField, Subject: "核心交换机",
+				Text: "图和正文均实填核心交换机", Evidence: []Evidence{image, text}},
+			{Kind: "checked", Field: topologyAssetIdentityField, Subject: "核心交换机",
+				Text: "不同范围中的名称一致", Evidence: []Evidence{image, foreign}},
+			{Kind: "pending", Field: "topology_asset_location", Subject: "核心交换机",
+				Text: "所属区域无法辨认", Evidence: []Evidence{image, text}},
 			{Kind: "pending", Field: "topology_asset_count", Subject: "核心交换机",
 				Text: "正文未明确数量", Evidence: []Evidence{text}},
 		}}}

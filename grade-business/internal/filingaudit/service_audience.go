@@ -2,141 +2,184 @@ package filingaudit
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
-const filingServiceAudienceRule = "备案表表二「服务对象」勾选 3「两者均包括」，表示同时包含单位内部人员和社会公众人员，" +
-	"无需分别勾选 1 和 2。按同一定级对象和服务口径核对，分别描述内部人员和社会公众的段落可以互补；" +
-	"只有原件明确给出排他性服务边界，且与同口径的实填范围冲突时，才判服务对象不一致。"
-
 const filingServiceAudienceField = "filing_service_audience"
-const serviceAudienceComparisonField = "service_audience_consistency"
-const bothServiceAudiences = "备案表服务对象已勾选「两者均包括」，涵盖单位内部人员和社会公众人员。"
 
-var serviceAudienceLabel = regexp.MustCompile(`^服[\s　]*务[\s　]*对[\s　]*象(?:[：:\s　]+|$)`)
-var serviceAudienceOptions = regexp.MustCompile(
-	`^[☑☒✓✔√□☐(（]?\s*[0０]?(?:[1１]\s*单位内部人员|[2２]\s*社会公众人员|[3３]\s*两者均包括|[9９]\s*其[他它])`)
-var selectedBothAudiences = regexp.MustCompile(`[☑☒✓✔√]\s*[0０]?[3３]\s*两者均包括`)
-var internalAudience = regexp.MustCompile(`内部(?:工作人员|人员|用户)|本单位员工`)
-var publicAudience = regexp.MustCompile(`社会公众|公众|民众|市民`)
-var audienceRestriction = regexp.MustCompile(
-	`(?:仅|只)(?:限|面向|服务|供|为|向|对)|不(?:面向|服务|包括|包含|对|向)`)
-var partialServiceScope = regexp.MustCompile(`后台|管理端|客户端|子系统|模块|功能|页面|工作台`)
-var serviceAccessRestriction = regexp.MustCompile(`开放|提供服务`)
+var bareServiceOption = regexp.MustCompile(`^[0-9０-９]{1,2}\s*(?:本|省|市|地|跨|全国|单位内部人员|社会公众人员|两者均包括|其他)`)
+var legacyServiceHeading = regexp.MustCompile(`^(?:[0０][5５][.．、\s]*)?(地\s*理\s*服\s*务\s*范\s*围|服\s*务\s*(?:范\s*围|对\s*象))(?:\s*[：:]\s*|\s+|$)`)
+var legacyServiceBoundary = regexp.MustCompile(`^(?:[0０][1-9１-９]|(?:网\s*络\s*(?:平\s*台|互\s*联)|服\s*务\s*(?:范\s*围|对\s*象)|地\s*理\s*服\s*务\s*范\s*围|投\s*入\s*运\s*行|表[一二三四五六七八九十])(?:[：:\s]|$))`)
 
-// serviceAudienceEvidence 用途 定位备案表服务对象栏明确勾选的「两者均包括」。
-// 参数 doc 为实际处理的备案表，保留各表格行及段落的位置。
-// 返回值 选中项和同栏原文的证据。
-func serviceAudienceEvidence(doc Document) []Evidence {
-	if doc.Kind != form {
-		return nil
+// applyFilingServiceChecks 用途 把表二 05 两个框的填写结论加到本地业务审核。
+// 参数 out、doc 为待发布结果和已经解析的当前备案表。
+// 返回值 无。
+func applyFilingServiceChecks(out *evaluation, doc Document) {
+	if doc.Kind != form || len(filingSubcheckTables(doc, 2)) == 0 && legacyServiceTable(doc) == nil {
+		return
 	}
-	var refs []Evidence
-	for _, item := range filingDetailFacts(doc)[filingServiceAudienceField] {
-		if selectedBothAudiences.MatchString(item.text) {
-			refs = append(refs, item.source)
+	for _, field := range []string{filingServiceScopeField, filingServiceAudienceField} {
+		presence := filingServicePresenceOutcome(doc, nil, field)
+		out.Failed = append(out.Failed, presence.Failed...)
+		out.Manual = append(out.Manual, presence.Manual...)
+		out.Notes = append(out.Notes, presence.Notes...)
+		out.addEvidence(presence.Evidence...)
+	}
+}
+
+// filingServicePresenceOutcome 用途 只核对表二 05 指定值格的填写情况。
+// 参数 doc、rows、field 为原件、可选的当前表二物理行及用于定位的字段。
+// 返回值 具有各自证据的已填、明确空白或待核实结果。
+func filingServicePresenceOutcome(doc Document, rows []*filingFormRow, field string) evaluation {
+	var result evaluation
+	if doc.Kind != form || field != filingServiceScopeField && field != filingServiceAudienceField {
+		return result
+	}
+	spec := filingDetailLabels[slices.IndexFunc(filingDetailLabels, func(item filingDetailField) bool {
+		return item.field == field
+	})]
+	if rows == nil {
+		for _, group := range filingSubcheckTables(doc, 2) {
+			rows = append(rows, group.rows...)
 		}
 	}
-	if len(refs) > 0 {
-		return refs
+	if len(rows) == 0 {
+		return legacyFilingServiceOutcome(doc, spec)
 	}
+	for _, row := range rows {
+		for index, label := range row.Cells {
+			if index+1 < len(row.Cells) && slices.Contains(spec.labels, comparable(label.Text)) {
+				inspectFilingServiceCell(&result, doc, label, row.Cells[index+1], spec.name)
+			}
+		}
+	}
+	if len(result.Evidence)+len(result.Manual) == 0 {
+		result.Manual = append(result.Manual, spec.name+"未定位到实际填写框")
+	}
+	return result
+}
+
+// legacyServiceTable 用途 限定旧版文字层的表二范围，避免把邻表标题或内容识别为服务框。
+// 参数 doc 为已解析备案原件。
+// 返回值 从明确表二标题到下一张表以前的原文；表二未定位时为空。
+func legacyServiceTable(doc Document) []Line {
 	for i, line := range doc.Lines {
+		heading := comparable(fieldText(line.Text))
+		if !strings.HasPrefix(heading, "表二定级对象情况") {
+			continue
+		}
+		end := len(doc.Lines)
+		for j := i + 1; j < end; j++ {
+			text := comparable(fieldText(doc.Lines[j].Text))
+			if slices.ContainsFunc([]string{"表三", "表四", "表五", "表六", "表七", "表八", "表九", "表十"},
+				func(title string) bool { return strings.HasPrefix(text, title) }) {
+				end = j
+			}
+		}
+		return doc.Lines[i:end]
+	}
+	return nil
+}
+
+// legacyFilingServiceOutcome 用途 从旧版 DOC 或 PDF 的有界表二正文确认一项已填写。
+// 参数 doc、spec 为备案原件及需要核验的表二 05 字段。
+// 返回值 有真实原文的填写结果，不能定位完整实填时待核。
+func legacyFilingServiceOutcome(doc Document, spec filingDetailField) evaluation {
+	var result evaluation
+	lines := legacyServiceTable(doc)
+	for i, line := range lines {
 		heading := fieldText(line.Text)
-		label := serviceAudienceLabel.FindString(heading)
-		if label == "" {
+		parts := legacyServiceHeading.FindStringSubmatchIndex(heading)
+		if parts == nil || !slices.Contains(spec.labels, comparable(heading[parts[2]:parts[3]])) {
 			continue
 		}
-		options, _, boundary := strings.Cut(heading[len(label):], "网络平台")
-		if !serviceAudienceOptions.MatchString(options) {
-			options = ""
+		value, refLine := strings.TrimSpace(heading[parts[1]:]), line
+		if value == "" && i+2 < len(lines) && legacyServiceBoundary.MatchString(fieldText(lines[i+2].Text)) {
+			refLine = lines[i+1]
+			value = fieldText(refLine.Text)
 		}
-		quote, _, _ := strings.Cut(heading, "网络平台")
-		location := line.Location
-		for _, next := range doc.Lines[i+1 : min(i+5, len(doc.Lines))] {
-			text, _, nextField := strings.Cut(fieldText(next.Text), "网络平台")
-			if boundary || !serviceAudienceOptions.MatchString(text) || selectedBothAudiences.MatchString(options) {
-				break
-			}
-			options += " " + text
-			quote += " " + text
-			location = next.Location
-			if nextField {
-				break
-			}
-		}
-		if selectedBothAudiences.MatchString(options) {
-			refs = append(refs, doc.evidenceAt(location, evidenceQuote(quote)))
-		}
-	}
-	return refs
-}
-
-// serviceAudienceReportRefs 用途 选取本份定级报告中经原文核验的正文引文。
-// 参数 doc 为定级报告，refs 为模型引用通过逐字检查的原件证据。
-// 返回值 同一报告的引文，能定位原句时保留范围限定词。
-func serviceAudienceReportRefs(doc Document, refs []Evidence) []Evidence {
-	var reportRefs []Evidence
-	for _, ref := range refs {
-		if ref.materialKey() == doc.materialKey() && ref.Kind == "" && ref.Quote != "" {
-			for _, line := range doc.Lines {
-				if line.Location != ref.Location {
-					continue
-				}
-				fullQuote := evidenceQuote(line.Text)
-				if strings.Contains(fullQuote, ref.Quote) {
-					ref.Quote = fullQuote
-					break
-				}
-			}
-			reportRefs = append(reportRefs, ref)
-		}
-	}
-	return reportRefs
-}
-
-// excludesServiceAudience 用途 从实际引文确认限制为单一群体或明确排除一类人群。
-// 参数 ref 为已经核实为报告原文的引文。
-// 返回值 含清晰排他表述时为真。
-func excludesServiceAudience(ref Evidence) bool {
-	for _, clause := range strings.FieldsFunc(ref.Quote, func(ch rune) bool {
-		return strings.ContainsRune("，,。；;\n", ch)
-	}) {
-		if restrictedAudienceClause(clause) {
-			return true
-		}
-	}
-	return false
-}
-
-// restrictedAudienceClause 用途 检查句内限制词所直接关联的人群。
-// 参数 clause 为报告引文中的独立分句。
-// 返回值 确有排除或限制为一类人群时为真。
-func restrictedAudienceClause(clause string) bool {
-	markers := audienceRestriction.FindAllStringIndex(clause, -1)
-	for i, marker := range markers {
-		prefix := strings.TrimSpace(clause[:marker[0]])
-		if strings.HasSuffix(prefix, "并非") || strings.HasSuffix(prefix, "不") ||
-			partialServiceScope.MatchString(prefix) {
+		if legacyServiceBoundary.MatchString(value) || filingServiceCellStatus(value) != "checked" {
 			continue
 		}
-		end := len(clause)
-		if i+1 < len(markers) {
-			end = markers[i+1][0]
+		result.addEvidence(filingLineEvidence(doc, refLine, value))
+		result.Notes = append(result.Notes, spec.name+"已填写")
+	}
+	if len(result.Evidence) == 0 {
+		result.Manual = append(result.Manual, spec.name+"未定位到可确认的实际填写框")
+	}
+	return result
+}
+
+// inspectFilingServiceCell 用途 各自引用实际值格，原格为空时保留标题和可复查的位置。
+// 参数 result、doc、label、cell、name 为结果、原件、标题格、实填格和栏名。
+// 返回值 无，判断、位置和原文记入 result。
+func inspectFilingServiceCell(result *evaluation, doc Document, label, cell filingFormCell, name string) {
+	ref := filingCellEvidence(doc, cell)
+	heading := strings.TrimPrefix(comparable(cell.Text), "05")
+	if ref.Location == "" || slices.Contains([]string{
+		"地理服务范围", "服务范围", "服务对象", "06网络平台", "网络平台",
+	}, heading) {
+		result.Manual = append(result.Manual, name+"未定位到实际填写框")
+		return
+	}
+	location := "（" + ref.Location + "）"
+	status, ref := inspectFilingServiceParagraphs(doc, cell, ref)
+	if ref.Quote != "" {
+		result.addEvidence(ref)
+	} else {
+		result.addEvidence(filingCellEvidence(doc, label))
+	}
+	switch status {
+	case "checked":
+		result.Notes = append(result.Notes, name+"已填写")
+	case "issue_found":
+		result.Failed = append(result.Failed, name+"未填写"+location)
+	default:
+		result.Manual = append(result.Manual, name+"填写状态无法辨认"+location)
+	}
+}
+
+// inspectFilingServiceParagraphs 用途 在同一值格中优先引用实际勾选或实填说明段。
+// 参数 doc、cell、ref 为原件、当前核对格及格首证据。
+// 返回值 填写状态和最贴近实际填报原文的引文。
+func inspectFilingServiceParagraphs(doc Document, cell filingFormCell, ref Evidence) (string, Evidence) {
+	status := filingServiceCellStatus(cell.Text)
+	if cell.Line < 0 || cell.End > len(doc.Lines) || cell.Line >= cell.End ||
+		doc.Lines[cell.Line].Location != ref.Location {
+		return status, ref
+	}
+	for _, line := range doc.Lines[cell.Line:cell.End] {
+		if text := fieldText(line.Text); filingServiceCellStatus(text) == "checked" {
+			return "checked", filingLineEvidence(doc, line, text)
 		}
-		audience := clause[marker[1]:end]
-		internal, public := internalAudience.MatchString(audience), publicAudience.MatchString(audience)
-		term := clause[marker[0]:marker[1]]
-		if term == "不对" || term == "不向" {
-			if (internal || public) && serviceAccessRestriction.MatchString(audience) {
-				return true
-			}
-		} else if strings.HasPrefix(term, "不") {
-			if internal || public {
-				return true
-			}
-		} else if internal != public {
-			return true
+		if status != "checked" && len(line.WordImages) != 0 {
+			status = "insufficient_evidence"
 		}
 	}
-	return false
+	return status, ref
+}
+
+// filingServiceCellStatus 用途 区分明确填写、明确空白及无法辨认的模板标记。
+// 参数 text 为同一个实填框中的原件文字。
+// 返回值 与覆盖回执一致的三种核验状态。
+func filingServiceCellStatus(text string) string {
+	text = strings.TrimSpace(text)
+	if strings.HasPrefix(text, "请在") || strings.HasPrefix(text, "请按") || !filled(strings.Trim(text, "()（）＿")) {
+		return "issue_found"
+	}
+	if strings.ContainsAny(text, "☑☒✓✔√") {
+		return "checked"
+	}
+	if _, description, found := strings.Cut(strings.ReplaceAll(text, "：", ":"), "说明:"); found &&
+		filled(strings.Trim(description, "()（）＿")) {
+		return "checked"
+	}
+	if strings.ContainsRune(text, '�') || strings.HasPrefix(text, "?") || bareServiceOption.MatchString(text) {
+		return "insufficient_evidence"
+	}
+	if !strings.ContainsAny(text, "□☐○◯") {
+		return "checked"
+	}
+	return "issue_found"
 }

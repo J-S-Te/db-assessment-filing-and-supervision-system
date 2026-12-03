@@ -121,7 +121,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			return
 		}
 		if strings.Contains(payload, outsideScopeText) || strings.Contains(payload, "范围外合成附件") ||
-			strings.Contains(payload, "专家意见") {
+			containsOne(payload, []string{"专家意见", "委托书"}) {
 			t.Error("模型请求不得携带范围外附件或要求审核其内容")
 		}
 		for _, requirement := range []string{
@@ -163,10 +163,10 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				"模板依据定位", "填写框架，需确认后使用", "条件不成立的证据", "建议完善不计入缺陷",
 				"完整读取相关范围", "尚未提供待审核的备案表",
 				"表六由第二级及以上网络运营使用单位填写", "区分封面备案表编号与表二定级对象编号",
-				"前两位是备案年份的后两位", "260001", "四位顺序号是 0001", "二至五级分项之和是否等于 14 的总数",
-				"同一单位已备案通过的历史定级对象加本次对象去重计数", "15 的总数不得小于 14",
+				"前两位是备案年份的后两位", "260001", "四位顺序号是 0001",
+				filingObjectCountRule, "本次备案的定级对象总数必须为 1", "累计包含本次和同单位已备案对象",
 				"表二 03 的对象类型可多选", "国家安全或地区安全、国计民生（四、五、五）",
-				"未采用的技术分支不判缺项", "内部有流转与外部无交互可以同时成立",
+				"未采用的技术分支不判缺项", filingDataExchangeRule,
 			} {
 				if !strings.Contains(instructions, requirement) {
 					t.Errorf("备案表系统消息缺少 %q", requirement)
@@ -188,12 +188,12 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				"R01-01 建设时间", "R01-02 建设主体", "R01-03 运行维护主体",
 				"R01-04 安全主管部门", "R01-05 定级责任单位", "R01-06 保护责任声明",
 				"R01-07 系统填报单位一致性", "unit.Name", "上级单位全称",
-				"R02-01 基本要素", "R02-02 物理环境", "R02-03 网络结构", "R02-04 网络边界",
+				"R02-01 定级对象名称 → system_information", "R02-02 物理环境", "R02-03 网络结构", "R02-04 网络边界",
 				"R02-05 安全措施", "R02-06 设备部署", "R02-07 网络拓扑图", "R02-08 新技术和新应用",
-				"负责网络管理的单位或部门", "同一范围、同一统计口径", "拓扑图无法核验",
+				topologyAssetReviewRule, "拓扑图无法核验",
 				"R03-01 业务独立性", "R03-02 主要功能", "R03-03 服务对象", "R03-04 系统规模",
-				"R03-05 系统互联", "R03-06 数据调用", "R03-07 正文与子系统表一致性",
-				"明确声明本系统或其业务相对独立时", "互联和数据调用分别判断",
+				"R03-05 系统互联", "R03-07 正文与子系统表一致性",
+				"明确声明本系统或其业务相对独立时",
 				"R04-01 系统范围", "R04-02 数据类别", "R04-03 存储位置", "R04-04 数据责任",
 				"R04-05 数据级别", "R04-06 数据使用范围与流转", "R04-07 数据处理环节",
 				"个人信息和其他业务数据", "定级范围内的系统间交换", "与定级范围外的系统交换",
@@ -207,6 +207,9 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				if !strings.Contains(instructions, requirement) {
 					t.Errorf("定级报告系统消息缺少审核要求 %q", requirement)
 				}
+			}
+			if strings.Contains(instructions, "R03-06 数据调用") || strings.Contains(instructions, "与 R04 所述数据流转对照") {
+				t.Error("定级报告模型不应再检查 R03-06 数据调用或与 R04 对照")
 			}
 			if !strings.Contains(payload, `\"textExcerptTruncated\":true`) {
 				t.Error("定级报告的正文摘录被截断时应通知模型")
@@ -233,12 +236,12 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			if !strings.Contains(instructions, "按同一定级对象关联表二、表三和定级报告") {
 				t.Error("终审指令应按对象关联备案表和定级报告")
 			}
-			if !strings.Contains(instructions, "定级责任单位与 unit.Name") ||
+			if !strings.Contains(instructions, "定级责任单位、系统绑定单位 unit.Name") ||
 				!strings.Contains(payload, filingUnit) {
 				t.Error("终审缺少系统填报单位或定级责任单位一致性检查要求")
 			}
-			if !strings.Contains(instructions, "对 R02 保留图文一致性、设备数量差异及待复核的拓扑事项") {
-				t.Error("终审指令应保留定级对象构成的图文比对结果")
+			if !strings.Contains(instructions, topologyAssetReviewRule) {
+				t.Error("终审指令应按同一定级对象核对拓扑图文的资产名称和数量")
 			}
 			if !strings.Contains(instructions, "对 R03 保留业务独立性的判断依据") {
 				t.Error("终审指令应保留承载业务的独立性判断依据")
@@ -251,7 +254,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				"同一规则存在已证实缺陷时使用 fail", "单件通过不能代替跨材料核对",
 				"正文等级与结论表分项", "本次对象数、历史累计数和数据表张数",
 				"不可根据顺序号推算数量", "同列表头正下方的实填单元格",
-				"表一 15 统计同一单位已备案通过的历史对象及本次对象",
+				filingObjectCountRule, "本次备案的定级对象总数必须为 1", "累计总数不得小于本次数",
 				"表六（10）单位间数据流转", "每项 message 最多 800 字",
 			} {
 				if !strings.Contains(instructions, requirement) {
@@ -273,6 +276,8 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 	form.AttachmentID, report.AttachmentID = "form-id", "report-id"
 	batch, err := model.AssessBatch(t.Context(), []Document{
 		auditFixture("supporting", "范围外合成附件.docx", outsideScopeText),
+		auditFixture(ExpertOpinion, "专家意见.docx", "不应送入模型的专家意见"),
+		auditFixture(AuthorizationLetter, "委托书.docx", "不应送入模型的委托书"),
 		form, {Kind: "supporting", FileName: "范围外合成附件.pdf"}, report,
 	}, Unit{Name: filingUnit}, nil)
 	results := batch.Checks
@@ -376,7 +381,7 @@ func TestDeepSeekSummarizesManualFindings(t *testing.T) {
 	results, err := model.Assess(t.Context(), []Document{
 		auditFixture("filing_form", "备案表.docx", "备案表原文"),
 	}, Unit{})
-	if err != nil || calls.Load() != 2 || len(results) != 11 || results[0].Status != "manual" {
+	if err != nil || calls.Load() != 2 || len(results) != len(Rules()) || results[0].Status != "manual" {
 		t.Fatalf("原件都已审核时应汇总为待核实结论：调用 %d 次、结果 %d 项、错误 %v", calls.Load(), len(results), err)
 	}
 }

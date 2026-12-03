@@ -24,10 +24,12 @@ export interface WordEvidenceTarget {
 }
 
 const rulesByMaterial = new Map<string, readonly string[]>([
-  ['filing_form', ['object_number', 'system_and_unit', 'classification_date', 'seals', 'responsible_person', 'protection_level',
-    'assets', 'business_description', 'carried_data', 'responsible_entity', 'filing_certificate']],
-  ['classification_report', ['system_and_unit', 'classification_date', 'seals', 'responsible_person',
-    'protection_level', 'assets', 'business_description', 'carried_data', 'responsible_entity']],
+  ['filing_form', ['object_number', 'system_information', 'unit_information', 'system_and_unit', 'classification_date',
+    'seals', 'responsible_person', 'protection_level', 'assets', 'business_description', 'carried_data',
+    'responsible_entity', 'filing_certificate']],
+  ['classification_report', ['system_information', 'unit_information', 'system_and_unit', 'classification_date',
+    'seals', 'responsible_person', 'protection_level', 'assets', 'business_description', 'carried_data',
+    'responsible_entity']],
 ])
 
 /**

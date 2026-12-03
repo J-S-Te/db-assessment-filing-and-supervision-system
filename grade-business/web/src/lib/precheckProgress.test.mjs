@@ -39,13 +39,13 @@ test('正在处理、过期、非 AI 和其他待核原因没有单处图像复�
 })
 
 test('字段进度区分同范围的多个字段并计算待核数', () => {
-  const identity = { ruleId: 'system_and_unit', key: 'unit_name', scopeKey: 'filing_form:1', status: 'checked' }
+  const identity = { ruleId: 'unit_information', key: 'unit_name', scopeKey: 'filing_form:1', status: 'checked' }
   const fields = [
     identity,
     { ...identity, key: 'unit_code', status: 'issue_found' },
     { ...identity, key: 'district_code', status: 'execution_failed' },
     { ...identity, scopeKey: 'classification_report:1', status: 'not_applicable' },
-    { ...identity, ruleId: 'responsible_entity', status: 'insufficient_evidence' },
+    { ...identity, ruleId: 'system_information', key: 'system_name', status: 'insufficient_evidence' },
     { ...identity, scopeKey: undefined, status: 'checked' },
   ]
   assert.deepEqual(precheckFieldProgress(fields), { total: 5, checked: 3, remaining: 2 })
@@ -97,12 +97,12 @@ test('图像核验与材料对照展示各自的状态，部分材料不可读�
   assert.match(partial?.message, /部分材料需人工复核/)
 })
 
-test('已有 11 条记录但覆盖不完整时，顶部明确提示仍有未覆盖范围', () => {
+test('全部规则已有记录但覆盖不完整时，顶部仍提示未覆盖范围', () => {
   const result = precheckProgress({ status: 'succeeded', checkSource: 'deepseek',
     materialReviewTotal: 1, materialReviews: [material],
     coverage: { status: 'partial', gaps: [{ reason: '扫描页不可读' }] },
     recommendation: { action: 'correct', incomplete: true,
-      ruleCounts: { verified: 8, pending: 3, notApplicable: 0, withoutResult: 0 } } })
+      ruleCounts: { verified: 9, pending: 3, notApplicable: 0, withoutResult: 0 } } })
   assert.match(result?.message, /覆盖不完整/)
   assert.equal(result?.complete, false)
 })
@@ -130,7 +130,7 @@ test('独立审核时只累计真正完成的材料，并显示当前步骤的�
 
 test('材料对照和终审显示各自正在执行的工作', () => {
   assert.match(precheckProgress({ status: 'running', progressStage: 'deepseek_compare' })?.detail, /双方原文/)
-  assert.match(precheckProgress({ status: 'running', progressStage: 'deepseek_summary' })?.detail, /11 项/)
+  assert.match(precheckProgress({ status: 'running', progressStage: 'deepseek_summary' })?.detail, /适用规则/)
 })
 
 test('耗时未满一分钟显示秒，达到一分钟后显示分钟和秒', () => {

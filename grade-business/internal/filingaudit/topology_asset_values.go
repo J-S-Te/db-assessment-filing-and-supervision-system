@@ -15,17 +15,19 @@ const topologyCountValue = `([0-9]{1,9}|[零〇一二两三四五六七八九十
 
 var (
 	topologyCountPrefix = regexp.MustCompile(`^` +
-		`(?:[\s:=()]+|图中|图示|图例|图上|正文|报告|说明|记载|显示|标注|可见|` +
+		`(?:[\s:=()]+|图中|图示|图例|图上|正文|报告|网络拓扑结构描述|网络拓扑描述|说明|记载|显示|标注|可见|` +
 		`部署在|部署于|位于|部署|装有|设有|配置|安装|设置|有|在|于)*`)
 	topologyCountZone = regexp.MustCompile(`^(dmz(?:区)?|` +
 		`[\p{Han}a-z0-9_-]{1,16}?(?:区域|分区|网段|机房|区))`)
 	topologyCountAfter = regexp.MustCompile(`^\s*(?:\(|数量\s*[:=]?|[:=]|共计|合计|总计|共|为|有)?\s*` +
 		topologyCountValue + `\s*\)?$`)
+	topologyCountMarked = regexp.MustCompile(`^\s*(?:\(|（)?\s*(?:数量\s*[:=]?|[×x*])\s*` +
+		`([0-9]{1,9}|[零〇一二两三四五六七八九十]{1,3})\s*\)?$`)
 	topologyCountBefore   = regexp.MustCompile(topologyCountValue + `\s*$`)
 	topologyCountNonExact = regexp.MustCompile(`[0-9][.,][0-9]|[~～<>≤≥+±]|每|各|分别|至少|至多|` +
 		`不少于|不超过|大于|小于|约|左右|以上|以下|若干|示意|计划|拟部署|预计`)
-	topologyCountQualifier  = regexp.MustCompile(`^(?:(?:主用|备用|核心|汇聚|接入|边界|出口|入口|主备))?$`)
 	topologyAssetIdentifier = regexp.MustCompile(`[a-z][a-z0-9_.-]*[0-9]`)
+	topologyCountQualifier  = regexp.MustCompile(`^(?:(?:主用|备用|核心|汇聚|接入|边界|出口|入口|主备))?$`)
 )
 
 type topologyAssetAmount struct {
@@ -39,8 +41,10 @@ type topologyAssetAmount struct {
 func verifyTopologyAssetCount(finding reviewFinding, refs []Evidence) reviewFinding {
 	image, diagram, imageOK := topologyAmountSide(refs, finding.Subject, "image")
 	text, prose, textOK := topologyAmountSide(refs, finding.Subject, "")
+	differentZones := image.zone != "" && text.zone != "" && image.zone != text.zone
+	differentUnits := image.unit != "" && text.unit != "" && image.unit != text.unit
 	if !imageOK || !textOK || diagram.materialKey() != prose.materialKey() ||
-		image.zone != text.zone || image.qualifier != text.qualifier || image.unit != text.unit {
+		differentZones || image.qualifier != text.qualifier || differentUnits {
 		subject := finding.Subject
 		if subject == "" {
 			subject = "设备资产"
@@ -55,14 +59,18 @@ func verifyTopologyAssetCount(finding reviewFinding, refs []Evidence) reviewFind
 		finding.Subject = device
 	}
 	finding.Place = image.zone
+	if finding.Place == "" {
+		finding.Place = diagram.Location
+	}
 	finding.Evidence = []Evidence{diagram, prose}
 	relation := "一致"
 	if image.count != text.count {
 		finding.Kind = "defect"
 		relation = "不一致"
 	}
-	finding.Text = fmt.Sprintf("%s%s的图文数量%s，图中为 %d %s，正文为 %d %s。",
-		image.zone, device, relation, image.count, image.unit, text.count, text.unit)
+	finding.Text = fmt.Sprintf("%s的图文数量%s，图中为 %s，正文为 %s。", device, relation,
+		strings.TrimSpace(fmt.Sprintf("%d %s", image.count, image.unit)),
+		strings.TrimSpace(fmt.Sprintf("%d %s", text.count, text.unit)))
 	return finding
 }
 
@@ -120,6 +128,9 @@ func topologyAmountFromQuote(quote, subject string) (topologyAssetAmount, bool) 
 func topologyAmountAtSubject(clause, name string, start int) (topologyAssetAmount, bool) {
 	before, after := clause[:start], clause[start+len(name):]
 	quantity := topologyCountAfter.FindStringSubmatch(after)
+	if marked := topologyCountMarked.FindStringSubmatch(after); quantity == nil && marked != nil {
+		quantity = []string{marked[0], marked[1], ""}
+	}
 	if quantity == nil && strings.TrimSpace(after) == "" {
 		if indexes := topologyCountBefore.FindStringSubmatchIndex(before); indexes != nil {
 			quantity = topologyCountBefore.FindStringSubmatch(before)
@@ -136,8 +147,7 @@ func topologyAmountAtSubject(clause, name string, start int) (topologyAssetAmoun
 		rest = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(rest), "内"), "的")
 	}
 	qualifier := topologyCountPrefix.ReplaceAllString(rest, "")
-	if !topologyCountQualifier.MatchString(qualifier) ||
-		zone == "" && qualifier == "" && !topologyAssetIdentifier.MatchString(name) {
+	if !topologyCountQualifier.MatchString(qualifier) {
 		return topologyAssetAmount{}, false
 	}
 	count, ok := topologyPrintedCount(quantity[1])

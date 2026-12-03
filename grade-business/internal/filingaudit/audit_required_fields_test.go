@@ -80,10 +80,10 @@ func TestRequiredFieldCoverageKeepsDataTableFactsSeparate(t *testing.T) {
 // 返回值 无。漏登记或把不同物理表的总数拼接为已核时失败。
 func TestRequiredFieldCoverageRegistersEntireMissingRows(t *testing.T) {
 	doc := Document{AttachmentID: "form-file", Kind: form, FileName: "备案表.docx", Lines: []Line{
-		{Text: "14 本次备案的定级对象数量 9", Location: "第 1 段", FormRow: &filingFormRow{Table: 1, Page: 1,
-			Cells: []filingFormCell{{Text: "14 本次备案的定级对象数量", Line: 0}, {Text: "9", Line: 0}}}},
-		{Text: "15 定级对象总数（含本次备案） 5", Location: "第 2 段", FormRow: &filingFormRow{Table: 1, Page: 2,
-			Cells: []filingFormCell{{Text: "15 定级对象总数（含本次备案）", Line: 1}, {Text: "5", Line: 1}}}},
+		{Text: "14 本次备案的定级对象数量 1", Location: "第 1 段", FormRow: &filingFormRow{Table: 1, Page: 1,
+			Cells: []filingFormCell{{Text: "14 本次备案的定级对象数量", Line: 0}, {Text: "1", Line: 0}}}},
+		{Text: "15 定级对象总数（含本次备案） 0", Location: "第 2 段", FormRow: &filingFormRow{Table: 1, Page: 2,
+			Cells: []filingFormCell{{Text: "15 定级对象总数（含本次备案）", Line: 1}, {Text: "0", Line: 1}}}},
 		{Text: "01 定级对象名称 示例系统", Location: "第 3 段", FormRow: &filingFormRow{Table: 2, Page: 3,
 			Cells: []filingFormCell{{Text: "01 定级对象名称", Line: 2}, {Text: "示例系统", Line: 2}}}},
 	}}
@@ -127,12 +127,12 @@ func TestRequiredFieldCoverageRegistersEntireMissingRows(t *testing.T) {
 // 返回值 无。原结构化事项、原文字待核或新缺陷的状态错误时失败。
 func TestRequiredFieldCoverageConfirmsOnlyProvenDefect(t *testing.T) {
 	doc := Document{AttachmentID: "form-file", Kind: form, FileName: "备案表.docx"}
-	checks := []Result{{RuleID: "system_and_unit", Status: "manual", Message: "人工复核旧的文字事项",
+	checks := []Result{{RuleID: UnitInformationRuleID, Status: "manual", Message: "人工复核旧的文字事项",
 		Evidence: []Evidence{doc.evidenceAt("第 1 段", "旧的文字事项")}, findings: []reviewFinding{
 			{Kind: "defect", Field: "unit", Text: "旧事项尚缺最终证明",
 				Evidence: []Evidence{doc.evidenceAt("第 2 段", "一处既有单位字段")}},
 		}}}
-	field := plannedFieldSubcheck(doc, "system_and_unit", "district_code", "区划代码", evaluation{
+	field := plannedFieldSubcheck(doc, UnitInformationRuleID, "district_code", "区划代码", evaluation{
 		Failed: []string{"区划代码位数有误"}, Evidence: []Evidence{doc.evidenceAt("第 3 段", "123")},
 	})
 	ApplyProvenFieldSubchecks(checks, []AuditSubcheck{field})

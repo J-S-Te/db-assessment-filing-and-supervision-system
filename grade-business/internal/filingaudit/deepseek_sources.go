@@ -47,6 +47,7 @@ func prepareAISources(doc Document) ([]preparedSource, bool) {
 // 参数 doc 为原件，group 为空时保留常规整件读取方式。
 // 返回值 本轮可引用的段落及范围内的字节截取标记。
 func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, bool) {
+	doc = suppressIndustryRemarkForModel(doc)
 	var sources, derived []preparedSource
 	remaining := 24 << 10
 	if group != nil {
@@ -102,7 +103,7 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 		if group != nil {
 			entry.Prompt.ID = "G" + strconv.Itoa(index+1)
 			related := grades[index] && group.id == "protection"
-			if doc.Kind == form && slices.Contains(group.rules, "system_and_unit") {
+			if doc.Kind == form && slices.Contains(group.rules, UnitInformationRuleID) {
 				related = related || strings.Contains(text, "行业") || selectedIndustry.MatchString(text)
 			}
 			if index > 0 && group.id != "business" && line.Matrix == nil && business[index] == "" {

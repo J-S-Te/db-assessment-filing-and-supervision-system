@@ -80,7 +80,7 @@ func TestCrossMaterialConflictRequiresBothOriginals(t *testing.T) {
 	reportSource := aiSource(2, docs[1], "第 1 段")
 	reportSource.Prompt.Text = "合成系统乙"
 	index := map[string]preparedSource{"FS1": formSource, "S2": reportSource}
-	claim := aiItem{RuleID: "system_and_unit", Status: "conflict", Message: "同一对象名称不一致",
+	claim := aiItem{RuleID: SystemInformationRuleID, Status: "conflict", Message: "同一对象名称不一致",
 		Evidence: []aiCitation{{"S2", "合成系统乙"}}}
 	check, err := checkedComparison(claim, index)
 	if err != nil || check.Status != "manual" || check.CrossMaterial {

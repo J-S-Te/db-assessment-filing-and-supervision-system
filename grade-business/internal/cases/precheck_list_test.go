@@ -94,7 +94,17 @@ func TestFilingListShowsManualIndustryOnlyForCurrentReview(t *testing.T) {
 	path := filingsURL + "?q=QA-AI-INDUSTRY"
 	rows := readResponse[itemResponse[recordRow]](t, requestJSON(handler, "GET", path, nil), 200).Items
 	if len(rows) != 1 || rows[0].IndustryStatus != "manual" || rows[0].IndustryType != "" {
-		t.Fatalf("当前预审的行业应显示待核实：%+v", rows)
+		t.Fatalf("拆分前的行业待核状态应保持可读：%+v", rows)
+	}
+	_, err = service.db.Exec(t.Context(), `UPDATE filing_prechecks
+		SET check_results='[{"ruleId":"unit_information","industry":{"status":"manual"}}]'
+		WHERE filing_id=$1 AND revision=0`, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows = readResponse[itemResponse[recordRow]](t, requestJSON(handler, "GET", path, nil), 200).Items
+	if len(rows) != 1 || rows[0].IndustryStatus != "manual" || rows[0].IndustryType != "" {
+		t.Fatalf("拆分后的单位信息行业项应显示待核实：%+v", rows)
 	}
 
 	postMaterial(t, handler, filingsURL+"/"+item.ID, "filing_form")

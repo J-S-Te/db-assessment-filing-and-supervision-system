@@ -161,7 +161,7 @@ func TestGroupedComparisonSplitsTimeout(t *testing.T) {
 	}
 	previousOther := other.Load()
 	checks, err := model.followupDocument(t.Context(), file, forms, Unit{}, store, progress)
-	if err != nil || len(checks) != 11 || broad.Load() != 1 || dated.Load() != 2 || other.Load() != previousOther {
+	if err != nil || len(checks) != len(Rules()) || broad.Load() != 1 || dated.Load() != 2 || other.Load() != previousOther {
 		t.Fatalf("只应继续日期核对：结果 %d，整组 %d，日期 %d，其他从 %d 到 %d，错误 %v",
 			len(checks), broad.Load(), dated.Load(), previousOther, other.Load(), err)
 	}
@@ -256,7 +256,8 @@ func TestAuditCoverageRecordsRuleExecution(t *testing.T) {
 	proof := []Evidence{{AttachmentID: "attachment", Location: "第 1 段", Quote: "实填原文"}}
 	results := []Result{
 		{RuleID: "object_number", Status: "pass", Evidence: proof},
-		{RuleID: "system_and_unit", Status: "fail", Evidence: proof},
+		{RuleID: SystemInformationRuleID, Status: "pass", Evidence: proof},
+		{RuleID: UnitInformationRuleID, Status: "fail", Evidence: proof},
 		{RuleID: "classification_date", Status: "manual", Message: invalidEvidenceMessage},
 		{RuleID: "seals", Status: "manual", Message: incompleteSummaryMessage},
 	}
@@ -268,11 +269,11 @@ func TestAuditCoverageRecordsRuleExecution(t *testing.T) {
 	var published struct {
 		RuleExecutions []struct{ RuleID, Status string }
 	}
-	if err := json.Unmarshal(raw, &published); err != nil || len(published.RuleExecutions) != 11 {
-		t.Fatalf("发布结果应列出全部 11 项，实际 %s，%v", raw, err)
+	if err := json.Unmarshal(raw, &published); err != nil || len(published.RuleExecutions) != len(Rules()) {
+		t.Fatalf("发布结果应列出全部规则，实际 %s，%v", raw, err)
 	}
 	for ruleID, want := range map[string]string{
-		"object_number": "checked", "system_and_unit": "issue_found",
+		"object_number": "checked", SystemInformationRuleID: "checked", UnitInformationRuleID: "issue_found",
 		"classification_date": "insufficient_evidence", "seals": "execution_failed",
 	} {
 		if !slices.ContainsFunc(published.RuleExecutions, func(item struct{ RuleID, Status string }) bool {

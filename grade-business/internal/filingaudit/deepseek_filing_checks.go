@@ -8,11 +8,123 @@ import (
 const filingCoverDatesField = "filing_cover_dates"
 
 var filingFactFields = map[string]struct{ rule, success string }{
-	"district_code":               {"system_and_unit", "备案表行政区划代码位数符合要求。"},
-	"filing_affiliation":          {"system_and_unit", "备案表隶属关系恰好勾选一项。"},
+	"district_code":               {UnitInformationRuleID, "备案表行政区划代码位数符合要求。"},
+	"filing_affiliation":          {UnitInformationRuleID, "备案表隶属关系恰好勾选一项。"},
 	"filing_form_dates":           {"classification_date", "备案表定级时间与填表日期为同一天。"},
 	filingDataCaptionField:        {"carried_data", "已按各张表六的原件顺序核对标题编号。"},
 	"responsibility_contact_name": {"responsible_person", "表一 08 联系人与报告 R05 直接负责的主管人员姓名一致。"},
+}
+
+// identityProseRule 用途 识别明确只涉及系统名称、单位信息或日期的单条审核意见。
+// 参数 text 为模型的一条说明或发现。
+// 返回值 只涉及一个范围时返回负责规则，混合或通用说明保留原有判定。
+func identityProseRule(text string) string {
+	plain := comparable(text)
+	system := containsOne(plain, []string{"系统名称", "定级对象名称", "网络名称"})
+	unit := containsOne(plain, []string{"统一社会信用代码", "信用代码", "单位名录", "单位名称", "单位全称",
+		"行政区划代码", "隶属关系", "单位属地", "单位所在地", "单位类型", "行业类别"})
+	date := containsOne(plain, []string{"定级时间", "定级日期", "填表日期", "投入运行日期", "投运日期"})
+	switch {
+	case system && !unit && !date:
+		return SystemInformationRuleID
+	case unit && !system && !date:
+		return UnitInformationRuleID
+	case date && !system && !unit:
+		return "classification_date"
+	default:
+		return ""
+	}
+}
+
+// guardIdentityMessage 用途 移除系统名称、单位信息与日期规则串入的独立意见。
+// 参数 result 为已经校验过原文和结构化发现的模型结论。
+// 返回值 仅保留本规则意见，剔除唯一缺陷后证据不足时降为待核。
+func guardIdentityMessage(result Result) Result {
+	if result.RuleID != SystemInformationRuleID && result.RuleID != UnitInformationRuleID && result.RuleID != "classification_date" {
+		return result
+	}
+	message, removed, hasFailure := scopeIdentityText(result.RuleID, result.Message)
+	if !removed {
+		return result
+	}
+	result.Message = message
+	if slices.ContainsFunc(result.findings, func(finding reviewFinding) bool {
+		return finding.Kind == "defect" || finding.Kind == "cross_defect"
+	}) {
+		hasFailure = true
+	}
+	if result.Status == "fail" && !hasFailure {
+		result.Status, result.CrossMaterial = "manual", false
+	}
+	if result.Message == "" {
+		result.Status, result.Message = "manual", invalidEvidenceMessage
+	}
+	return result
+}
+
+// scopeIdentityText 用途 从可分开的模型说明中删除属于其他审核项的分句。
+// 参数 rule 为当前规则，text 为模型审核说明或逐项发现。
+// 返回值 清理后的说明、是否移除了内容和本规则是否仍有明确缺陷。
+func scopeIdentityText(rule, text string) (string, bool, bool) {
+	lines := strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；;\n", r) })
+	var kept []string
+	var removed, hasFailure bool
+	for _, line := range lines {
+		sentence, removedClause, failed := scopeIdentitySentence(rule, line)
+		removed = removed || removedClause
+		hasFailure = hasFailure || failed
+		if sentence != "" {
+			kept = append(kept, sentence+"。")
+		}
+	}
+	if !removed {
+		return text, false, hasFailure
+	}
+	return strings.Join(kept, "\n"), true, hasFailure
+}
+
+// scopeIdentitySentence 用途 按逗号区分明确字段及其所属的连续说明。
+// 参数 rule 为当前规则，line 为单条原始审核意见。
+// 返回值 保留的分句、是否移除其他规则的说明、是否留有本规则的明确缺陷。
+func scopeIdentitySentence(rule, line string) (string, bool, bool) {
+	line = strings.TrimSpace(line)
+	var clauses []string
+	var owner string
+	var removed, hasFailure bool
+	for _, clause := range strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune("，,", r) }) {
+		clause = strings.TrimSpace(clause)
+		if category := identityProseRule(clause); category != "" {
+			owner = category
+		}
+		if owner != "" && owner != rule {
+			removed = true
+			continue
+		}
+		if removed && len(clauses) == 0 {
+			clause = trimIdentityClauseConnector(clause)
+		}
+		clauses = append(clauses, clause)
+		if owner == rule && !protectionPendingLine(clause) && !skipIssueLine(clause) &&
+			containsOne(clause, []string{"不一致", "不符合", "不通过", "不匹配", "缺陷", "未填写", "缺失", "错误", "漏选", "多选", "冲突"}) {
+			hasFailure = true
+		}
+	}
+	if !removed {
+		return line, false, hasFailure
+	}
+	return strings.Join(clauses, "，"), true, hasFailure
+}
+
+// trimIdentityClauseConnector 用途 移除已删除前句后失去衔接对象的转折词。
+// 参数 clause 为仍待展示的第一个分句。
+// 返回值 可独立阅读的分句。
+func trimIdentityClauseConnector(clause string) string {
+	for _, connector := range []string{"但是", "不过", "然而", "而且", "同时", "但", "而", "且", "却"} {
+		if trimmed, ok := strings.CutPrefix(clause, connector); ok {
+			return strings.TrimSpace(trimmed)
+		}
+	}
+	return clause
 }
 
 // verifyFilingFact 用途 以表单规则和原件实填值校正单字段结论。
@@ -29,7 +141,7 @@ func verifyFilingFact(rule string, finding reviewFinding, index map[string]prepa
 	if field == filingDataCaptionField {
 		finding.Field = field
 	}
-	if rule == "system_and_unit" && (field == reportConclusionNameField || finding.Field == reportConclusionNameField) {
+	if rule == SystemInformationRuleID && (field == reportConclusionNameField || finding.Field == reportConclusionNameField) {
 		return verifyReportConclusionName(finding, index)
 	}
 	spec := filingFactFields[finding.Field]
@@ -141,11 +253,14 @@ func supportsFilingFact(field string, actual, cited []Evidence) bool {
 // 参数 rule、line 为审核项及该条结论。
 // 返回值 对应字段标识，其他检查的结论原样保留。
 func reviewFilingField(rule, line string) string {
+	if rule == "business_description" && claimsInterconnectionConflict(line) {
+		return interconnectionConsistencyField
+	}
 	if field := filingDetailReviewGroup(filingDetailReviewFields(rule, line)); field != "" {
 		return field
 	}
 	switch rule {
-	case "system_and_unit":
+	case UnitInformationRuleID:
 		text := comparable(line)
 		if containsOne(text, labels["district_code"]) ||
 			strings.Contains(text, "表一05") && containsOne(text, []string{"四位", "六位", "位数"}) ||
@@ -155,6 +270,7 @@ func reviewFilingField(rule, line string) string {
 		if strings.Contains(line, "隶属关系") {
 			return "filing_affiliation"
 		}
+	case SystemInformationRuleID:
 		if claimsReportConclusionName(line) {
 			return reportConclusionNameField
 		}
@@ -171,16 +287,6 @@ func reviewFilingField(rule, line string) string {
 		if strings.Contains(line, "姓名") && strings.Contains(line, "联系") &&
 			(strings.Contains(line, "R05") || strings.Contains(line, "主管人员")) {
 			return "responsibility_contact_name"
-		}
-	case "business_description":
-		if strings.Contains(line, "服务对象") {
-			if containsOne(line, []string{"报告", "R03", "R10"}) &&
-				containsOne(line, []string{"不一致", "排除", "冲突"}) {
-				return serviceAudienceComparisonField
-			}
-			if containsOne(line, []string{"勾选", "两者均包括"}) {
-				return filingServiceAudienceField
-			}
 		}
 	case "filing_certificate":
 		if field := cloudImageClaim(line); field != "" {

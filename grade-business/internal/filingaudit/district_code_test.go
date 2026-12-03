@@ -31,11 +31,11 @@ func TestFilingDistrictCodeDigitCount(t *testing.T) {
 			}
 			docs := []Document{formDoc, auditFixture(report, "定级报告.docx", "单位名称：合成测试单位", "系统名称：合成系统")}
 			unit := Unit{Name: "合成测试单位", Code: "913308020000000001", District: "柯城区"}
-			local := Evaluate(docs, unit, time.Time{})[1]
-			if local.RuleID != "system_and_unit" || local.Status != item.status || !strings.Contains(local.Message, item.message) {
+			local := filingRuleResult(t, Evaluate(docs, unit, time.Time{}), UnitInformationRuleID)
+			if local.RuleID != UnitInformationRuleID || local.Status != item.status || !strings.Contains(local.Message, item.message) {
 				t.Errorf("本地审核得到 %s %q，预期 %s %q", local.Status, local.Message, item.status, item.message)
 			}
-			final := confirmedSummaryFindings([]reviewedDocument{{doc: formDoc}})["system_and_unit"]
+			final := confirmedSummaryFindings([]reviewedDocument{{doc: formDoc}})[UnitInformationRuleID]
 			if item.status == "fail" {
 				if final.Status != "fail" || !strings.Contains(final.Message, item.message) ||
 					!slices.ContainsFunc(final.Evidence, func(ref Evidence) bool {

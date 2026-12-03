@@ -20,7 +20,7 @@ func TestSummaryReusesVerifiedFindings(t *testing.T) {
 		needsAI bool
 	}{
 		{name: "直接复用已证实的主管人员冲突"},
-		{name: "专家意见仍进入主管人员核对", expert: true, needsAI: true},
+		{name: "暂停的专家意见不触发主管人员补审", expert: true},
 		{name: "单份备案表包含多个对象时继续核对", multi: true, needsAI: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -81,9 +81,15 @@ func TestSummaryReusesVerifiedFindings(t *testing.T) {
 			model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
 			model.endpoint = server.URL
 			got, err := model.summarizeReviews(t.Context(), files, Unit{}, nil)
-			if err != nil || len(got) != 11 || got[4].Status != "fail" || len(got[4].Evidence) != 2 ||
-				got[2].Status != "fail" || len(got[2].Evidence) != 2 || !strings.Contains(got[2].Message, "投入运行时间") ||
-				got[7].Status != "pass" || got[7].Evidence[0].Quote != "系统提供工单受理服务" {
+			byRule := make(map[string]Result, len(got))
+			for _, result := range got {
+				byRule[result.RuleID] = result
+			}
+			person, dates, business := byRule["responsible_person"], byRule["classification_date"], byRule["business_description"]
+			if err != nil || len(got) != len(Rules()) || person.Status != "fail" || len(person.Evidence) != 2 ||
+				dates.Status != "fail" || len(dates.Evidence) != 2 || !strings.Contains(dates.Message, "投入运行时间") ||
+				business.Status != "pass" || len(business.Evidence) == 0 ||
+				business.Evidence[0].Quote != "系统提供工单受理服务" {
 				t.Fatalf("终审未保留原始缺陷、待核事项及按编号引用的依据，结果 %+v，错误 %v", got, err)
 			}
 		})

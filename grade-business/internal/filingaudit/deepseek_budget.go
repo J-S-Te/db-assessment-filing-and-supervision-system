@@ -10,7 +10,7 @@ const legacyReportOutputTokens = 24 << 10
 const wideWindowOutputTokens = 20 << 10
 const wideFormEvidenceOutputTokens = 24 << 10
 const objectOrDateOutputTokens = 8 << 10
-const systemAndUnitOutputTokens = 12 << 10
+const identityFieldOutputTokens = 12 << 10
 
 const conciseOutputPrompt = "保留要求的完整 JSON 和规则项，理由只写结论、关键依据与待复核事项。证据只引用必要短句，省略重复说明。"
 
@@ -30,7 +30,7 @@ func (d *DeepSeek) reasoningForRules(stage string, rules []Rule) string {
 			if stage != ReviewingMaterials {
 				tier = max(tier, 1)
 			}
-		case "system_and_unit", "responsible_entity":
+		case SystemInformationRuleID, UnitInformationRuleID, "responsible_entity":
 			tier = max(tier, 1)
 		default:
 			tier = max(tier, 2)
@@ -80,9 +80,9 @@ func (d *DeepSeek) initialRuleOutput(phase string, rules []Rule, instructions st
 	switch rules[0].ID {
 	case "object_number", "classification_date":
 		limit = objectOrDateOutputTokens
-	case "system_and_unit":
-		// 名录是明确输入，名称、区划和单位角色仍可能各有独立引文。
-		limit = systemAndUnitOutputTokens
+	case SystemInformationRuleID, UnitInformationRuleID:
+		// 对象名称、名录字段和同角色名称分别需要独立引文。
+		limit = identityFieldOutputTokens
 	default:
 		return instructions, budget
 	}

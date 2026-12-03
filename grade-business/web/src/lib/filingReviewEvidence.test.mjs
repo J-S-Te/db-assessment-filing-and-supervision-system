@@ -121,6 +121,27 @@ test('备案表的表三和表六缺项在当前附件批注中可见', () => {
     ['responsible_person', 'carried_data'])
 })
 
+test('系统信息和单位信息按各自规则显示状态及原文，也保留适用的待审项', () => {
+  const form = { id: 'form', fileName: '备案表.docx', kind: 'filing_form' }
+  const report = { id: 'report', fileName: '定级报告.docx', kind: 'classification_report' }
+  const systemRule = { ruleId: 'system_information', title: '系统信息' }
+  const unitRule = { ruleId: 'unit_information', title: '单位信息' }
+  const items = [systemRule, unitRule]
+  for (const attachment of [form, report]) {
+    assert.deepEqual(reviewRows(items, new Map(), attachment).map(row => row.item), items)
+  }
+  const reportName = { attachmentId: report.id, fileName: report.fileName, location: '第 6 段', quote: '系统名称：合成系统' }
+  const formCredit = { attachmentId: form.id, fileName: form.fileName, location: '第 9 段', quote: '社会信用代码：合成代码' }
+  const checks = new Map([
+    [systemRule.ruleId, { status: 'pass', evidence: [reportName] }],
+    [unitRule.ruleId, { status: 'fail', evidence: [formCredit] }],
+  ])
+  assert.deepEqual(reviewRows(items, checks, report).map(row => [row.item, row.check.status, row.citations[0].evidence]),
+    [[systemRule, 'pass', reportName]])
+  assert.deepEqual(reviewRows(items, checks, form).map(row => [row.item, row.check.status, row.citations[0].evidence]),
+    [[unitRule, 'fail', formCredit]])
+})
+
 test('旧版专家意见附件不生成适用规则批注', () => {
   const attachment = { id: 'legacy', fileName: '历史专家意见表.docx', kind: 'expert_opinion' }
   const items = [{ ruleId: 'classification_date' }, { ruleId: 'responsible_person' }]

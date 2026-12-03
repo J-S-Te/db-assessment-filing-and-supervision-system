@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-const identityRuleID = "system_and_unit"
-
 type identityFieldSpec struct {
 	field, number, key, title string
 }
@@ -39,6 +37,9 @@ func planIdentitySubchecks(docs []Document, unit Unit) []AuditSubcheck {
 	var plan []AuditSubcheck
 	pairedReports := make(map[materialKey]bool)
 	for _, doc := range forms {
+		if item, found := industrySelectionSubcheck(doc); found {
+			plan = append(plan, item)
+		}
 		if !identityWordMaterial(doc) {
 			continue
 		}
@@ -46,7 +47,7 @@ func planIdentitySubchecks(docs []Document, unit Unit) []AuditSubcheck {
 		if recognized {
 			for _, spec := range identityFieldSpecs {
 				outcome := evaluateIdentityField(doc, spec, unit)
-				plan = append(plan, plannedFieldSubcheck(doc, identityRuleID, spec.key, spec.title, outcome))
+				plan = append(plan, plannedFieldSubcheck(doc, UnitInformationRuleID, spec.key, spec.title, outcome))
 			}
 		}
 		// 先按同批所有已分类原件配对，避免筛掉 PDF 或不可读原件后出现伪一一对应。
@@ -327,7 +328,7 @@ func identityNameSubcheck(formDoc, reportDoc Document) AuditSubcheck {
 	if len(names) != 1 || len(reportNames) != 1 ||
 		names[0].source.Location == "" || reportNames[0].source.Location == "" {
 		outcome.Manual = append(outcome.Manual, "缺少可定位且属于同一对象的备案表表二 01 或定级报告 R14 实填名称")
-		return plannedFieldSubcheck(scope, identityRuleID, reportConclusionNameField, title, outcome)
+		return plannedFieldSubcheck(scope, SystemInformationRuleID, reportConclusionNameField, title, outcome)
 	}
 	finding := reviewFinding{
 		Kind: "checked", Field: reportConclusionNameField, Code: "R14", Place: "R14 结论表",
@@ -344,5 +345,5 @@ func identityNameSubcheck(formDoc, reportDoc Document) AuditSubcheck {
 	default:
 		outcome.Manual = append(outcome.Manual, finding.Text)
 	}
-	return plannedFieldSubcheck(scope, identityRuleID, reportConclusionNameField, title, outcome)
+	return plannedFieldSubcheck(scope, SystemInformationRuleID, reportConclusionNameField, title, outcome)
 }

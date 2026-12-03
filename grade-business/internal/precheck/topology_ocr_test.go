@@ -68,7 +68,7 @@ func assertTopologyLabels(t *testing.T, checks []filingaudit.Result, attachment,
 	}
 	check := checks[index]
 	if check.Status != "manual" || check.TopologyStatus != "pending" ||
-		!strings.Contains(check.Message, "设备连线和边界") {
+		!strings.Contains(check.Message, "资产名称和数量") || strings.Contains(check.Message, "连线和边界") {
 		t.Fatalf("本机文字不得把未核验的拓扑判为通过：%+v", check)
 	}
 	if !slices.ContainsFunc(check.Evidence, func(item filingaudit.Evidence) bool {

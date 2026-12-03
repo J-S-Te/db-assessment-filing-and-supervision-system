@@ -149,7 +149,7 @@ func assertQueuedResult(t *testing.T, service *Service, id, source string) Job {
 		t.Fatal(err)
 	}
 	complete, err := service.Get(t.Context(), id, job.ID)
-	if err != nil || complete.Status != "succeeded" || complete.Source != source || len(complete.Checks) != 11 {
+	if err != nil || complete.Status != "succeeded" || complete.Source != source || len(complete.Checks) != len(filingaudit.Rules()) {
 		t.Fatalf("预期 succeeded/%s，得到 %s/%s，错误 %v", source, complete.Status, complete.Source, err)
 	}
 	return complete

@@ -45,7 +45,7 @@ func (s *Service) registerMaterialReviews(mux *http.ServeMux) {
 	mux.HandleFunc("PUT "+materialReviewPath+"/{ruleId}", s.putMaterialReview)
 }
 
-// listMaterialReviews 返回当前有权备案的规则目录及对应材料版本的最新意见。
+// listMaterialReviews 用途 返回当前规则的最新意见和同材料版本的历史合并意见。
 // 参数 w、r 为响应和携带备案标识的请求。
 // 返回值 无。
 func (s *Service) listMaterialReviews(w http.ResponseWriter, r *http.Request) {
@@ -61,14 +61,16 @@ func (s *Service) listMaterialReviews(w http.ResponseWriter, r *http.Request) {
 		respondError(w, err)
 		return
 	}
-	items := make([]materialReviewItem, 0, 11)
-	for _, rule := range filingaudit.Rules() {
+	rules := filingaudit.Rules()
+	items := make([]materialReviewItem, 0, len(rules))
+	for _, rule := range rules {
 		items = append(items, materialReviewItem{Rule: rule, Review: reviews[rule.ID]})
 	}
 	httpx.JSON(w, http.StatusOK, struct {
-		MaterialRevision int64                `json:"materialRevision"`
-		Items            []materialReviewItem `json:"items"`
-	}{revision, items})
+		MaterialRevision     int64                `json:"materialRevision"`
+		Items                []materialReviewItem `json:"items"`
+		LegacyIdentityReview *materialReview      `json:"legacyIdentityReview,omitempty"`
+	}{revision, items, reviews[filingaudit.LegacyIdentityRuleID]})
 }
 
 // materialReviews 读取已鉴权且指定版本的各项最后一次人工审核。

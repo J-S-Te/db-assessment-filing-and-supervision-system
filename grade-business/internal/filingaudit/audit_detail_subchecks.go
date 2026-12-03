@@ -8,10 +8,6 @@ import (
 
 const selectedFilingOptionPrefix = `^[☑☒✓✔√]\s*[0-9０-９]{1,2}\s*`
 
-var filingCrossRegionOption = regexp.MustCompile(selectedFilingOptionPrefix +
-	`跨(省(?:级行政区)?|地[（(]?市[）)]?)(.*)`)
-var filingCrossRegionCount = regexp.MustCompile(`^\s*[（(：:]?\s*(?:共|涉及)?\s*` +
-	`([0-9０-９]+)\s*(?:个\s*)?(省(?:级行政区)?|地[（(]?市[）)]?|市)`)
 var filingNamedInterconnection = regexp.MustCompile(selectedFilingOptionPrefix +
 	`(?:与[^（(：:]*?(?:连接|互联|联网)|其他(?:情形)?)`)
 var filingInterconnectionNameLabel = regexp.MustCompile(
@@ -37,6 +33,9 @@ func planFilingDetailSubchecks(docs []Document) []AuditSubcheck {
 			continue
 		}
 		tables := filingSubcheckTables(doc, 2, 6)
+		if !slices.ContainsFunc(tables, func(group filingSubcheckRows) bool { return group.table.number == 2 }) {
+			plan = append(plan, planLegacyFilingServiceSubchecks(doc)...)
+		}
 		if len(tables) == 0 {
 			continue
 		}
@@ -47,6 +46,27 @@ func planFilingDetailSubchecks(docs []Document) []AuditSubcheck {
 		for _, group := range tables {
 			plan = append(plan, planDetailTableSubchecks(doc, group, texts)...)
 		}
+	}
+	return plan
+}
+
+// planLegacyFilingServiceSubchecks 用途 为文字层可定位的旧版表二登记两项填写回执。
+// 参数 doc 为没有可用表二格坐标的原件。
+// 返回值 地理服务范围与服务对象的独立核验状态和原件出处。
+func planLegacyFilingServiceSubchecks(doc Document) []AuditSubcheck {
+	lines := legacyServiceTable(doc)
+	if len(lines) == 0 {
+		return nil
+	}
+	var plan []AuditSubcheck
+	for _, spec := range filingDetailLabels {
+		if spec.field != filingServiceScopeField && spec.field != filingServiceAudienceField {
+			continue
+		}
+		outcome := legacyFilingServiceOutcome(doc, spec)
+		check := plannedFieldSubcheck(doc, "business_description", spec.field, spec.name+"实填核对", outcome)
+		setFieldOccurrence(&check, doc, lines[0].Location)
+		plan = append(plan, check)
 	}
 	return plan
 }
@@ -88,7 +108,13 @@ func planDetailTableSubchecks(doc Document, group filingSubcheckRows, texts map[
 		if spec.table != group.table.number {
 			continue
 		}
-		outcome := detailFieldOutcome(spec.field, facts[spec.field], texts)
+		var outcome evaluation
+		switch spec.field {
+		case filingServiceScopeField, filingServiceAudienceField:
+			outcome = filingServicePresenceOutcome(doc, group.rows, spec.field)
+		default:
+			outcome = detailFieldOutcome(spec.field, facts[spec.field], texts)
+		}
 		check := plannedFieldSubcheck(doc, rule, spec.field, spec.name+"实填核对", outcome)
 		check.ScopeKey = fieldSubcheckScope(doc, group.first)
 		location := detailSubcheckLocation(doc, group, spec.labels)
@@ -121,39 +147,31 @@ func detailFieldOutcome(field string, facts []value, texts map[string]string) ev
 		hasDestination = hasDestination || strings.HasPrefix(item.text, "数据流出单位 ")
 	}
 	if len(outcome.Evidence) > 0 && field == filingInternalFlowField && !(hasSource && hasDestination) {
-		outcome.Manual = append(outcome.Manual, "请核对同一表六的数据来源和流出实填")
+		direction := "数据流出单位"
+		if !hasSource {
+			direction = "数据来源单位"
+		}
+		outcome.Manual = append(outcome.Manual, "请核对同一表六的"+direction+"是否属于本单位以外的主体")
 	}
 	return outcome
 }
 
-// detailSelectionPending 用途 核对实际选中项触发的跨区数量或互联名称。
+// detailSelectionPending 用途 核对实际选中的网络互联选项是否填写实际名称。
 // 参数 field 为备案表字段，selected 为当前值格中单个已勾选项的实填原文。
 // 返回值 条件取证未齐时的复核说明，条件不适用或已有实际填报时为空。
 func detailSelectionPending(field, selected string) string {
-	switch field {
-	case filingServiceScopeField:
-		region := filingCrossRegionOption.FindStringSubmatch(selected)
-		if region == nil {
-			return ""
-		}
-		count := filingCrossRegionCount.FindStringSubmatch(region[2])
-		province := strings.Contains(region[1], "省")
-		if count != nil && province == strings.Contains(count[2], "省") &&
-			strings.Trim(objectNumberDigits(count[1]), "0") != "" {
-			return ""
-		}
-		return "请核对所选跨" + region[1] + "服务范围填报的数量"
-	case filingInterconnectionField:
-		label := filingNamedInterconnection.FindStringIndex(selected)
-		if label == nil {
-			return ""
-		}
-		const separators = " \t　（）():：_＿—-"
-		name := strings.Trim(selected[label[1]:], separators)
-		name = strings.Trim(filingInterconnectionNameLabel.ReplaceAllString(name, ""), separators)
-		if !filled(name) {
-			return "请核对所选网络互联项的实际名称或其他情况说明"
-		}
+	if field != filingInterconnectionField {
+		return ""
+	}
+	label := filingNamedInterconnection.FindStringIndex(selected)
+	if label == nil {
+		return ""
+	}
+	const separators = " \t　（）():：_＿—-"
+	name := strings.Trim(selected[label[1]:], separators)
+	name = strings.Trim(filingInterconnectionNameLabel.ReplaceAllString(name, ""), separators)
+	if !filled(name) {
+		return "请核对所选网络互联项的实际名称或其他情况说明"
 	}
 	return ""
 }

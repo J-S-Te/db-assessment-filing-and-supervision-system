@@ -8,14 +8,23 @@ import (
 )
 
 const topologyAssetComparisonPrompt = `
-【定级报告拓扑设备图文对照】
-在 items.assets.findings 按设备或图例明确的同类设备组逐项填写。code 用 R02，subject 填可辨设备名称或实际类别，place 填图中位置。
-field 使用 topology_asset_identity、topology_asset_count 或 topology_asset_location。图、文引文中都要带有 subject 指定的实际设备名称或类别。双方同口径内容一致写 checked，有明确差异写 defect。
-用 topology_asset_identity 分别核对同一设备的简称和型号，用 topology_asset_location 核对所属区域。每个字段确认一致或有差异时，都要引用原图观察和网络拓扑描述中各自的实际值。
-标为“本机 OCR 标签（仅供待核）”的内容只用于定位候选设备和待核字段。只有 OCR 或原图未辨明实际字段值时按 pending 列出，可引用本机标签的原图位置。分开的标签不能推断连线、边界或设备归属。
-图例未给出台数、设备只局部可辨或一侧没有实填记载时，在对应设备及字段单列 pending，保留已经核实的其他字段。引用设备组真实标注，图标个数不能当作台数。
-核对数量时，两侧逐字引文均须包含设备标识或同类设备组名称、其明确分区以及实际数量和单位。明确设备编号无分区时仍可引用该编号及实数。
+【定级报告拓扑资产图文对照】
+` + topologyAssetReviewRule + `
+在 items.assets.findings 按实际资产或图例明确标注的资产组逐项填写。code 用 R02，subject 填可辨的资产名称或双方共有的稳定编号，place 仅作图中位置。
+field 只使用 topology_asset_identity 和 topology_asset_count。报告引用限同一份报告的网络拓扑相关描述。
+比对名称时，分别记录图和正文实填资产名。名称有差异时须引用双方共有的资产编号，并额外返回 diagramAssetName 和 descriptionAssetName，分别填写图和正文原文中的名称。
+数量逐项引用该资产名称或编号以及实际数量。写清图中与正文各多少。分区仅在需要辨别是否为同一设备组时用作上下文。
+双方同口径内容一致写 checked，有明确且可定位的差异写 defect。证据不足时逐项写 pending，并保留已核项目。
 `
+
+const topologyAssetIdentityField = "topology_asset_identity"
+
+// isTopologyAssetComparisonField 用途 确认发现属于当前图文资产的名称或数量核对。
+// 参数 field 为结构化发现的字段标识。
+// 返回值 名称或数量使用的正式字段时为真。
+func isTopologyAssetComparisonField(field string) bool {
+	return field == topologyAssetIdentityField || field == topologyAssetCountField
+}
 
 // topologyAssetTextSources 用途 为同一报告的图文核对保留可定位的 R02 设备描述。
 // 参数 doc 为来源报告，ordinal 为新证据编号的起点。
@@ -131,44 +140,130 @@ func pairedTopologyAssetEvidence(evidence []Evidence, subject string) []Evidence
 	return topologyComparisonEvidence(refs)
 }
 
-// guardTopologyAssetResult 用途 对模型的逐设备资产结论统一应用真实图文双证要求。
-// 参数 item 为通用门禁验证过的规则级结论和逐项引用。
-// 返回值 保留证实的逐项双证，不能证实的结论降为待核。
+// guardTopologyAssetResult 用途 核对资产名称和数量引文，并忽略不属于本轮拓扑范围的判断。
+// 参数 item 为通用门禁验证过的规则结论和逐项引用。
+// 返回值 只发布证据可复核的图文结论和本规则的其他独立结论。
 func guardTopologyAssetResult(item Result) Result {
 	if item.RuleID != "assets" {
 		return item
 	}
+	item = restrictTopologyAssetScope(item)
 	var adjustments []filingAdjustment
 	for i, finding := range item.findings {
-		if !strings.HasPrefix(finding.Field, "topology_asset_") ||
+		if !isTopologyAssetComparisonField(finding.Field) ||
 			!slices.Contains([]string{"checked", "defect", "cross_defect"}, finding.Kind) {
 			continue
 		}
+		original := finding.Text
 		refs := pairedTopologyAssetEvidence(finding.Evidence, finding.Subject)
 		if finding.Field == topologyAssetCountField {
-			original := finding.Text
 			finding = verifyTopologyAssetCount(finding, refs)
-			item.findings[i] = finding
-			item.Evidence = appendUniqueTopologyEvidence(item.Evidence, finding.Evidence...)
-			adjustments = append(adjustments, filingAdjustment{original, finding})
-			continue
+		} else {
+			finding = verifyTopologyAssetName(finding, refs)
 		}
-		if len(refs) > 0 && !slices.ContainsFunc(finding.Evidence, isTopologyOCRHint) {
-			item.findings[i].Evidence = refs
-			item.Evidence = appendUniqueTopologyEvidence(item.Evidence, refs...)
-			continue
-		}
-		original := finding.Text
-		subject := finding.Subject
-		if subject == "" {
-			subject = "设备资产"
-		}
-		finding.Kind = "pending"
-		finding.Text = subject + "的图文对应缺少同一报告的可定位原图或设备描述，需复核。"
 		item.findings[i] = finding
-		adjustments = append(adjustments, filingAdjustment{original, finding})
+		item.Evidence = appendUniqueTopologyEvidence(item.Evidence, finding.Evidence...)
+		if finding.Field == topologyAssetCountField || finding.Kind == "pending" || finding.Text != original {
+			adjustments = append(adjustments, filingAdjustment{original, finding})
+		}
 	}
 	return reconcileTopologyAssetClaims(item, adjustments)
+}
+
+// verifyTopologyAssetName 用途 用原图和正文分别验证原文资产名，核对名称差异时要求双方共用标识。
+// 参数 finding 为候选名称结论，refs 为带共同设备标识的双侧原件引用。
+// 返回值 可复核的同名、异名或待核事项。
+func verifyTopologyAssetName(finding reviewFinding, refs []Evidence) reviewFinding {
+	imageName, textName := strings.TrimSpace(finding.DiagramAssetName), strings.TrimSpace(finding.DescriptionAssetName)
+	if len(refs) > 0 && !slices.ContainsFunc(finding.Evidence, isTopologyOCRHint) {
+		if imageName == "" && textName == "" && finding.Kind == "checked" {
+			finding.Evidence = refs
+			return finding
+		}
+		names := []string{imageName, textName}
+		var cited []Evidence
+		for index, kind := range []string{"image", ""} {
+			name := names[index]
+			at := slices.IndexFunc(refs, func(ref Evidence) bool {
+				return name != "" && ref.Kind == kind && containsTopologyAssetSubject(ref.Quote, name)
+			})
+			if at >= 0 {
+				cited = append(cited, refs[at])
+			}
+		}
+		paired := topologyComparisonEvidence(cited)
+		if len(paired) == 2 {
+			finding.Kind, finding.Source, finding.Evidence = "checked", "local_rules", paired
+			relation := "一致"
+			if comparable(imageName) != comparable(textName) {
+				finding.Kind, relation = "defect", "不一致"
+			}
+			if finding.Place == "" {
+				finding.Place = cited[0].Location
+			}
+			finding.Text = "资产 " + finding.Subject + " 的名称" + relation + "，图中为「" +
+				imageName + "」，正文为「" + textName + "」。"
+			return finding
+		}
+	}
+	finding.Kind = "pending"
+	subject := finding.Subject
+	if subject == "" {
+		subject = "资产"
+	}
+	finding.Text = subject + "缺少可定位的原图资产名称或正文名称，需复核。"
+	return finding
+}
+
+// restrictTopologyAssetScope 用途 过滤模型沿用旧 R02-02 至 R02-07 范围的判断。
+// 参数 item 为待合并的被测对象资产规则结论。
+// 返回值 其余独立资产结论及其原有证据。
+func restrictTopologyAssetScope(item Result) Result {
+	previous := len(item.findings)
+	item.findings = slices.DeleteFunc(slices.Clone(item.findings), func(finding reviewFinding) bool {
+		if isTopologyAssetComparisonField(finding.Field) || finding.Code == "R02-08" {
+			return false
+		}
+		if strings.HasPrefix(finding.Field, "topology_asset_") {
+			return true
+		}
+		return topologyScopeOutsideNamesAndCounts(finding.Text)
+	})
+	var retained []string
+	var removed bool
+	for _, line := range protectionMessageLines(item.Message) {
+		if topologyScopeOutsideNamesAndCounts(line) {
+			removed = true
+		} else {
+			retained = append(retained, line)
+		}
+	}
+	if removed || previous != len(item.findings) {
+		item.Message = strings.Join(retained, "\n")
+		if item.Status == "fail" && !slices.ContainsFunc(item.findings, func(finding reviewFinding) bool {
+			return finding.Kind == "defect" || finding.Kind == "cross_defect"
+		}) && !slices.ContainsFunc(retained, func(line string) bool {
+			return containsOne(line, []string{"不一致", "不符", "缺少", "缺失", "有误", "矛盾"})
+		}) {
+			item.Status = "manual"
+		}
+		if item.Message == "" {
+			item.Message = "请核对拓扑图与网络拓扑描述中的资产名称和数量。"
+		}
+	}
+	return item
+}
+
+// topologyScopeOutsideNamesAndCounts 用途 识别旧版资产规则额外要求的模型意见。
+// 参数 text 为单条模型说明。
+// 返回值 文本只涉及已移除的物理环境、网络结构、边界或安全措施范围时为真。
+func topologyScopeOutsideNamesAndCounts(text string) bool {
+	if containsOne(text, []string{"资产名称", "设备名称", "数量", "台数", "型号", "新技术"}) {
+		return false
+	}
+	return containsOne(text, []string{"物理环境", "部署位置", "部署地点", "资产位置", "设备位置", "网络结构",
+		"网络性质", "网络边界", "定级范围", "安全措施", "防护措施", "网络分区", "区域归属", "所属区域",
+		"边界", "连线", "链路", "互联", "存储位置", "云部署"})
 }
 
 // reconcileTopologyAssetClaims 用途 用逐项图文证据代替未核验的设备比对概述。
@@ -201,7 +296,7 @@ func reconcileTopologyAssetClaims(item Result, adjustments []filingAdjustment) R
 	item.Message = strings.Join(kept, "\n")
 	var confirmedMatch, confirmedDefect bool
 	for _, finding := range item.findings {
-		if !strings.HasPrefix(finding.Field, "topology_asset_") {
+		if !isTopologyAssetComparisonField(finding.Field) {
 			continue
 		}
 		switch finding.Kind {

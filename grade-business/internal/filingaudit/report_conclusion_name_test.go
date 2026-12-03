@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestReportConclusionObjectNameReadsCellBelowHeader 用途 核对结论表下方的实填值和模型可引用的位置。
@@ -24,7 +25,7 @@ func TestReportConclusionObjectNameReadsCellBelowHeader(t *testing.T) {
 		}
 		sources, _ := prepareAISources(doc)
 		if !slices.ContainsFunc(sources, func(source preparedSource) bool {
-			return source.Prompt.RuleID == "system_and_unit" && source.Ref == refs[0]
+			return source.Prompt.RuleID == SystemInformationRuleID && source.Ref == refs[0]
 		}) {
 			t.Error("单件和材料核对可引用的结构证据中缺少名称单元格")
 		}
@@ -65,7 +66,7 @@ func TestReportConclusionNameCorrectsModelFinding(t *testing.T) {
 			}
 			message += "，备案表表二01“合成系统”无法比对"
 		}
-		item := aiItem{RuleID: "system_and_unit", Status: "fail", Message: message, Evidence: refs}
+		item := aiItem{RuleID: SystemInformationRuleID, Status: "fail", Message: message, Evidence: refs}
 		if scenario.structured {
 			item.Findings = []aiFinding{{Kind: "defect", Code: "R14", Field: "report_conclusion_object_name", Text: message, Evidence: refs}}
 		}
@@ -87,7 +88,7 @@ func TestReportConclusionNameCorrectsModelFinding(t *testing.T) {
 	}
 }
 
-// TestReportConclusionNameAtFinalizationPreservesOtherFindings 用途 核对发布前去掉误读并保留同规则独立问题。
+// TestReportConclusionNameAtFinalizationPreservesOtherFindings 用途 验证系统名称取证与单位缺陷分开发布。
 // 参数 t 为重放前序误读和已证实单位缺陷的测试上下文。
 // 返回值 无。
 func TestReportConclusionNameAtFinalizationPreservesOtherFindings(t *testing.T) {
@@ -99,16 +100,34 @@ func TestReportConclusionNameAtFinalizationPreservesOtherFindings(t *testing.T) 
 	formDoc.Lines = append(formDoc.Lines, unitLine)
 	unitRef := formDoc.evidenceAt(unitLine.Location, unitLine.Text)
 	headerRef := doc.evidenceAt(header.Location, header.Text)
-	results := []Result{{RuleID: "system_and_unit", Status: "fail", Message: unitIssue + "\n" + nameIssue,
-		Evidence: []Evidence{unitRef, headerRef},
-		findings: []reviewFinding{{Kind: "defect", Text: unitIssue, Source: "local_rules", Evidence: []Evidence{unitRef}}}}}
+	results := []Result{
+		{RuleID: SystemInformationRuleID, Status: "manual", Message: nameIssue, Evidence: []Evidence{headerRef}},
+		{RuleID: UnitInformationRuleID, Status: "fail", Message: unitIssue, Evidence: []Evidence{unitRef},
+			findings: []reviewFinding{{Kind: "defect", Text: unitIssue, Source: "local_rules", Evidence: []Evidence{unitRef}}}},
+	}
 	_, sources := summarySources([]reviewedDocument{{doc: doc, checks: results}, {doc: formDoc}})
 	finalizeFilingResults(results, sources)
 	issues := AuditIssues(results, nil)
-	if len(issues) != 1 || issues[0].Message != unitIssue || issues[0].Status != "confirmed" ||
+	if len(issues) != 1 || issues[0].RuleID != UnitInformationRuleID ||
+		issues[0].Message != unitIssue || issues[0].Status != "confirmed" ||
 		!strings.Contains(results[0].Message, "名称一致") || len(results[0].Evidence) == 0 ||
 		results[0].Evidence[0].Location != cell.Location || results[0].Evidence[0].Quote != "合成系统" {
 		t.Errorf("发布的名称取证与剩余问题有误：%+v，问题：%+v", results[0], issues)
+	}
+}
+
+// TestSystemInformationRequiresReadableConclusionName 用途 防止报告正文名称代替空白的结论表名称格。
+// 参数 t 为有正文名称但结论表未填写的报告测试上下文。
+// 返回值 无。
+func TestSystemInformationRequiresReadableConclusionName(t *testing.T) {
+	doc, header, _ := reportConclusionNameFixture(t, "")
+	doc.Lines = append(doc.Lines, Line{Location: "第 64 段", Text: "定级对象名称：合成系统"})
+	docs := []Document{auditFixture(form, "备案表.docx", "系统名称：合成系统"), doc}
+	result := filingRuleResult(t, Evaluate(docs, Unit{}, time.Time{}), SystemInformationRuleID)
+	if result.Status != "manual" || !slices.ContainsFunc(result.Evidence, func(ref Evidence) bool {
+		return ref.AttachmentID == doc.AttachmentID && ref.Location == header.Location
+	}) {
+		t.Fatalf("空白结论表名称应在系统信息保留位置待核：%+v", result)
 	}
 }
 

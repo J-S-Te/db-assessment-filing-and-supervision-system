@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"grade-business/internal/cases"
+	"grade-business/internal/filingaudit"
 	"grade-business/internal/filingpolicy"
 	"grade-business/internal/precheck"
 	"grade-business/migrations"
@@ -33,8 +34,10 @@ func TestCombinedDirectFilingPersistsBothScopes(t *testing.T) {
 	const name = "材料.docx"
 	const formValue = "05767"
 	const reportValue = "盖章状态：未盖章"
+	const systemName = "综合档案系统"
 	blob := filingAuditWord(t, "网络安全等级保护备案表", "备案单位：权限单位甲", "表一 单位基本情况",
-		"05 行政区划代码", formValue, "定级报告", "定级对象描述", reportValue)
+		"05 行政区划代码", formValue, "表二 定级对象情况", "定级对象名称："+systemName,
+		"定级报告", "定级对象描述", "定级对象名称："+systemName, reportValue)
 	key := strings.Repeat("c", 48)
 	if err := os.WriteFile(filepath.Join(dir, key), blob, 0o600); err != nil {
 		t.Fatal(err)
@@ -66,13 +69,13 @@ func TestCombinedDirectFilingPersistsBothScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := waitForCombinedFilingReview(t, checks, filing, started.ID)
-	if job.Status != "succeeded" || len(job.Checks) != 11 || len(job.Findings) != 1 ||
+	if job.Status != "succeeded" || len(job.Checks) != len(filingaudit.Rules()) || len(job.Findings) != 1 ||
 		job.Findings[0].RuleID != "filing_document.present" ||
 		job.Findings[0].AttachmentID != attachmentID {
-		t.Fatalf("合订直传预审应完成 11 项并登记原件，实际为 %s，%d 项规则，材料记录 %+v",
+		t.Fatalf("合订直传预审应完成当前目录并登记原件，实际为 %s，%d 项规则，材料记录 %+v",
 			job.Status, len(job.Checks), job.Findings)
 	}
-	assertCombinedFilingEvidence(t, job, attachmentID, name, formValue, reportValue)
+	assertCombinedFilingEvidence(t, job, attachmentID, name, formValue, reportValue, systemName)
 	if next, err := checks.Start(ctx, filing); err != nil || next.ID == job.ID {
 		t.Fatalf("重复发起应归档已有完成批次，得到任务 %s：%v", next.ID, err)
 	}
@@ -82,18 +85,29 @@ func TestCombinedDirectFilingPersistsBothScopes(t *testing.T) {
 	}
 }
 
-// assertCombinedFilingEvidence 核对两类审核结论保存的原件和实填出处。
-// 参数 t、job 为测试和已完成批次，attachmentID、name、formValue、reportValue 为原件及实填。
+// assertCombinedFilingEvidence 用途 核对系统与单位的独立判定及不同材料范围的实填出处。
+// 参数 t、job 为测试和已完成批次，attachmentID、name 为合订件的标识和名称。
+// 参数 formValue、reportValue 为两份材料的缺陷引文，systemName 为共同的实填名称。
 // 返回值 无。
 func assertCombinedFilingEvidence(t *testing.T, job precheck.Job, attachmentID, name, formValue,
-	reportValue string,
+	reportValue, systemName string,
 ) {
 	t.Helper()
 	want := map[string]struct{ scope, value string }{
-		"system_and_unit": {"filing_form", formValue},
-		"seals":           {"classification_report", reportValue},
+		filingaudit.UnitInformationRuleID: {"filing_form", formValue},
+		"seals":                           {"classification_report", reportValue},
 	}
+	var systemMatch bool
 	for _, check := range job.Checks {
+		if check.RuleID == filingaudit.SystemInformationRuleID {
+			matchingScopes := make(map[string]bool)
+			for _, ref := range check.Evidence {
+				if ref.AttachmentID == attachmentID && ref.Location != "" && strings.Contains(ref.Quote, systemName) {
+					matchingScopes[ref.ScopeID] = true
+				}
+			}
+			systemMatch = check.Status == "pass" && matchingScopes["filing_form"] && matchingScopes["classification_report"]
+		}
 		expected, present := want[check.RuleID]
 		if !present || check.Status != "fail" {
 			continue
@@ -108,6 +122,9 @@ func assertCombinedFilingEvidence(t *testing.T, job precheck.Job, attachmentID, 
 	}
 	if len(want) > 0 {
 		t.Fatalf("已完成批次缺少合订材料对应范围的异常证据：%v", want)
+	}
+	if !systemMatch {
+		t.Fatalf("两份材料的系统名称一致应独立通过：%+v", job.Checks)
 	}
 }
 

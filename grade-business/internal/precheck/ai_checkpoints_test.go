@@ -519,7 +519,7 @@ func assertTimeoutPublishedEvidence(t *testing.T, result Job) {
 			verified = check.Status == "pass" && slices.ContainsFunc(check.Evidence, func(ref filingaudit.Evidence) bool {
 				return ref.AttachmentID == "report" && ref.Location == "第 2 段" && ref.Quote == "机房内设两台业务交换机"
 			})
-		case "system_and_unit":
+		case filingaudit.UnitInformationRuleID:
 			local = check.Status == "fail" && slices.ContainsFunc(check.Evidence, func(ref filingaudit.Evidence) bool {
 				return ref.AttachmentID == "form" && ref.Location == "第 1 段" &&
 					strings.Contains(ref.Quote, "91330000000000000A")

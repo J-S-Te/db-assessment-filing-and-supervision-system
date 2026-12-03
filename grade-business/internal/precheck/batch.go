@@ -85,8 +85,7 @@ func includeUnreadableMaterials(docs []filingaudit.Document, materials []Materia
 	}
 	for _, item := range materials {
 		if !seen[item.ID] && (item.Kind == "filing_form" || item.Kind == "classification_report" ||
-			item.Kind == filingpolicy.PackageKind || item.Kind == filingpolicy.DirectDocumentKind ||
-			filingaudit.IsSupplementalMaterial(item.Kind)) {
+			item.Kind == filingpolicy.PackageKind || item.Kind == filingpolicy.DirectDocumentKind) {
 			docs = append(docs, filingaudit.Document{
 				AttachmentID: item.ID, FileName: item.FileName, Kind: item.Kind,
 				UnreadableReason: "未取得可读取的原件正文",

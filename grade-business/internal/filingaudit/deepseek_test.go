@@ -83,15 +83,20 @@ func TestDeepSeekAssessment(t *testing.T) {
 	result, err := model.Assess(t.Context(), []Document{
 		auditFixture("classification_report", "定级报告.docx", "盖章状态：未盖章", "主管人员：合成主管"),
 	}, Unit{})
-	if err != nil || len(result) != 11 {
+	if err != nil || len(result) != len(Rules()) {
 		t.Fatalf("逐项结论未返回: %v", err)
 	}
-	if result[0].Status != "manual" || len(result[0].Evidence) != 0 || result[3].Status != "fail" ||
-		len(result[3].Evidence) != 1 || result[3].Evidence[0].FileName != "定级报告.docx" {
-		t.Fatalf("未正确区分虚构证据和原文引用: %+v %+v", result[0], result[3])
+	checks := make(map[string]Result, len(result))
+	for _, check := range result {
+		checks[check.RuleID] = check
 	}
-	if result[4].Status != "pass" || len(result[4].Evidence) != 1 {
-		t.Fatalf("主管人员填写可由报告文字核对：%+v", result[4])
+	numberCheck, sealCheck := checks["object_number"], checks["seals"]
+	if numberCheck.Status != "manual" || len(numberCheck.Evidence) != 0 || sealCheck.Status != "fail" ||
+		len(sealCheck.Evidence) != 1 || sealCheck.Evidence[0].FileName != "定级报告.docx" {
+		t.Fatalf("未正确区分虚构证据和原文引用: %+v %+v", numberCheck, sealCheck)
+	}
+	if check := checks["responsible_person"]; check.Status != "pass" || len(check.Evidence) != 1 {
+		t.Fatalf("主管人员填写可由报告文字核对：%+v", check)
 	}
 }
 
@@ -134,7 +139,7 @@ func TestDeepSeekRedactsIdentityBeforeSending(t *testing.T) {
 		{Location: "第 2 页", Text: "0101004X"},
 	}, Images: []Image{{Location: "第 2 页", MIME: "image/png", Data: []byte(filenameID)}}}
 	if result, err := model.Assess(t.Context(), []Document{doc}, Unit{}); err != nil ||
-		calls.Load() != 2 || len(result) != 11 {
+		calls.Load() != 2 || len(result) != len(Rules()) {
 		t.Fatalf("报告脱敏后应完成逐件审核和终审，调用 %d，错误 %v", calls.Load(), err)
 	}
 }

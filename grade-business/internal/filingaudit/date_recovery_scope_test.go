@@ -126,7 +126,7 @@ func TestDateSummaryKeepsTableValuesWithoutProviderCitations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dates := results[2]
+	dates := filingRuleResult(t, results, "classification_date")
 	left, right := formDoc.evidenceAt(formDoc.Lines[1].Location, classification),
 		formDoc.evidenceAt(formDoc.Lines[2].Location, filled)
 	if dates.Status != "manual" || !slices.Contains(dates.Evidence, left) || !slices.Contains(dates.Evidence, right) ||

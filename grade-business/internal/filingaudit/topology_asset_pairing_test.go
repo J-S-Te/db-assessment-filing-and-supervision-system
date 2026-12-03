@@ -13,16 +13,16 @@ import (
 // 返回值 无。
 func TestTopologyAssetFollowupIncludesR02Text(t *testing.T) {
 	doc, image := topologyRefocusInput()
-	const written = "业务区部署两台核心交换机，出口区部署一台防火墙。"
+	const written = "网络拓扑描述列明核心交换机两台、防火墙一台。"
 	doc.Lines = []Line{
-		{Location: "第 7 段", Text: "（二）定级对象构成"},
+		{Location: "第 7 段", Text: "（二）网络拓扑描述"},
 		{Location: "第 8 段", Text: written},
 		{Location: "第 9 段", Text: "图 1 网络拓扑图"},
 	}
 	rules := []Rule{{ID: "assets"}}
 	observe := func(status string) preparedSource {
 		return *imageObservationSource(doc, image, 0, visualObservation{
-			Status: status, Value: "业务区可见核心交换机，出口区可见防火墙。",
+			Status: status, Value: "图中标注核心交换机 2 台、防火墙 1 台。",
 		})
 	}
 	for _, tc := range []struct {
@@ -50,21 +50,26 @@ func TestTopologyAssetFollowupIncludesR02Text(t *testing.T) {
 // 返回值 无。
 func TestTopologyAssetDifferenceNeedsPairedEvidence(t *testing.T) {
 	doc, image := topologyRefocusInput()
-	const visual = "核心交换机标注在管理区"
-	const written = "报告说明核心交换机部署在业务区"
-	const difference = "拓扑图的核心交换机标注在管理区，正文描述其部署在业务区。"
-	const message = "R02 拓扑图与正文在设备位置上不一致。"
+	const device = "SW-01"
+	const imageName = "核心交换机"
+	const textName = "汇聚交换机"
+	const visual = device + " 标注为" + imageName
+	const written = "网络拓扑描述中 " + device + " 标注为" + textName
+	const difference = "图中 " + device + " 标注为" + imageName + "，正文标注为" + textName + "。"
+	const message = "R02 拓扑图与正文在设备名称上不一致。"
 	rules := []Rule{{ID: "assets"}}
 	for _, tc := range []struct {
-		name, status string
-		onlyImage    bool
-		otherScope   bool
-		want         string
+		name, status    string
+		onlyImage       bool
+		otherScope      bool
+		otherAttachment bool
+		want            string
 	}{
-		{"完整双证", topologyObserved, false, false, "fail"},
-		{"只有图像", topologyObserved, true, false, "manual"},
-		{"不同报告范围", topologyObserved, false, true, "manual"},
-		{"局部图像", topologyPartial, false, false, "manual"},
+		{"完整双证", topologyObserved, false, false, false, "fail"},
+		{"只有图像", topologyObserved, true, false, false, "manual"},
+		{"不同报告范围", topologyObserved, false, true, false, "manual"},
+		{"不同附件", topologyObserved, false, false, true, "manual"},
+		{"局部图像", topologyPartial, false, false, false, "manual"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			observed := imageObservationSource(doc, image, 0,
@@ -72,6 +77,9 @@ func TestTopologyAssetDifferenceNeedsPairedEvidence(t *testing.T) {
 			textDoc := doc
 			if tc.otherScope {
 				textDoc.ScopeID = "另一定级对象"
+			}
+			if tc.otherAttachment {
+				textDoc.AttachmentID = "另一定级报告原件"
 			}
 			writtenSource := aiSource(1, textDoc, "第 8 段")
 			writtenSource.Prompt.Text = written
@@ -82,8 +90,9 @@ func TestTopologyAssetDifferenceNeedsPairedEvidence(t *testing.T) {
 			}
 			raw, err := json.Marshal(map[string]any{"comparisons": []aiItem{}, "items": []aiItem{{
 				RuleID: "assets", Status: "fail", Message: message, Evidence: citations,
-				Findings: []aiFinding{{Kind: "defect", Code: "R02", Field: "topology_asset_location",
-					Subject: "核心交换机", Text: difference, Evidence: citations}},
+				Findings: []aiFinding{{Kind: "defect", Code: "R02", Field: topologyAssetIdentityField,
+					Subject: device, Text: difference, Evidence: citations,
+					DiagramAssetName: imageName, DescriptionAssetName: textName}},
 			}}})
 			if err != nil {
 				t.Fatal(err)
@@ -102,7 +111,7 @@ func TestTopologyAssetDifferenceNeedsPairedEvidence(t *testing.T) {
 				}
 				finding := results[0].findings[0]
 				if tc.want == "fail" &&
-					(finding.Kind != "defect" || len(finding.Evidence) != 2 || finding.Subject != "核心交换机") {
+					(finding.Kind != "defect" || len(finding.Evidence) != 2 || finding.Subject != device) {
 					t.Fatalf("已证实的差异应独立保留图文双证：%+v", finding)
 				}
 				if tc.want == "manual" && (finding.Kind != "pending" ||
@@ -120,11 +129,11 @@ func TestTopologyAssetDifferenceNeedsPairedEvidence(t *testing.T) {
 func TestTopologyAssetFollowupMergeKeepsPairedFinding(t *testing.T) {
 	doc, image := topologyRefocusInput()
 	observed := imageObservationSource(doc, image, 0, visualObservation{
-		Status: topologyObserved, Value: "核心交换机在业务区，接入交换机台数无法辨认。",
+		Status: topologyObserved, Value: "图中可辨核心交换机名称，接入交换机台数无法辨认。",
 	})
-	written := doc.evidenceAt("第 8 段", "业务区设有核心交换机和三台接入交换机。")
-	checked := reviewFinding{Kind: "checked", Code: "R02", Field: "topology_asset_location",
-		Subject: "核心交换机", Text: "拓扑图和正文均将核心交换机列在业务区。", Evidence: []Evidence{observed.Ref, written}}
+	written := doc.evidenceAt("第 8 段", "网络拓扑描述列有核心交换机和三台接入交换机。")
+	checked := reviewFinding{Kind: "checked", Code: "R02", Field: topologyAssetIdentityField,
+		Subject: "核心交换机", Text: "拓扑图和正文均标有核心交换机。", Evidence: []Evidence{observed.Ref, written}}
 	pending := reviewFinding{Kind: "pending", Code: "R02", Field: "topology_asset_count",
 		Subject: "接入交换机", Text: "拓扑图接入交换机台数无法辨认。", Evidence: []Evidence{observed.Ref, written}}
 	result := mergeFollowupRule(
@@ -133,8 +142,8 @@ func TestTopologyAssetFollowupMergeKeepsPairedFinding(t *testing.T) {
 		Result{RuleID: "assets", Status: "fail", Message: "备案表遗漏业务数据资产。", CrossMaterial: true},
 	)
 	result = MergeLocalChecks([]Result{result}, []Result{{
-		RuleID: "assets", Status: "fail", Message: "报告设备型号未填写。",
-		Evidence: []Evidence{doc.evidenceAt("第 7 段", "型号栏：空白。")},
+		RuleID: "assets", Status: "fail", Message: "报告未说明是否采用云计算。",
+		Evidence: []Evidence{doc.evidenceAt("第 7 段", "云计算采用情况：空白。")},
 	}})[0]
 	if result.Status != "fail" || !result.CrossMaterial || len(result.findings) != 2 ||
 		!slices.ContainsFunc(result.findings, func(finding reviewFinding) bool {
@@ -152,11 +161,11 @@ func TestTopologyAssetFollowupMergeKeepsPairedFinding(t *testing.T) {
 func TestTopologyAssetPairSurvivesMissingComparison(t *testing.T) {
 	doc, image := topologyRefocusInput()
 	observed := imageObservationSource(doc, image, 0, visualObservation{
-		Status: topologyObserved, Value: "在业务区可见核心交换机。",
+		Status: topologyObserved, Value: "图中标有核心交换机。",
 	})
-	written := doc.evidenceAt("第 8 段", "业务区设有核心交换机。")
-	finding := reviewFinding{Kind: "checked", Code: "R02", Field: "topology_asset_location",
-		Subject: "核心交换机", Text: "核心交换机均位于业务区。", Evidence: []Evidence{observed.Ref, written}}
+	written := doc.evidenceAt("第 8 段", "网络拓扑描述标有核心交换机。")
+	finding := reviewFinding{Kind: "checked", Code: "R02", Field: topologyAssetIdentityField,
+		Subject: "核心交换机", Text: "核心交换机的图文名称一致。", Evidence: []Evidence{observed.Ref, written}}
 	retained := make(map[string]Result)
 	ctx := context.WithValue(context.Background(), followupFindingsKey{}, retained)
 	paired := mergeFollowupComparisons(ctx, []Result{{RuleID: "assets", Status: "pass",
@@ -174,7 +183,7 @@ func TestTopologyAssetPairSurvivesMissingComparison(t *testing.T) {
 func TestTopologyAssetWireAndSummaryShareOriginalSources(t *testing.T) {
 	doc, image := topologyRefocusInput()
 	doc.ScopeID = "第一个对象"
-	const written = "业务网络经核心交换机与防火墙连接。"
+	const written = "网络拓扑描述列明核心交换机两台、防火墙一台。"
 	doc.Lines = []Line{
 		{Location: "第 7 段", Text: "网络拓扑描述"},
 		{Location: "第 8 段", Text: written},
@@ -182,7 +191,7 @@ func TestTopologyAssetWireAndSummaryShareOriginalSources(t *testing.T) {
 	other := doc
 	other.ScopeID = "第二个对象"
 	observed := imageObservationSource(doc, image, 0, visualObservation{
-		Status: topologyObserved, Value: "核心交换机与防火墙之间有绿色连线。",
+		Status: topologyObserved, Value: "拓扑图明确标有核心交换机 2 台、防火墙 1 台。",
 	})
 	files := []reviewedDocument{{doc: doc, checks: []Result{{
 		RuleID: "assets", Status: "manual", Evidence: []Evidence{observed.Ref},
@@ -228,8 +237,8 @@ func TestTopologyAssetCheckedRejectsUnrelatedDevices(t *testing.T) {
 	for _, tc := range []struct {
 		name, subject, visual, written, want string
 	}{
-		{"同一具体型号", "SGX-4850", "图中业务区可见 SGX-4850。", "业务区部署 SGX-4850。", "checked"},
-		{"不相关设备", "核心交换机", "在业务区可见接入路由器。", "业务区装有边界防火墙。", "pending"},
+		{"同一实际资产名称", "核心交换机", "图中标有核心交换机。", "网络拓扑描述中列有核心交换机。", "checked"},
+		{"不相关设备", "核心交换机", "图中标有接入路由器。", "网络拓扑描述列有边界防火墙。", "pending"},
 		{"两类设备泛称", "设备", "拓扑设备标注为接入路由器。", "边界防火墙作为出口设备。", "pending"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -241,9 +250,9 @@ func TestTopologyAssetCheckedRejectsUnrelatedDevices(t *testing.T) {
 				{SourceID: written.Prompt.ID, Quote: tc.written}}
 			raw, err := json.Marshal(map[string]any{
 				"comparisons": []aiItem{}, "items": []aiItem{{
-					RuleID: "assets", Status: "pass", Message: "已核对设备位置。", Evidence: evidence,
-					Findings: []aiFinding{{Kind: "checked", Code: "R02", Field: "topology_asset_location",
-						Subject: tc.subject, Text: "拓扑图和正文所示设备位置一致。", Evidence: evidence}},
+					RuleID: "assets", Status: "pass", Message: "已核对设备名称。", Evidence: evidence,
+					Findings: []aiFinding{{Kind: "checked", Code: "R02", Field: topologyAssetIdentityField,
+						Subject: tc.subject, Text: "拓扑图和正文实填设备名称一致。", Evidence: evidence}},
 				}},
 			})
 			if err != nil {
@@ -271,11 +280,11 @@ func TestTopologyAssetCheckedRejectsUnrelatedDevices(t *testing.T) {
 func TestTopologyAssetUnstructuredClaimDoesNotUseOCRAsProof(t *testing.T) {
 	doc, image := topologyRefocusInput()
 	visual := imageObservationSource(doc, image, 0,
-		visualObservation{Status: topologyPartial, Value: "业务区可辨核心交换机字样。"})
+		visualObservation{Status: topologyPartial, Value: "图中文字可辨核心交换机。"})
 	written := aiSource(1, doc, "第 8 段")
-	written.Prompt.Text = "报告写有核心交换机。设备用途栏留空。"
-	const claim = "R02 拓扑图与正文不一致。"
-	const independent = "设备用途栏留空。"
+	written.Prompt.Text = "报告网络拓扑描述写有核心交换机。云计算采用情况留空。"
+	const claim = "R02 拓扑图与正文的资产名称不一致。"
+	const independent = "云计算采用情况留空。"
 	for _, tc := range []struct{ message, want string }{
 		{claim, "manual"},
 		{claim + "\n" + independent, "fail"},
@@ -309,7 +318,7 @@ func TestTopologyAssetCountUsesComparableValues(t *testing.T) {
 			"正文在业务区部署边界防火墙 3 台。", "pass", "fail", "defect",
 		},
 		{
-			"同区等值保留通过", "边界防火墙", "图中业务区边界防火墙：２台。",
+			"不同数量记法等价", "边界防火墙", "图中业务区边界防火墙：２台。",
 			"业务区部署两台边界防火墙。", "pass", "pass", "checked",
 		},
 		{
@@ -381,10 +390,10 @@ func TestTopologyAssetCountLegacyTextRequiresProof(t *testing.T) {
 	observed := imageObservationSource(doc, image, 0,
 		visualObservation{Status: topologyObserved, Value: "业务区防火墙2台。"})
 	prose := aiSource(1, doc, "第 8 段")
-	prose.Prompt.Text = "业务区部署防火墙2台。设备清单用途栏为空。"
+	prose.Prompt.Text = "网络拓扑描述列有防火墙2台。云计算采用情况未填写。"
 	sources := map[string]preparedSource{observed.Prompt.ID: *observed, prose.Prompt.ID: prose}
 	const claim = "图文防火墙台数存在差异。"
-	const independent = "设备清单用途栏为空。"
+	const independent = "云计算采用情况未填写。"
 	for _, tc := range []struct{ message, status string }{
 		{claim, "manual"},
 		{claim + "\n" + independent, "fail"},

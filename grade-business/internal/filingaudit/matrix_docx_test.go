@@ -141,7 +141,7 @@ func TestGrayMatrixMarksDisagreement(t *testing.T) {
 	}
 	doc := Document{Kind: report, Lines: lines}
 	checks := Evaluate([]Document{doc}, Unit{}, time.Time{})
-	result := checks[5]
+	result := filingRuleResult(t, checks, "protection_level")
 	ai := []Result{{RuleID: "protection_level", Status: "manual", Message: "表一涂黑情况无法核验"}}
 	preserveReportGradeConflicts(ai, []reviewedDocument{{doc: doc}})
 	if ai[0].Status != "fail" || strings.Count(ai[0].Message, "【前后不一致】") != 1 ||

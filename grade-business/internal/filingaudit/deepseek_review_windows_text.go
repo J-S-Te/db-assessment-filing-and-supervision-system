@@ -169,7 +169,7 @@ func windowSourceRules(source promptSource, rules []Rule) []string {
 func businessWindowRuleMatches(text, ruleID string) bool {
 	switch ruleID {
 	case "business_description", "assets", "carried_data":
-		// 业务正文同时提供系统互联、资产部署和数据调用的依据。
+		// 业务正文也可能提供系统互联、实际资产和业务数据处理的原文。
 		return true
 	case "protection_level":
 		return containsOne(text, labels["level"]) || degreePhrase.MatchString(text) ||
@@ -218,6 +218,7 @@ func (d *DeepSeek) reviewDocumentWindows(ctx context.Context, files []reviewedDo
 func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument, index int, unit Unit,
 	progress BatchProgress, batch *BatchResult, store ReviewCheckpoints,
 ) error {
+	file.doc = suppressIndustryRemarkForModel(file.doc)
 	coverage := maps.Clone(file.windowCoverage)
 	if coverage == nil {
 		coverage = make(documentWindowCoverage)
@@ -376,7 +377,7 @@ func (d *DeepSeek) requestDocumentWindow(ctx context.Context, wire []byte, sourc
 		var err error
 		review.Checks, err = validateScopedItems(raw, sources, rules)
 		if err == nil && len(review.Checks) == len(rules) && slices.ContainsFunc(rules, func(rule Rule) bool {
-			return rule.ID == "system_and_unit"
+			return rule.ID == UnitInformationRuleID
 		}) {
 			review.IndustryType = verifiedFilingIndustry(raw, sources)
 		}

@@ -108,8 +108,9 @@ func TestCombinedFormKeepsTableCellLocation(t *testing.T) {
 	doc.ScopeID = form
 	doc.Lines = doc.Lines[2:]
 	LimitWordEvidenceToScope(doc.Lines)
-	industry, ambiguous := filingIndustryFromForm(doc)
-	if ambiguous || industry.Label != "卫生" || industry.Evidence == nil ||
+	reading := filingIndustryFromForm(doc)
+	industry := reading.selection
+	if len(reading.marks) != 1 || industry.Label != "卫生" || industry.Evidence == nil ||
 		industry.Evidence.Location != "第 6 段" || industry.Evidence.ScopeID != form {
 		t.Fatalf("应从备案表范围的真实表格定位原件第 6 段，实际为 %+v", industry)
 	}
