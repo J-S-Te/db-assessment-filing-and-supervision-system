@@ -31,8 +31,12 @@ func sourceMatchesGroup(source promptSource, group ruleGroup) bool {
 	case source.Matrix != nil:
 		return group.id == "protection"
 	case source.BusinessSection != "":
-		return group.id == "business" || group.id == "assets_data" &&
-			containsOne(comparable(source.Text), []string{"云平台", "云服务", "公有云", "私有云", "混合云", "租户", "机房"})
+		if group.id != "assets_data" {
+			return group.id == "business"
+		}
+		text := comparable(source.Text)
+		return containsOne(text, []string{"云平台", "云服务", "公有云", "私有云", "混合云", "租户", "机房"}) ||
+			group.comparisonFollowup && len(group.rules) == 1 && containsOne(text, group.keywords)
 	}
 	text := comparable(source.Text)
 	return containsOne(text, group.keywords) || containsOne(text, []string{"系统名称", "定级对象名称", "定级对象编号"})
@@ -603,7 +607,10 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 		return !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == id })
 	})
 	if len(group.rules) == 1 {
-		group.keywords = followupRuleKeywords(group.rules[0], group.keywords)
+		group.comparisonFollowup = stage == ComparingMaterials
+		if group.comparisonFollowup || group.id != "assets_data" {
+			group.keywords = followupRuleKeywords(group.rules[0], group.keywords)
+		}
 	}
 	own, truncated := prepareDocumentSources(file.doc, &group)
 	observed := selectGroupSources(observations, group, nil)
@@ -635,17 +642,25 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 		return nil, err
 	}
 	var repair func([]byte) *followupEvidenceRepair
-	if stage == ComparingMaterials && len(forms) == 1 && len(rules) == 1 && rules[0].ID == "system_and_unit" {
-		repair = func(raw []byte) *followupEvidenceRepair {
-			return objectNameEvidenceRepair(raw, wire, sources, forms[0].doc, file.doc, rules, &results)
+	if stage == ComparingMaterials && len(forms) == 1 && len(rules) == 1 {
+		switch rules[0].ID {
+		case "system_and_unit":
+			repair = func(raw []byte) *followupEvidenceRepair {
+				return objectNameEvidenceRepair(raw, wire, sources, forms[0].doc, file.doc, rules, &results)
+			}
+		case "assets", "carried_data":
+			repair = func(raw []byte) *followupEvidenceRepair {
+				return assetDataComparisonRepair(raw, wire, sources, rules, &results)
+			}
 		}
 	}
+	splitOnLength := stage == ComparingMaterials && group.id == "assets_data" && len(rules) > 1
 	err = d.runConversationRequestWithRepair(ctx, stage, wire, store, func(raw []byte) (bool, error) {
 		var validationErr error
 		results, validationErr = validateFollowupRules(ctx, raw, sources, len(forms) > 0, rules)
 		missing := stage == ComparingMaterials && len(rules) == 1 && len(results) == 0
 		return missing || hasInvalidReviewEvidence(results), validationErr
-	}, correctiveVisualFollowupPrompt, repair)
+	}, correctiveVisualFollowupPrompt, splitOnLength, repair)
 	if err == nil && stage == ComparingMaterials && len(rules) == 1 && !reusableRuleChecks(results, rules) {
 		err = modelIncomplete
 	}
@@ -668,6 +683,10 @@ func followupRuleKeywords(id string, keywords []string) []string {
 		return slices.Concat(labels["person"], []string{"网络安全责任部门", "联系人", "专家签字"})
 	case "responsible_entity":
 		return slices.Concat(labels["responsible"], labels["maintenance"], []string{"运行维护", "安全主管", "定级责任", "委托"})
+	case "assets":
+		return assetFollowupKeywords
+	case "carried_data":
+		return carriedDataFollowupKeywords
 	case "seals":
 		return slices.Concat(labels["seal"], []string{"签章", "签字", "用章", "盖章", "公章"})
 	}

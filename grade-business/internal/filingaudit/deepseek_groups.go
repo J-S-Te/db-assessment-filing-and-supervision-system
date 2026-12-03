@@ -11,23 +11,24 @@ import (
 )
 
 type ruleGroup struct {
-	id, label string
-	rules     []string
-	keywords  []string
+	id, label          string
+	rules              []string
+	keywords           []string
+	comparisonFollowup bool
 }
 
 var auditRuleGroups = []ruleGroup{
-	{"identity", "对象与责任", []string{"object_number", "system_and_unit", "classification_date", "responsible_person", "responsible_entity"},
-		[]string{"定级对象", "单位", "编号", "数量", "机构", "主管", "人员", "姓名", "职务", "部门", "责任", "区划", "隶属关系", "运维", "日期", "时间", "信用代码", "行政"}},
-	{"business", "业务描述", []string{"business_description"},
-		[]string{"业务描述", "承载业务", "系统服务描述", "子系统名称", "业务功能", "服务范围", "服务对象", "业务独立", "支撑对象", "承载对象"}},
-	{"protection", "安全保护等级", []string{"protection_level"},
-		[]string{"等级", "侵害", "一般损害", "严重损害", "损害程度", "重要数据", "核心数据", "表三"}},
-	{"assets_data", "资产与数据", []string{"assets", "carried_data"},
-		[]string{"资产", "设备", "拓扑", "部署", "网络", "技术", "边界", "互联", "数据", "存储", "交换", "云计算",
+	{id: "identity", label: "对象与责任", rules: []string{"object_number", "system_and_unit", "classification_date", "responsible_person", "responsible_entity"},
+		keywords: []string{"定级对象", "单位", "编号", "数量", "机构", "主管", "人员", "姓名", "职务", "部门", "责任", "区划", "隶属关系", "运维", "日期", "时间", "信用代码", "行政"}},
+	{id: "business", label: "业务描述", rules: []string{"business_description"},
+		keywords: []string{"业务描述", "承载业务", "系统服务描述", "子系统名称", "业务功能", "服务范围", "服务对象", "业务独立", "支撑对象", "承载对象"}},
+	{id: "protection", label: "安全保护等级", rules: []string{"protection_level"},
+		keywords: []string{"等级", "侵害", "一般损害", "严重损害", "损害程度", "重要数据", "核心数据", "表三"}},
+	{id: "assets_data", label: "资产与数据", rules: []string{"assets", "carried_data"},
+		keywords: []string{"资产", "设备", "拓扑", "部署", "网络", "技术", "边界", "互联", "数据", "存储", "交换", "云计算",
 			"云平台", "云服务", "公有云", "私有云", "混合云", "租户", "机房", "托管", "备份", "范围"}},
-	{"filing_materials", "用章与备案证明", []string{"seals", "filing_certificate"},
-		[]string{"签章", "盖章", "公章", "签字", "用章", "证明", "云平台", "云计算", "云服务商", "云服务客户", "大数据", "备案编号", "授权"}},
+	{id: "filing_materials", label: "用章与备案证明", rules: []string{"seals", "filing_certificate"},
+		keywords: []string{"签章", "盖章", "公章", "签字", "用章", "证明", "云平台", "云计算", "云服务商", "云服务客户", "大数据", "备案编号", "授权"}},
 }
 
 const reviewEvidenceQuotePrompt = `每条 evidence 都同时返回 sourceId 和 quote。来源是短句时，quote 填完整原文。长段落只引用足以支持结论的最短连续原文。`

@@ -34,6 +34,7 @@ type ModelCallTrace struct {
 	Window              int      `json:"window,omitempty"`
 	WindowCount         int      `json:"windowCount,omitempty"`
 	RuleIDs             []string `json:"ruleIds,omitempty"`
+	FocusField          string   `json:"focusField,omitempty"`
 	Attempt             int      `json:"attempt,omitempty"`
 	RetryReason         string   `json:"retryReason,omitempty"`
 	MaxTokens           int      `json:"maxTokens,omitempty"`
@@ -172,8 +173,9 @@ func readUsageRuleScope(wire []byte, trace *ModelCallTrace) {
 // 返回值 无，无法识别清单时证据来源数仍未知。
 func readUsageEvidenceScope(userInput string, trace *ModelCallTrace) {
 	var scope struct {
-		Group  string `json:"ruleGroup"`
-		Window struct {
+		Group      string `json:"ruleGroup"`
+		FocusField string `json:"focusField"`
+		Window     struct {
 			Number int `json:"number"`
 			Total  int `json:"total"`
 		} `json:"window"`
@@ -194,6 +196,11 @@ func readUsageEvidenceScope(userInput string, trace *ModelCallTrace) {
 	for _, rule := range scope.Rules {
 		if HasRule(rule.ID) {
 			trace.RuleIDs = append(trace.RuleIDs, rule.ID)
+		}
+	}
+	if len(trace.RuleIDs) == 1 && scope.FocusField != "" {
+		if field, ok := matchAssetDataField(trace.RuleIDs[0], scope.FocusField); ok && field.id == scope.FocusField {
+			trace.FocusField = field.id
 		}
 	}
 }

@@ -25,7 +25,7 @@ type followupEvidenceRepair struct {
 func objectNameEvidenceRepair(raw, wire []byte, sources []preparedSource, formDoc, reportDoc Document,
 	rules []Rule, results *[]Result,
 ) *followupEvidenceRepair {
-	claim, ok := readObjectNameRepairComparison(raw, 1)
+	claim, ok := readRepairComparison(raw, "system_and_unit", 1)
 	if !ok || claim.Status != "match" && claim.Status != "conflict" {
 		return nil
 	}
@@ -167,24 +167,24 @@ func objectNameRepairWire(wire []byte, sources []preparedSource) []byte {
 	return corrected
 }
 
-// readObjectNameRepairComparison 用途 校验单规则续审中两个顶层列表及确切的比较规则。
-// 参数 raw、items 为模型回包和本轮应有的单件条目数。
-// 返回值 唯一的对象规则比较及结构是否可核验。
-func readObjectNameRepairComparison(raw []byte, items int) (aiItem, bool) {
+// readRepairComparison 用途 校验单规则续审中两个顶层列表及确切的比较规则。
+// 参数 raw、rule、items 为模型回包、目标规则和本轮应有的单件条目数。
+// 返回值 唯一的跨材料比较及结构是否可核验。
+func readRepairComparison(raw []byte, rule string, items int) (aiItem, bool) {
 	var reply struct{ Items, Comparisons *[]aiItem }
 	if json.Unmarshal(raw, &reply) != nil || reply.Items == nil || reply.Comparisons == nil ||
 		len(*reply.Items) != items || len(*reply.Comparisons) != 1 {
 		return aiItem{}, false
 	}
 	item := (*reply.Comparisons)[0]
-	return item, item.RuleID == "system_and_unit"
+	return item, item.RuleID == rule
 }
 
 // validateObjectNameRepair 用途 拒绝超范围回包并核对双方引文及与本地复算一致的比较状态。
 // 参数 raw、sources、proof 为纠错回包、允许引用的两处原文和本地复算结果。
 // 返回值 结构无效或仍缺依据时返回原有模型错误类型。
 func validateObjectNameRepair(raw []byte, sources []preparedSource, proof reviewFinding) error {
-	comparison, ok := readObjectNameRepairComparison(raw, 0)
+	comparison, ok := readRepairComparison(raw, "system_and_unit", 0)
 	if !ok || len(comparison.Findings) != 0 {
 		return modelInvalid
 	}

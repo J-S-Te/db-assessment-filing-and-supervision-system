@@ -73,6 +73,7 @@ type reviewFollowup struct {
 	Rules       []Rule         `json:"rules,omitempty"`
 	Stage       string         `json:"stage"`
 	DateFields  []string       `json:"dateFields,omitempty"`
+	FocusField  string         `json:"focusField,omitempty"`
 	FormReviews []summaryFile  `json:"formReviews,omitempty"`
 	FormFacts   []reviewedFact `json:"formFacts,omitempty"`
 	Sources     []promptSource `json:"sources"`
@@ -908,15 +909,15 @@ func (d *DeepSeek) runConversationRequest(ctx context.Context, stage string, wir
 func (d *DeepSeek) runConversationRequestWithCorrection(ctx context.Context, stage string, wire []byte,
 	store ReviewCheckpoints, validate func([]byte) (bool, error), correction string,
 ) error {
-	return d.runConversationRequestWithRepair(ctx, stage, wire, store, validate, correction, nil)
+	return d.runConversationRequestWithRepair(ctx, stage, wire, store, validate, correction, false, nil)
 }
 
 // runConversationRequestWithRepair 用途 在原有重试额度内优先使用可独立核验的证据纠错范围。
 // 参数 ctx、stage、wire、store、validate 为上下文、阶段、请求、检查点和校验。
-// 参数 correction 为常规纠错指令，repair 为可从首轮回包确定的定向纠错方案。
+// 参数 correction 为常规纠错指令，splitOnLength 表示由调用方拆分截断组，repair 为定向纠错方案。
 // 返回值 最终模型、租约或校验错误。
 func (d *DeepSeek) runConversationRequestWithRepair(ctx context.Context, stage string, wire []byte,
-	store ReviewCheckpoints, validate func([]byte) (bool, error), correction string,
+	store ReviewCheckpoints, validate func([]byte) (bool, error), correction string, splitOnLength bool,
 	repair func([]byte) *followupEvidenceRepair,
 ) error {
 	callCtx := ctx
@@ -968,7 +969,7 @@ func (d *DeepSeek) runConversationRequestWithRepair(ctx context.Context, stage s
 			return modelIncomplete
 		}
 		if callCtx.Err() != nil || attempt == 1 ||
-			stage == SummarizingReview && errors.Is(err, modelOutputLimit) {
+			(stage == SummarizingReview || splitOnLength) && errors.Is(err, modelOutputLimit) {
 			return err
 		}
 		switch {
