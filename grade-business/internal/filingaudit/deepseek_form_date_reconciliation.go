@@ -26,7 +26,7 @@ func preserveVerifiedFilingDateCoverage(checks []Result, files []reviewedDocumen
 		return
 	}
 	if check.Status == "fail" {
-		if qualifyConstructionChronology(check, files) {
+		if qualifyConstructionChronology(check, files, proof) {
 			*check = mergeDateResults(*check, proof)
 		}
 		return
@@ -50,17 +50,17 @@ func preserveVerifiedFilingDateCoverage(checks []Result, files []reviewedDocumen
 }
 
 // qualifyConstructionChronology 用途 将只有建设月份的投运先后判断交回核实。
-// 参数 check 为终审日期结论，files 为两份已完成独立日期确认的原件。
-// 返回值 仅在唯一缺陷把未注明阶段的建设月份当作首次建设时间时更新结论并返回真。
-func qualifyConstructionChronology(check *Result, files []reviewedDocument) bool {
-	claims, checked := constructionChronologyClauses(check.Message)
+// 参数 check、files、proof 为终审日期结论、本次原件及独立确认的表内日期。
+// 返回值 仅在唯一确认缺陷使用未注明阶段的建设月份时结清该确认缺陷并返回真。
+func qualifyConstructionChronology(check *Result, files []reviewedDocument, proof Result) bool {
+	claims, retained := constructionChronologyClauses(check.Message, proof.Message)
 	if !claims {
 		return false
 	}
 	var prior []reviewFinding
 	var defect *reviewFinding
 	for _, finding := range check.findings {
-		if finding.Kind == "checked" {
+		if slices.Contains([]string{"checked", "pending", "compare"}, finding.Kind) {
 			prior = append(prior, finding)
 		} else if defect != nil || finding.Kind != "defect" || !constructionChronologyClaim(finding.Text) {
 			return false
@@ -78,30 +78,33 @@ func qualifyConstructionChronology(check *Result, files []reviewedDocument) bool
 	}
 	const pending = "报告只记载建设月份，建设所处阶段及其与备案表投入运行日期的关系需核实。"
 	check.Status, check.CrossMaterial = "manual", false
-	check.Message = strings.Join(append(checked, "【待核实】"+pending), "\n")
+	check.Message = strings.Join(append(retained, "【待核实】"+pending), "\n")
 	check.findings = append(prior, reviewFinding{Kind: "pending", Field: "report_construction_phase",
 		Text: pending, Evidence: refs})
 	return true
 }
 
-// constructionChronologyClauses 用途 确认规则说明只含这一项先后质疑及已核对日期。
-// 参数 message 为终审原有说明。
-// 返回值 是否只有该待复核缺陷，以及原有的已核对说明。
-func constructionChronologyClauses(message string) (bool, []string) {
+// constructionChronologyClauses 用途 识别仅有一项建设先后缺陷的终审说明。
+// 参数 message 为终审原有说明，proof 为已由本地原件确认的日期说明。
+// 返回值 是否只有该待复核缺陷，以及保留的已核对说明、独立待核和补正建议。
+func constructionChronologyClauses(message, proof string) (bool, []string) {
 	var found bool
-	var checked []string
+	var retained []string
+	proven := dateSummaryClauses(proof)
 	for _, clause := range dateSummaryClauses(message) {
 		switch {
-		case strings.HasPrefix(clause, "【已核对】"):
-			checked = append(checked, clause+"。")
+		case skipIssueLine(clause) || protectionPendingLine(clause) ||
+			strings.HasPrefix(clause, "待核实：") || strings.HasPrefix(clause, "待核实:"):
+			retained = append(retained, clause+"。")
+		case slices.Contains(proven, "【已核对】"+clause):
+			retained = append(retained, "【已核对】"+clause+"。")
 		case !found && constructionChronologyClaim(clause):
 			found = true
-		case strings.HasPrefix(clause, "怎么处理：核实实际建设及投运日期"):
 		default:
 			return false, nil
 		}
 	}
-	return found, checked
+	return found, retained
 }
 
 // constructionChronologyClaim 用途 识别建设时间与投运时间先后矛盾的单项说明。
@@ -109,7 +112,7 @@ func constructionChronologyClauses(message string) (bool, []string) {
 // 返回值 明确只提出该先后比较时为真。
 func constructionChronologyClaim(text string) bool {
 	return strings.Contains(text, "建设") && containsOne(text, []string{"投入运行", "投运"}) &&
-		containsOne(text, []string{"早于", "晚于"}) && containsOne(text, []string{"矛盾", "冲突"}) &&
+		containsOne(text, []string{"早于", "晚于"}) && containsOne(text, []string{"矛盾", "冲突", "时间关系不一致"}) &&
 		!containsOne(text, []string{"填表", "签章", "专家", "签字", "首次", "同时", "另有", "另需", "其他"})
 }
 

@@ -1,9 +1,50 @@
 package filingaudit
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
+
+// TestPlannedCreditMismatchStaysInSystemAndUnit 用途 复现正式发布阶段把表一 02
+// 的名录不一致误报到定级时间的问题。
+// 参数 t 为备案表、单位名录和通过或有真实冲突的日期结论的测试上下文。
+// 返回值 无。
+func TestPlannedCreditMismatchStaysInSystemAndUnit(t *testing.T) {
+	for _, tc := range []struct {
+		name, filledDate, wantDate string
+	}{
+		{name: "已核表内日期", filledDate: "2026年10月13日", wantDate: "pass"},
+		{name: "真实日期差异", filledDate: "2026年10月14日", wantDate: "fail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := auditFixture(form, "合成备案表.docx", "02 统一社会信用代码：TEST-CREDIT-A",
+				"表三定级对象定级情况", "定级时间：2026年10月13日", "填表日期："+tc.filledDate)
+			plan := PlanAuditSubchecks([]Document{doc}, Unit{Code: "TEST-CREDIT-B"})
+			credit := identityReceipt(t, plan, "filing_unit_credit_code", "issue_found")
+			date := formDateSubcheck(doc)
+			checks := []Result{
+				{RuleID: "classification_date", Status: "pass", Message: "【已核对】两项日期已读取。", Evidence: date.Evidence},
+				{RuleID: identityRuleID, Status: "pass", Message: "单位信息已读取。"},
+			}
+			ApplyProvenDateSubchecks(checks, plan, []Document{doc})
+			ApplyProvenFieldSubchecks(checks, plan)
+			issues := AuditIssues(checks, nil)
+			if checks[0].Status != tc.wantDate || strings.Contains(checks[0].Message, "统一社会信用代码") ||
+				slices.Contains(checks[0].Evidence, credit.Evidence[0]) {
+				t.Fatalf("定级时间错误纳入了非日期证据或结论：%+v", checks[0])
+			}
+			if !slices.ContainsFunc(issues, func(issue Issue) bool {
+				return issue.Field == credit.Key && issue.RuleID == identityRuleID &&
+					issue.Status == "confirmed" && slices.Equal(issue.Evidence, credit.Evidence)
+			}) || slices.ContainsFunc(issues, func(issue Issue) bool {
+				return issue.Field == credit.Key && issue.RuleID != identityRuleID
+			}) {
+				t.Fatalf("信用代码缺陷应当仅发布到系统信息和单位信息：%+v", issues)
+			}
+		})
+	}
+}
 
 // TestIdentityCoverageKeepsKnownAndMissingFieldsSeparate 用途 验证同一规则的结论不能补齐未核到的字段。
 // 参数 t 为包含物理表格位置以及真实空白单元格的合成 Word 测试上下文。
