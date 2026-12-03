@@ -182,6 +182,59 @@ func TestPreserveVerifiedPersonnelClosesMissingReportFinding(t *testing.T) {
 	}
 }
 
+// TestSummarySeparatesContactFromUnscopedExpertSignature 用途 重现姓名已确认但
+// 模型把缺少未纳入的专家签字图写入同一结构化待核的情况。
+// 参数 t 为测试上下文。
+// 返回值 无。
+func TestSummarySeparatesContactFromUnscopedExpertSignature(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, subject string
+		otherRef            bool
+		expert              bool
+		want                string
+	}{
+		{name: "缺少无适用范围的附件", want: "pass"},
+		{name: "确有专家意见附件", expert: true, want: "manual"},
+		{name: "姓名并非一致", text: "双方姓名不一致，但专家签字原件图像未提供，签字需人工复核。", want: "manual"},
+		{name: "另有职责未核", text: "双方姓名均为“赵样”，但专家签字原件图像未提供，职责也待核。", want: "manual"},
+		{name: "另一个段落", otherRef: true, want: "manual"},
+		{name: "实际另一对象名称", subject: "另一档案管理平台", want: "manual"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := personnelReviewFiles()
+			doc := files[1].doc
+			line := doc.Lines[2]
+			if tc.otherRef {
+				line = doc.Lines[3]
+			}
+			ref := filingLineEvidence(doc, line, line.Text)
+			note := tc.text
+			if note == "" {
+				note = "双方姓名均为“赵样”，但专家签字原件图像未提供，签字需人工复核。"
+			}
+			subject := tc.subject
+			if subject == "" {
+				subject = "合成档案系统"
+			}
+			finding := reviewFinding{Kind: "pending", Field: personnelContactField, Code: "R05",
+				Subject: subject, Text: note, Evidence: []Evidence{ref}}
+			files[1].checks[0].findings = append(files[1].checks[0].findings, finding)
+			if tc.expert {
+				files = append(files, reviewedDocument{doc: auditFixture(
+					ExpertOpinion, "专家意见.docx", "专家意见书签字位置不可辨。")})
+			}
+			check := runPersonnelSummary(t, files, "manual", "专家签字原件图像未提供，签字需人工复核。"+
+				"【已核对】表一 08 联系人与报告 R05 直接负责的主管人员姓名一致。")
+			if check.Status != tc.want {
+				t.Fatalf("主管人员状态 %s，期望 %s。保留事项数 %d", check.Status, tc.want, len(check.findings))
+			}
+			if tc.want == "pass" && len(check.Evidence) < 2 {
+				t.Fatal("姓名通过缺少双方原文字段")
+			}
+		})
+	}
+}
+
 // personnelReviewFiles 用途 构造已完成逐件审核、主管人员姓名一致的同对象主材料。
 // 参数 无。
 // 返回值 一份备案表和一份定级报告。
