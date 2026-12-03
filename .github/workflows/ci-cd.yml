@@ -194,29 +194,26 @@ jobs:
             -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null
             -o ConnectTimeout=10)
           target="$DEPLOY_USER@$DEPLOY_HOST"
-          printf -v revision_command 'bash -s -- %q' "$DEPLOY_PATH"
-          previous_revision=$(ssh "${ssh_options[@]}" -- "$target" "$revision_command" <<'REMOTE'
-          set -euo pipefail
-          current="$1/current"
-          if [[ -L "$current" ]]; then
-            cat -- "$current/platform.revision"
-          elif [[ ! -e "$current" ]]; then
-            printf 'none\n'
-          else
-            exit 1
-          fi
-          REMOTE
-          )
-          if [[ "$previous_revision" != none ]]; then
-            if [[ ! "$previous_revision" =~ ^[0-9a-f]{40}$ ]] ||
-              ! git merge-base --is-ancestor "$previous_revision" "$GITHUB_SHA"; then
-              printf '线上修订 %s 未纳入候选提交历史，拒绝覆盖。\n' "$previous_revision" >&2
+          printf -v revision_command 'bash -s -- probe-current %q' "$DEPLOY_PATH"
+          previous_snapshot=$(ssh "${ssh_options[@]}" -- "$target" "$revision_command" \
+            < grade-business/deploy/github-test.sh)
+          read -r recorded_revision running_revision running_reference extra <<< "$previous_snapshot"
+          if [[ "$previous_snapshot" != 'none none none' ]]; then
+            if [[ -n "$extra" || ! "$running_reference" =~ @sha256:[0-9a-f]{64}$ ]]; then
+              echo '测试环境返回的发布快照无效。' >&2
               exit 1
             fi
+            for previous_revision in "$recorded_revision" "$running_revision"; do
+              if [[ ! "$previous_revision" =~ ^[0-9a-f]{40}$ ]] ||
+                ! git merge-base --is-ancestor "$previous_revision" "$GITHUB_SHA"; then
+                echo '当前发布记录或实际运行修订未纳入候选提交历史，拒绝覆盖。' >&2
+                exit 1
+              fi
+            done
           fi
           compose_payload=$(base64 < grade-business/deploy/compose.github-test.yaml | tr -d '\n')
           printf -v remote_command 'bash -s -- %q %q %q %q %q' \
-            "$DEPLOY_PATH" "$IMAGE_REF" "$compose_payload" "$GITHUB_SHA" "$previous_revision"
+            "$DEPLOY_PATH" "$IMAGE_REF" "$compose_payload" "$GITHUB_SHA" "$previous_snapshot"
           # 密钥只经受信 SSH 标准输入进入部署进程，避免进入命令参数或配置文件。
           {
             for name in DEEPSEEK_API_KEY GRADE_SMOKE_BASE_URL GRADE_SMOKE_USERNAME \
