@@ -6,6 +6,7 @@ deploy_dir=/opt/db-assessment-filing-and-supervision-system
 project=db-assessment-filing-and-supervision-system-test
 registry=jszn666test-registry-vpc.cn-hangzhou.cr.aliyuncs.com
 image_repository=$registry/full_lifecycle_management/db-assessment-filing-and-supervision-system
+public_image_repository=${image_repository/-vpc./.}
 
 # 用途 使用独立项目名和保存在部署目录的配置调用 Compose。
 # 参数 release 为发布目录，后续参数原样传给 Compose。
@@ -24,6 +25,53 @@ compose_release() {
 valid_image_reference() {
   local image=$1 digest=${1#"$image_repository@sha256:"}
   [[ "$image" == "$image_repository@sha256:$digest" && "$digest" =~ ^[0-9a-f]{64}$ ]]
+}
+
+# 用途 为允许的历史镜像引用找到可用的同仓库镜像身份。
+# 参数 reference 为历史配置中的引用，image 为当前运行的不可变镜像 ID。
+# 返回值 输出解析到同一镜像 ID 的已知 ACR 引用，来源未知或镜像不同则失败。
+matching_registry_reference() {
+  local reference=$1 image=$2 canonical suffix alias actual
+  canonical=${reference/#"$public_image_repository"/"$image_repository"}
+  suffix=${canonical#"$image_repository"}
+  [[ "$canonical" == "$image_repository$suffix" &&
+    "$suffix" =~ ^(@sha256:[0-9a-f]{64}|:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})$ ]] || return 1
+  for alias in "$image_repository$suffix" "$public_image_repository$suffix"; do
+    actual=$(docker image inspect --format '{{.Id}}' "$alias" 2>/dev/null) || continue
+    if [[ "$actual" == "$image" ]]; then
+      printf '%s\n' "$alias"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# 用途 用实际容器镜像绑定历史引用和源码修订，并为回滚选取固定摘要。
+# 参数 reference、image、revision 为发布记录中的镜像、实际镜像 ID 和记录的 Git 修订。
+# 返回值 输出同一镜像可用的受信固定摘要，缺少身份或出处证明时失败。
+pinned_running_reference() {
+  local reference=$1 image=$2 revision=$3 resolved actual_revision digests item
+  resolved=$(matching_registry_reference "$reference" "$image") || return 1
+  actual_revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") ||
+    return 1
+  if [[ "$actual_revision" != "$revision" ]]; then
+    echo '实际容器镜像的 OCI 修订与其发布记录不对应。' >&2
+    return 1
+  fi
+  if [[ "$resolved" == *@sha256:* ]]; then
+    printf '%s\n' "$resolved"
+    return 0
+  fi
+  digests=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image") || return 1
+  while IFS= read -r item; do
+    [[ "$item" == *@sha256:* ]] || continue
+    if resolved=$(matching_registry_reference "$item" "$image"); then
+      printf '%s\n' "$resolved"
+      return 0
+    fi
+  done <<< "$digests"
+  echo '运行镜像缺少受信镜像库的不可变摘要。' >&2
+  return 1
 }
 
 # 用途 运行完成后自动删除的受限候选工具容器。
@@ -200,19 +248,19 @@ release_directory() {
   printf '%s\n' "$directory"
 }
 
-# 用途 读取一份发布记录中的源码修订和固定镜像摘要。
+# 用途 读取一份发布记录中的源码修订和 Compose 实际解析的应用镜像。
 # 参数 directory 为通过路径约束的发布目录。
-# 返回值 输出可验证的修订和摘要引用，缺失或格式不符时失败。
+# 返回值 输出 Git 修订及镜像引用，文件无法读取或不可解析时失败。
 read_release_record() {
   local directory=$1 revision reference
   revision=$(cat -- "$directory/platform.revision") || return 1
-  reference=$(sed -n 's/^GRADE_TEST_APP_IMAGE=//p' "$directory/image.env") || return 1
   if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
     echo '发布记录的源码修订缺失或格式无效。' >&2
     return 1
   fi
-  if ! valid_image_reference "$reference"; then
-    echo '发布记录的镜像引用不是部署镜像库的固定摘要。' >&2
+  reference=$(compose_release "$directory" config --images app) || return 1
+  if [[ -z "$reference" || "$reference" =~ [[:space:]] ]]; then
+    echo '发布记录未解析出唯一的 Compose app 镜像。' >&2
     return 1
   fi
   printf '%s %s\n' "$revision" "$reference"
@@ -223,7 +271,7 @@ read_release_record() {
 # 返回值 输出真实运行的修订、摘要和 Compose 发布目录，证据不一致时拒绝。
 resolve_running_release() {
   local container=$1 image=$2
-  local config directory record revision expected configured_id actual_revision
+  local config directory record revision expected pinned
   config=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$container") ||
     return 1
   directory=$(release_directory "$config") || {
@@ -232,25 +280,18 @@ resolve_running_release() {
   }
   record=$(read_release_record "$directory") || return 1
   read -r revision expected <<< "$record"
-  configured_id=$(docker image inspect --format '{{.Id}}' "$expected") || return 1
-  if [[ "$configured_id" != "$image" ]]; then
-    echo '实际容器镜像 ID 与其 Compose 发布记录中的摘要不对应。' >&2
+  if ! pinned=$(pinned_running_reference "$expected" "$image" "$revision"); then
+    echo 'Compose 发布引用无法证实为受信镜像库中的实际运行镜像。' >&2
     return 1
   fi
-  actual_revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") ||
-    return 1
-  if [[ "$actual_revision" != "$revision" ]]; then
-    echo '实际容器镜像的 OCI 修订与其发布记录不对应。' >&2
-    return 1
-  fi
-  printf '%s %s %s\n' "$revision" "$expected" "$directory"
+  printf '%s %s %s\n' "$revision" "$pinned" "$directory"
 }
 
 # 用途 核对当前 Compose 应用与发布记录，建立后续发布的回滚依据。
 # 参数 recorded 为当前发布目录，recorded_revision 和 expected 为其中记录的修订及镜像。
 # 返回值 输出运行修订、引用、目录、容器和镜像 ID，无法确认时拒绝发布。
 running_release_image() {
-  local recorded=$1 recorded_revision=$2 expected=$3 container state running reference image verified
+  local recorded=$1 recorded_revision=$2 expected=$3 container state running reference image verified pinned
   container=$(compose_release "$recorded" ps --all --quiet app) || return 1
   if [[ -z "$container" ]]; then
     echo '当前发布的 Compose app 容器不存在。' >&2
@@ -270,9 +311,8 @@ running_release_image() {
     echo '无法从实际 Compose app 容器读取有效的不可变镜像 ID。' >&2
     return 1
   fi
-  if [[ "$reference" == "$expected" ||
-    "$(docker image inspect --format '{{.Id}}' "$expected" 2>/dev/null)" == "$image" ]]; then
-    printf '%s %s %s %s %s\n' "$recorded_revision" "$expected" "$recorded" "$container" "$image"
+  if pinned=$(pinned_running_reference "$expected" "$image" "$recorded_revision"); then
+    printf '%s %s %s %s %s\n' "$recorded_revision" "$pinned" "$recorded" "$container" "$image"
     return 0
   fi
   verified=$(resolve_running_release "$container" "$image") || {
@@ -317,6 +357,7 @@ current_runtime() {
 # 返回值 只输出两个修订及运行镜像引用，不写入测试环境。
 probe_current_runtime() {
   local path=$1 runtime recorded running reference unused
+  unset GRADE_TEST_APP_IMAGE GRADE_TEST_DB_PASSWORD
   if ! valid_deploy_directory "$path"; then
     echo '无法读取测试环境的专用发布目录。' >&2
     return 1
@@ -372,17 +413,16 @@ verify_deepseek_key() {
 }
 
 # 用途 应用发布失败时重新启动上一版，首发失败时停止候选应用。
-# 参数 candidate 为失败的发布目录，previous 为上一版目录或空值。
+# 参数 candidate 为失败的发布目录，previous 和 previous_image 为已核验的上一版发布目录及固定摘要。
 # 返回值 完成应用回退或停止时成功，处理失败时返回错误。
 restore_application() {
-  local candidate=$1 previous=$2 previous_image
+  local candidate=$1 previous=$2 previous_image=$3
   if [[ -z "$previous" ]]; then
     compose_release "$candidate" stop app
     return
   fi
-  previous_image=$(sed -n 's/^GRADE_TEST_APP_IMAGE=//p' "$previous/image.env") || return 1
-  compose_release "$previous" up --detach --no-deps --pull never app &&
-    wait_for_application "$previous" "$previous_image"
+  GRADE_TEST_APP_IMAGE="$previous_image" compose_release "$previous" up --detach --no-deps --pull never app &&
+    GRADE_TEST_APP_IMAGE="$previous_image" wait_for_application "$previous" "$previous_image"
 }
 
 # 用途 备份并演练升级后迁移数据库，通过内外探针后切换当前发布记录。
@@ -468,7 +508,7 @@ deploy_test() {
   fi
 
   echo '候选应用启动、健康检查或公网认证冒烟失败，尝试恢复应用，保留数据库与备份。' >&2
-  if ! restore_application "$candidate" "$previous"; then
+  if ! restore_application "$candidate" "$previous" "$running_reference"; then
     echo '应用恢复失败，需人工核查应用和数据库状态。' >&2
   fi
   return 1
