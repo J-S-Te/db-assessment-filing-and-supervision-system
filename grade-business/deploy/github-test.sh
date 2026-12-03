@@ -19,9 +19,9 @@ compose_release() {
     -f "$release/compose.yaml" "$@"
 }
 
-# 用途 确认旧版 Compose 会实际应用已核验的回滚摘要。
-# 参数 release 为历史发布目录，image 为经核验的固定镜像摘要。
-# 返回值 应用生效镜像等于该摘要时成功，否则中止应用切换。
+# 用途 确认旧版 Compose 会实际应用已核验的回滚镜像。
+# 参数 release 为历史发布目录，image 为经核验的固定摘要或本机镜像 ID。
+# 返回值 应用生效镜像等于该引用时成功，否则中止应用切换。
 verify_rollback_image() {
   local release=$1 image=$2 effective
   effective=$(GRADE_TEST_APP_IMAGE="$image" compose_release "$release" config --images app) || return 1
@@ -507,6 +507,59 @@ cache_rollback_image() {
   printf '%s\n' "$after"
 }
 
+# 用途 核对本机回滚归档并确认 Docker 从该归档载入了原运行镜像。
+# 参数 archive 为回滚归档目录，image 为实际运行镜像的不可变 ID。
+# 返回值 归档校验和、载入证明和本机镜像 ID 均一致时成功。
+load_local_rollback_image() {
+  local archive=$1 image=$2 loaded
+  if ! (cd -- "$archive" && sha256sum -c --status SHA256SUMS); then
+    echo '本机回滚归档校验失败。' >&2
+    return 1
+  fi
+  loaded=$(docker image load --input "$archive/image.tar") || return 1
+  if ! grep -Fxq -- "Loaded image ID: $image" <<< "$loaded" ||
+    [[ "$(docker image inspect --format '{{.Id}}' "$image")" != "$image" ]]; then
+    echo '回滚归档未载入预期的运行镜像 ID。' >&2
+    return 1
+  fi
+}
+
+# 用途 按实际镜像 ID 保存本机回滚归档，保留可验证的副本。
+# 参数 image 为实际运行镜像的不可变 ID，revision 为已核验的运行修订。
+# 返回值 归档写入、校验与重新载入成功后输出目录，任一失败时返回非零。
+save_local_rollback_image() {
+  local image=$1 revision=$2 archive
+  archive=$(mktemp -d "$deploy_dir/backups/rollback-${revision:0:12}.XXXXXXXX") || return 1
+  if ! docker image save --output "$archive/image.tar.partial" "$image" ||
+    [[ ! -s "$archive/image.tar.partial" ]]; then
+    rm -f -- "$archive/image.tar.partial"
+    echo '无法保存运行镜像的本机回滚归档。' >&2
+    return 1
+  fi
+  mv -- "$archive/image.tar.partial" "$archive/image.tar" || return 1
+  (cd -- "$archive" && sha256sum image.tar > SHA256SUMS) || return 1
+  load_local_rollback_image "$archive" "$image" || return 1
+  printf '已保存并重新载入实际运行镜像的本机回滚归档：%s\n' "$archive/image.tar" >&2
+  printf '%s\n' "$archive"
+}
+
+# 用途 创建按本机镜像 ID 启动的历史发布副本，供失败回滚及后续探测使用。
+# 参数 previous 为可信历史发布目录，image 为已归档的实际运行镜像 ID。
+# 返回值 输出通过 Compose 镜像核验的副本目录，复制或核验失败时返回非零。
+prepare_local_rollback_release() {
+  local previous=$1 image=$2 release
+  release=$(mktemp -d "$deploy_dir/releases/local-rollback.XXXXXXXX") || return 1
+  cp -- "$previous/compose.yaml" "$previous/image.env" "$previous/platform.revision" "$release/" ||
+    return 1
+  # 追加镜像 ID，保留历史发布中的其余环境配置和原发布记录。
+  printf '\nGRADE_TEST_APP_IMAGE=%s\n' "$image" >> "$release/image.env" || return 1
+  if [[ "$(compose_release "$release" config --images app)" != "$image" ]]; then
+    echo '历史 Compose 配置无法按已归档的本机镜像 ID 启动。' >&2
+    return 1
+  fi
+  printf '%s\n' "$release"
+}
+
 # 用途 独立应用已通过隔离演练的候选数据库迁移。
 # 参数 image 为候选镜像摘要引用。
 # 返回值 业务数据库迁移命令的退出状态。
@@ -550,13 +603,17 @@ verify_deepseek_key() {
 }
 
 # 用途 应用发布失败时重新启动上一版，首发失败时停止候选应用。
-# 参数 candidate 为失败的发布目录，previous 和 previous_image 为已核验的上一版发布目录及固定摘要。
+# 参数 candidate、previous 为候选与旧版发布目录，previous_image 为已核验镜像。
+# 参数 archive 为选填的本机回滚归档目录。
 # 返回值 完成应用回退或停止时成功，处理失败时返回错误。
 restore_application() {
-  local candidate=$1 previous=$2 previous_image=$3
+  local candidate=$1 previous=$2 previous_image=$3 archive=$4
   if [[ -z "$previous" ]]; then
     compose_release "$candidate" stop app
     return
+  fi
+  if [[ -n "$archive" ]]; then
+    load_local_rollback_image "$archive" "$previous_image" || return 1
   fi
   verify_rollback_image "$previous" "$previous_image" &&
     GRADE_TEST_APP_IMAGE="$previous_image" compose_release "$previous" up --detach --no-deps --pull never app &&
@@ -565,7 +622,7 @@ restore_application() {
 
 # 用途 备份并演练升级后迁移数据库，通过内外探针后切换当前发布记录。
 # 参数 依次为部署目录、ACR 摘要、Compose 配置、候选提交和已核验的线上快照。
-# 参数 可选第六项为流水线匹配到当前运行镜像 ID 的回滚 ACR 摘要。
+# 参数 可选第六项为匹配的回滚 ACR 摘要，或手动批准本机快照的运行修订。
 # 返回值 发布实际健康时成功，失败时返回非零。
 deploy_test() {
   if [[ $# != 5 && $# != 6 ]] || ! valid_deploy_directory "$1"; then
@@ -574,8 +631,9 @@ deploy_test() {
   fi
 
   local image=$2 payload=$3 revision=$4 expected_runtime=$5 rollback_image=${6:-}
-  local candidate previous='' previous_image='' database_release snapshot
+  local candidate previous previous_image database_release snapshot
   local recorded_revision running_revision running_reference current_app review_enabled
+  local runtime_mode=strict approved_revision rollback_archive='' rollback_release=''
   local digest=${image#"$image_repository@sha256:"}
   valid_image_reference "$image" &&
     [[ ${#payload} -le 16384 && "$revision" =~ ^[0-9a-f]{40}$ ]] || return 1
@@ -584,20 +642,37 @@ deploy_test() {
   exec 9>>"$deploy_dir/.deploy.lock"
   flock -w 60 9
   [[ ! -L "$deploy_dir/releases" && ! -L "$deploy_dir/backups" ]] || return 1
-  if [[ -n "$rollback_image" ]]; then
-    snapshot=$(cache_rollback_image "$expected_runtime" "$rollback_image") || return 1
-  else
-    snapshot=$(current_runtime) || {
-      echo '无法确认实际运行的上一版应用镜像，发布已中止。' >&2
-      return 1
-    }
-  fi
+  case "$rollback_image" in
+    local-snapshot:*)
+      approved_revision=${rollback_image#local-snapshot:}
+      [[ "$approved_revision" =~ ^[0-9a-f]{40}$ ]] || return 1
+      runtime_mode=recover
+      snapshot=$(current_runtime "$runtime_mode") || return 1
+      ;;
+    '')
+      snapshot=$(current_runtime) || {
+        echo '无法确认实际运行的上一版应用镜像，发布已中止。' >&2
+        return 1
+      }
+      ;;
+    *) snapshot=$(cache_rollback_image "$expected_runtime" "$rollback_image") || return 1 ;;
+  esac
   read -r recorded_revision running_revision running_reference previous current_app previous_image <<< "$snapshot"
   if [[ -z "$rollback_image" && "$recorded_revision $running_revision $running_reference" != "$expected_runtime" ]]; then
     echo '线上修订已变化，发布必须重新核对提交历史。' >&2
     return 1
   fi
   mkdir -p -- "$deploy_dir/releases" "$deploy_dir/backups"
+  if [[ "$runtime_mode" == recover ]]; then
+    if [[ "$running_reference" != needs-cache || "$running_revision" != "$approved_revision" ||
+      "$recorded_revision $running_revision $running_reference $previous_image" != "$expected_runtime" ]]; then
+      echo '本机回滚快照与已授权的运行修订不一致，发布已中止。' >&2
+      return 1
+    fi
+    rollback_archive=$(save_local_rollback_image "$previous_image" "$running_revision") || return 1
+    rollback_release=$(prepare_local_rollback_release "$previous" "$previous_image") || return 1
+    running_reference=$previous_image
+  fi
 
   docker pull "$image"
   if [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" != "$revision" ]]; then
@@ -630,7 +705,7 @@ deploy_test() {
     compose_release "$candidate" up --detach --wait --wait-timeout 90 postgres
   fi
   backup_database "$database_release" "$image" "$previous_image"
-  if [[ "$(current_runtime)" != "$snapshot" ]]; then
+  if [[ "$(current_runtime "$runtime_mode")" != "$snapshot" ]]; then
     echo '备份后实际运行版本或当前容器已变化，发布已中止。' >&2
     return 1
   fi
@@ -651,7 +726,7 @@ deploy_test() {
   fi
 
   echo '候选应用启动、健康检查或公网认证冒烟失败，尝试恢复应用，保留数据库与备份。' >&2
-  if ! restore_application "$candidate" "$previous" "$running_reference"; then
+  if ! restore_application "$candidate" "${rollback_release:-$previous}" "$running_reference" "$rollback_archive"; then
     echo '应用恢复失败，需人工核查应用和数据库状态。' >&2
   fi
   return 1
