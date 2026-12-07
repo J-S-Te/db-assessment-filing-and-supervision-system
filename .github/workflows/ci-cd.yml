@@ -54,38 +54,48 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: access-pbkdf2
+            scope: ./internal/access
+            shard: 0
+            total: 1
+            fasttest: false
+            tools: false
           - name: other-1/2
             scope: other
             shard: 0
             total: 2
+            fasttest: true
+            tools: true
           - name: other-2/2
             scope: other
             shard: 1
             total: 2
+            fasttest: true
+            tools: true
           - name: cases-1/2
             scope: ./internal/cases
             shard: 0
             total: 2
+            fasttest: true
+            tools: true
           - name: cases-2/2
             scope: ./internal/cases
             shard: 1
             total: 2
-          - name: manager-1/4
+            fasttest: true
+            tools: true
+          - name: manager-1/2
             scope: ./cmd/manager
             shard: 0
-            total: 4
-          - name: manager-2/4
+            total: 2
+            fasttest: true
+            tools: true
+          - name: manager-2/2
             scope: ./cmd/manager
             shard: 1
-            total: 4
-          - name: manager-3/4
-            scope: ./cmd/manager
-            shard: 2
-            total: 4
-          - name: manager-4/4
-            scope: ./cmd/manager
-            shard: 3
-            total: 4
+            total: 2
+            fasttest: true
+            tools: true
     services:
       postgres:
         image: postgres:16-alpine
@@ -109,6 +119,7 @@ jobs:
           go-version-file: grade-business/go.mod
           cache-dependency-path: grade-business/go.sum
       - name: Install document preview and OCR tools
+        if: matrix.tools
         run: |
           # 区域镜像下载中断会占满测试时限，统一从 Ubuntu 官方归档站取包。
           ubuntu_mirrors=/etc/apt/apt-mirrors.txt
@@ -129,21 +140,28 @@ jobs:
           TEST_SCOPE: ${{ matrix.scope }}
           TEST_SHARD: ${{ matrix.shard }}
           TEST_TOTAL: ${{ matrix.total }}
+          TEST_FAST: ${{ matrix.fasttest }}
         run: |
           set -euo pipefail
+          extra_flags=()
+          if [[ "$TEST_FAST" == "true" ]]; then
+            extra_flags=(-tags fasttest)
+          fi
           if [[ "$TEST_SCOPE" == "other" ]]; then
             mapfile -t pkgs < <(go list ./... \
-              | grep -v -E '/(cmd/manager|internal/cases)$' \
+              | grep -v -E '/(cmd/manager|internal/cases|internal/access)$' \
               | awk -v s="$TEST_SHARD" -v n="$TEST_TOTAL" '(NR - 1) % n == s')
             [[ "${#pkgs[@]}" -gt 0 ]]
-            go test -race -count=1 -p 4 -timeout 15m "${pkgs[@]}"
+            go test -race -count=1 -p 4 -timeout 15m "${extra_flags[@]}" "${pkgs[@]}"
+          elif [[ "$TEST_TOTAL" -eq 1 ]]; then
+            go test -race -count=1 -timeout 15m "${extra_flags[@]}" "$TEST_SCOPE"
           else
-            pattern=$(go test -list '^Test' "$TEST_SCOPE" \
+            pattern=$(go test -list '^Test' "${extra_flags[@]}" "$TEST_SCOPE" \
               | grep '^Test' \
               | awk -v s="$TEST_SHARD" -v n="$TEST_TOTAL" '(NR - 1) % n == s' \
               | paste -sd'|' -)
             [[ -n "$pattern" ]]
-            go test -race -count=1 -timeout 15m -run "^(${pattern})$" "$TEST_SCOPE"
+            go test -race -count=1 -timeout 15m "${extra_flags[@]}" -run "^(${pattern})$" "$TEST_SCOPE"
           fi
 
   image:
