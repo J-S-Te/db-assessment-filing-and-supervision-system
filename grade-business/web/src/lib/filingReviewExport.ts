@@ -46,7 +46,8 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
         item.ruleId === issue.ruleId && item.message && equalNote(item.message, issue.message))))
   const visibleIssues = issues.filter(issue => issue.review || issue.source !== 'coverage' ||
     !gaps.some(gap => matchesGapIssue(gap, issue)))
-  const ruleTitle = (ruleId?: string) => titles.get(ruleId ?? '') ?? '未归属到具体规则的事项'
+  const ruleTitle = (ruleId?: string) => titles.get(ruleId ?? '') ??
+    (ruleId === 'carried_data' ? '承载数据准确性' : '未归属到具体规则的事项')
   const pending = new Map<string, { title: string; notes: Map<string, Set<string>>; anchors: Set<string> }>()
   const needReview = (ruleId: string | undefined, message: string, anchor: string, label?: string) => {
     const title = ruleTitle(ruleId)
@@ -61,9 +62,9 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
   }
 
   for (const { item, check, citations } of rows) {
-    const detail = visibleIssues.some(issue => issue.ruleId === item.ruleId) ||
-      subchecks.some(subcheck => subcheck.ruleId === item.ruleId && subcheck.status !== 'checked') ||
-      gaps.some(gap => gap.subcheckRuleId === item.ruleId)
+    const detail = visibleIssues.some(issue => exportRuleId(issue.ruleId, issue.checkKey || issue.field) === item.ruleId) ||
+      subchecks.some(subcheck => exportRuleId(subcheck.ruleId, subcheck.key) === item.ruleId && subcheck.status !== 'checked') ||
+      gaps.some(gap => exportRuleId(gap.subcheckRuleId, gap.subcheckKey) === item.ruleId)
     if (item.review || check && (check.status === 'pass' ? !compact : !detail)) {
       records.push([
         item.title, '规则结论', check ? filingRuleCheckLabels[check.status] : '',
@@ -73,16 +74,8 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
       ])
     }
   }
-  const passes = [
-    ...rows.filter(({ check }) => check?.status === 'pass').map(({ item }) => item.title),
-    ...passed.map(subcheck => [auditCheckpointLabel(subcheck.key, subcheck.title), subcheck.message && localizeAuditCheckpointText(subcheck.message)].filter(Boolean).join(' · ')),
-  ]
-  if (compact && passes.length) {
-    const anchors = passed.flatMap(subcheck => (subcheck.evidence ?? []).map(evidence => formatCitation({ evidence })))
-    records.push(['已通过的审核项和子项', '已通过汇总', '已通过', '原件核验',
-      [...new Set(passes)].join('\n'), [...new Set(anchors)].join('\n'), '', '', '', ''])
-  }
-  for (const issue of visibleIssues) records.push(issueCells(ruleTitle(issue.ruleId), issue))
+  if (compact) records.push(...passedCategoryRecords(rows, passed, ruleTitle))
+  for (const issue of visibleIssues) records.push(issueCells(ruleTitle(exportRuleId(issue.ruleId, issue.checkKey || issue.field)), issue))
 
   for (const subcheck of subchecks) {
     if (compact && subcheck.status === 'checked') continue
@@ -91,7 +84,10 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
       equalNote(issue.message, subcheck.message) && sameEvidenceRange(issue.evidence, subcheck.evidence))
     if (sameIssue) continue
     if (!compact || subcheck.status === 'issue_found' || subcheck.status === 'not_applicable') {
-      records.push([titles.get(subcheck.ruleId) ?? auditCheckpointLabel(subcheck.key, subcheck.title), '子项回执', filingRuleExecutionLabels[subcheck.status], '本地核验',
+      const category = exportRuleId(subcheck.ruleId, subcheck.key)
+      const title = titles.get(category ?? '') ?? (category === 'carried_data'
+        ? '承载数据准确性' : auditCheckpointLabel(subcheck.key, subcheck.title))
+      records.push([title, '子项回执', filingRuleExecutionLabels[subcheck.status], '本地核验',
         [auditCheckpointLabel(subcheck.key, subcheck.title), subcheck.message && localizeAuditCheckpointText(subcheck.message)].filter(Boolean).join(' · '),
         (subcheck.evidence ?? []).map(evidence => formatCitation({ evidence })).join('\n'), '', '', '', ''])
       continue
@@ -101,7 +97,7 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
     const message = gap?.reason ?? subcheck.message ?? '未完成'
     const anchor = (subcheck.evidence ?? []).map(evidence => formatCitation({ evidence })).join('\n')
     if (!gap || !visibleIssues.some(issue => matchesGapIssue(gap, issue))) {
-      needReview(subcheck.ruleId, message, anchor || (gap ? gapAnchor(gap) : ''), auditCheckpointLabel(subcheck.key, subcheck.title))
+      needReview(exportRuleId(subcheck.ruleId, subcheck.key), message, anchor || (gap ? gapAnchor(gap) : ''), auditCheckpointLabel(subcheck.key, subcheck.title))
     }
   }
   for (const gap of gaps) {
@@ -109,9 +105,9 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
       (gap.subcheckScopeKey ?? '') === (item.scopeKey ?? ''))
     if (represented || visibleIssues.some(issue => matchesGapIssue(gap, issue))) continue
     if (compact) {
-      needReview(gap.subcheckRuleId, gap.reason, gapAnchor(gap), gap.subcheckKey && auditCheckpointLabel(gap.subcheckKey))
+      needReview(exportRuleId(gap.subcheckRuleId, gap.subcheckKey), gap.reason, gapAnchor(gap), gap.subcheckKey && auditCheckpointLabel(gap.subcheckKey))
     } else {
-      records.push([ruleTitle(gap.subcheckRuleId), '覆盖缺口', '未完成', '覆盖缺口',
+      records.push([ruleTitle(exportRuleId(gap.subcheckRuleId, gap.subcheckKey)), '覆盖缺口', '未完成', '覆盖缺口',
         localizeAuditCheckpointText(gap.reason), gapAnchor(gap), '', '', '', ''])
     }
   }
@@ -130,6 +126,76 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
   const lines = [csvRow(header), ...records.map(record => csvRow([...common, ...record]))]
   const base = [context.title, context.scope].filter(Boolean).join('-').replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '-')
   return { text: '\ufeff' + lines.join('\r\n') + '\r\n', fileName: [...base].slice(0, 58).join('') + '-审核批注.csv' }
+}
+
+/**
+ * 用途 在导出时确定检查点的审核大类，兼容表六旧批次的内部规则归属。
+ * 参数 ruleId、key 为来源规则及检查点。
+ * 返回值 按业务职责展示的审核规则标识。
+ */
+function exportRuleId(ruleId?: string, key?: string) {
+  return key === 'filing_table_6_count' ? 'carried_data' : ruleId
+}
+
+/**
+ * 用途 将已通过的规则和子项按审核大类汇总并合并同职责的复述。
+ * 参数 rows、passed 为可见规则及已核验的子项，title 为规则业务名称查询。
+ * 返回值 每个有通过项的审核大类一条 CSV 记录，原件出处只进入所属大类。
+ */
+function passedCategoryRecords(rows: readonly ExportRow[],
+  passed: NonNullable<FilingAuditCoverage['subchecks']>,
+  title: (ruleId?: string) => string,
+) {
+  const groups = new Map<string, { notes: Map<string, Set<string>>; anchors: Set<string> }>()
+  for (const { item, check, citations } of rows) {
+    if (check?.status === 'pass') {
+      addPassedCategoryItem(groups, item.ruleId, item.title, '', citations.map(formatCitation))
+    }
+  }
+  for (const check of passed) {
+    const key = exportRuleId(check.ruleId, check.key) ?? ''
+    const label = passedCheckpointLabel(check.key, check.title)
+    addPassedCategoryItem(groups, key, label, localizeAuditCheckpointText(check.message ?? ''),
+      (check.evidence ?? []).map(evidence => formatCitation({ evidence })))
+  }
+  return [...groups].map(([ruleId, group]) => {
+    const notes = [...group.notes].map(([label, details]) =>
+      [label, ...details].filter(Boolean).join(' · '))
+    return [title(ruleId), '已通过汇总', '已通过', '原件核验',
+      notes.join('\n'), [...group.anchors].join('\n'), '', '', '', '']
+  })
+}
+
+/**
+ * 用途 将同大类同业务子项的结论和依据合并入汇总。
+ * 参数 groups、rule、label、note、anchors 分别为汇总、归属、子项名、说明和该子项原件出处。
+ * 返回值 无，重复名称与出处只展示一次。
+ */
+function addPassedCategoryItem(
+  groups: Map<string, { notes: Map<string, Set<string>>; anchors: Set<string> }>,
+  rule: string, label: string, note: string, anchors: readonly string[],
+) {
+  const group = groups.get(rule) ?? { notes: new Map<string, Set<string>>(), anchors: new Set<string>() }
+  const details = group.notes.get(label) ?? new Set<string>()
+  if (note && note !== label) details.add(note)
+  group.notes.set(label, details)
+  for (const anchor of anchors) {
+    if (anchor) group.anchors.add(anchor)
+  }
+  groups.set(rule, group)
+}
+
+/**
+ * 用途 合并已核通过的同职责子项名称，同时保留各份原件引用。
+ * 参数 key、fallback 为检查点标识和原回执标签。
+ * 返回值 导出使用的业务子项名称。
+ */
+function passedCheckpointLabel(key: string, fallback: string) {
+  if (key === 'report_technology_usage' || key === 'form_report_technology_usage') {
+    return 'R02-08 新技术新应用采用情况'
+  }
+  if (key === 'report_system_data_call') return 'R03-06 系统和数据调用'
+  return auditCheckpointLabel(key, fallback)
 }
 
 /**

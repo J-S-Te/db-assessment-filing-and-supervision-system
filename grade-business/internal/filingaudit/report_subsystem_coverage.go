@@ -218,6 +218,9 @@ func subsystemRowCoverage(docs []Document, checks []Result) []AuditSubcheck {
 			if finding, ok := verified[item.ScopeKey]; ok {
 				item.Status, item.Message = "checked", "本行实填名称和功能描述均进入审核并有原文回执"
 				item.Evidence = slices.Clone(finding.Evidence)
+				if finding.Text == compactLocalSubsystemMessage {
+					item.Message = finding.Text
+				}
 			}
 			receipts = append(receipts, item)
 		}

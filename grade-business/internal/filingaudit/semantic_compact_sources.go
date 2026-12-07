@@ -45,6 +45,18 @@ func semanticCrossSectionSource(spec checkpointRegistration, src preparedSource)
 	}
 	text := src.Prompt.Text
 	switch spec.CheckpointID {
+	case "business_impact_subject":
+		return (meta.SectionCode == "R07" || meta.SectionCode == "R08") && semanticImpactStatement(text)
+	case "service_impact_subject":
+		return (meta.SectionCode == "R11" || meta.SectionCode == "R12") && semanticImpactStatement(text)
+	case "report_data_system_scope":
+		return (meta.SectionCode == "R04" || meta.SectionCode == "R01" || meta.SectionCode == "R05") &&
+			containsOne(text, []string{"本系统", "该系统", "业务数据", "承载的数据"}) &&
+			containsOne(text, []string{"承载", "处理", "归属", "产生", "数据包括", "数据包含", "数据流转"})
+	case "report_data_responsibility":
+		return (meta.SectionCode == "R04" || meta.SectionCode == "R01" || meta.SectionCode == "R05") &&
+			containsOne(text, []string{"数据安全", "数据管理", "数据保护", "数据处理"}) &&
+			containsOne(text, []string{"负责", "职责", "承担", "责任部门", "主管"})
 	case "report_business_scale":
 		return meta.SectionCode == "R06" && semanticScaleQuantity.MatchString(text)
 	case "report_system_data_call":
@@ -57,6 +69,24 @@ func semanticCrossSectionSource(spec checkpointRegistration, src preparedSource)
 	default:
 		return false
 	}
+}
+
+// semanticLinkedProofRequired 用途 标识必须有明确范围或论证原句的语义检查点。
+// 参数 checkpoint 为当前检查点标识。
+// 返回值 需要相关原句支持通过回执时为真。
+func semanticLinkedProofRequired(checkpoint string) bool {
+	return checkpoint == "business_impact_subject" || checkpoint == "service_impact_subject" ||
+		checkpoint == "report_data_system_scope"
+}
+
+// semanticImpactStatement 用途 识别同时说明侵害对象和后果的原文。
+// 参数 text 为同一报告的实际影响论证。
+// 返回值 包含客体与影响陈述时为真，章节名和模板说明不成立。
+func semanticImpactStatement(text string) bool {
+	// 具体侵害论证可以用“如果”说明失效情形，仍须指向实际客体及后果。
+	return !containsOne(text, []string{"样例", "示例", "填写说明", "填表说明", "模板", "□", "☐"}) &&
+		containsOne(text, []string{"公民", "法人", "合法权益", "社会秩序", "公共利益", "国家安全"}) &&
+		containsOne(text, []string{"侵害", "损害", "影响", "后果", "造成", "导致", "危害"})
 }
 
 // semanticTargetSource 用途 优先取同份报告的实际子节，缺失时采用父节全文。

@@ -66,11 +66,15 @@ func compactSemanticPass(spec checkpointRegistration, job semanticJob, index map
 	for _, src := range job.sources {
 		meta := src.Prompt.Metadata
 		if meta == nil || used[meta.DocType] || src.Ref.Kind == "image_location" ||
-			(meta.DocType == report && spec.ReportCheck != "" && !semanticTargetSource(spec, src, job.sources)) ||
+			(meta.DocType == report && spec.ReportCheck != "" && !semanticTargetSource(spec, src, job.sources) &&
+				!semanticCrossSectionSource(spec, src)) ||
 			(meta.DocType == form && spec.Trigger != onPairedObject && spec.ReportCheck != "") ||
 			(meta.DocType == report && (spec.Trigger == onForm || spec.Trigger == onBoundUnit)) ||
 			strings.TrimSpace(src.Prompt.Text) == "" ||
 			(meta.DocType == report && semanticReportHeading(src.Prompt.Text) != "") {
+			continue
+		}
+		if semanticLinkedProofRequired(spec.CheckpointID) && !semanticCrossSectionSource(spec, src) {
 			continue
 		}
 		if spec.RuleID == "seals" && src.Ref.Kind != "image" {
@@ -129,4 +133,88 @@ func compactSubsystemReceipt(spec checkpointRegistration, job semanticJob,
 		}
 	}
 	return semanticReceipt{spec: spec, result: semanticSubsystemReceipt(spec, result, facts, index)}
+}
+
+const compactSubsystemPrompt = `
+R03 子系统续表独立使用 subsystem_candidates。每对 ID 分别指向同一物理行的名称和功能。读到两格实填后，把该对原样放进 subsystem_rows，包含每一个已核对的续表行。只输出 ID，禁止输出 report_subsystem_row 检查点、抄写功能段落或生成事实数组。不确定的行省略。`
+
+const compactImpactPrompt = `
+R08-01 核验业务信息受损的实际侵害客体，联读 R07/R08。R11-02 核验系统服务中断的实际侵害客体，联读 R11/R12。如果报告明确写出影响对象和后果，在 checks 返回 pass 和最短的实际论证原文。只出现章节名、选项或抽象模板时保留待核。`
+
+const compactDataScopePrompt = `
+R04-01 按 R04 的实填数据类别与处理对象核对报告所指系统，R01/R05 明确关联本系统的数据范围也可作为依据。已说清数据归属时在 checks 返回 pass 和原文。R04-04 联读 R04、R01/R05 中实际承担数据管理或安全职责的部门，按 AI_EXTRACT 在 facts 提取担当部门和角色，附明确职责的原文。单位名称或一般网络安全分工不能单独证明数据职责。`
+
+// compactSubsystemCandidates 用途 为每个原件实填续表行定位已发送的两栏候选 ID。
+// 参数 job 为同一对象范围的语义包，只使用本轮已经发出的来源索引。
+// 返回值 按原件顺序的名称与功能坐标对，原件只有一侧内容时留待核查。
+func compactSubsystemCandidates(job semanticJob) [][2]string {
+	locations := make(map[materialKey]map[string]string)
+	for _, src := range job.sources {
+		meta := src.Prompt.Metadata
+		if meta == nil || meta.DocType != report || meta.ObjectID != job.owner || src.Prompt.Structure == nil {
+			continue
+		}
+		key := src.Ref.materialKey()
+		if locations[key] == nil {
+			locations[key] = make(map[string]string)
+		}
+		locations[key][src.Ref.Location] = src.Prompt.ID
+	}
+	var candidates [][2]string
+	for _, doc := range job.docs {
+		if doc.Kind != report {
+			continue
+		}
+		ids := locations[doc.materialKey()]
+		_, rows := subsystemTableRows(doc.Lines)
+		for _, row := range rows {
+			if len(row.name) > 0 && len(row.function) > 0 {
+				pair := [2]string{ids[doc.Lines[row.name[0]].Location], ids[doc.Lines[row.function[0]].Location]}
+				if pair[0] != "" && pair[1] != "" {
+					candidates = append(candidates, pair)
+				}
+			}
+		}
+	}
+	return candidates
+}
+
+const compactLocalSubsystemMessage = "按原件格位核对本行名称与功能均已填写"
+
+// compactOriginalSubsystemReceipt 用途 在模型坐标缺失时独立核验续表的实填完整性。
+// 参数 spec、job 为子系统检查点和同批已完整送审的原文。
+// 返回值 带物理格位的本地回执。任一行缺栏、截断或定位不明时不能整体通过。
+func compactOriginalSubsystemReceipt(spec checkpointRegistration, job semanticJob) semanticReceipt {
+	candidates := compactSubsystemCandidates(job)
+	rows := make([][]string, 0, len(candidates))
+	for _, pair := range candidates {
+		rows = append(rows, []string{pair[0], pair[1]})
+	}
+	receipt := compactSubsystemReceipt(spec, job, indexPreparedSources(job.sources), rows)
+	receipt.result.structuredOnly = true
+	if receipt.result.Status == "pass" {
+		receipt.result.Message = "已按原件格位逐行核对 R03 子系统名称与功能实填"
+		for i := range receipt.result.findings {
+			receipt.result.findings[i].Text = compactLocalSubsystemMessage
+		}
+	}
+	return receipt
+}
+
+// compactReviewMessage 用途 在原件确实未能证实时标明具体复核内容。
+// 参数 checkpoint、fallback 为检查点及其他检查点沿用的通用业务说明。
+// 返回值 可直接提交人工复核的具体提示。
+func compactReviewMessage(checkpoint, fallback string) string {
+	switch checkpoint {
+	case "business_impact_subject":
+		return "请核对报告 R07/R08 中业务信息受损时影响的对象和后果。"
+	case "service_impact_subject":
+		return "请核对报告 R11/R12 中系统服务中断时影响的对象和后果。"
+	case "report_data_system_scope":
+		return "请核对报告 R04 所列数据由哪个系统承载或处理。"
+	case "report_data_responsibility":
+		return "请核对原件中承担本系统数据安全管理职责的部门及分工。"
+	default:
+		return fallback
+	}
 }

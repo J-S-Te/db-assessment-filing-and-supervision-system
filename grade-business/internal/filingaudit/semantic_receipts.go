@@ -33,8 +33,9 @@ func readSemanticReply(raw []byte, compact bool) (semanticReply, bool) {
 		return reply, err == nil && (reply.Facts != nil || reply.Checks != nil ||
 			reply.PassedCodes != nil || reply.SubsystemRows != nil)
 	}
+	raw = compactReplyJSON(raw)
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
+	if json.Unmarshal(raw, &fields) != nil && json.Unmarshal(repairCompactStrings(raw), &fields) != nil {
 		return reply, false
 	}
 	reply.Facts = semanticReplyItems[[]json.RawMessage](fields["facts"])
@@ -202,6 +203,9 @@ func semanticFactSection(spec checkpointRegistration, src preparedSource, source
 		return meta.DocType == form && (meta.SectionCode == "F04" || meta.SectionCode == "F05") ||
 			meta.DocType == report && meta.SectionCode == "R02"
 	}
+	if compact && spec.CheckpointID == "report_data_responsibility" {
+		return semanticCrossSectionSource(spec, src)
+	}
 	return meta.SectionCode != "COVER" && !isTopologyOCRHint(src.Ref) &&
 		(semanticTargetSource(spec, src, sources) || compact && semanticCrossSectionSource(spec, src))
 }
@@ -261,6 +265,9 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 ) (semanticReceipt, []value) {
 	result := Result{RuleID: spec.RuleID, Status: "manual", CheckKeys: []string{spec.CheckpointID},
 		Message: "请核对原件中本项的实填内容；目前无法确认引用位置或字段对应关系。"}
+	if job.compact {
+		result.Message = compactReviewMessage(spec.CheckpointID, result.Message)
+	}
 	if len(raw) == 0 {
 		return semanticReceipt{spec, result, true}, nil
 	}
@@ -400,6 +407,9 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 ) Result {
 	manual := Result{RuleID: spec.RuleID, Status: "manual", Message: "请核对原件是否明确记载本检查项所需内容。",
 		CheckKeys: []string{spec.CheckpointID}}
+	if job.compact {
+		manual.Message = compactReviewMessage(spec.CheckpointID, manual.Message)
+	}
 	if job.compact && spec.CheckpointID == "report_topology_scope" {
 		manual.Message = "请查看拓扑原图，核对设备连线与网络边界。"
 	}
@@ -439,6 +449,9 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 		}
 		if !slices.ContainsFunc(citations, func(citation aiCitation) bool {
 			source := index[citation.SourceID]
+			if job.compact && item.Status == "pass" && semanticLinkedProofRequired(spec.CheckpointID) {
+				return semanticCrossSectionSource(spec, source)
+			}
 			return !isTopologyOCRHint(source.Ref) && (semanticTargetSource(spec, source, job.sources) ||
 				job.compact && item.Status == "pass" && semanticCrossSectionSource(spec, source))
 		}) {

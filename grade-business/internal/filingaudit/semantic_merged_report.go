@@ -7,6 +7,9 @@ import (
 )
 
 var mergedReportFacts = map[string]*regexp.Regexp{
+	"report_data_system_scope": regexp.MustCompile(
+		`(?:系统(?:主要)?(?:承载|处理|产生)(?:的)?(?:业务)?数据(?:主要)?(?:包括|包含|分为)[：:]?[^。；;
+]{2,120}|(?:所有|全部|上述)数据仅(?:由|供|在)?(?:本|该)系统(?:自身|本身)?(?:处理|使用|存储))`),
 	"report_data_categories": regexp.MustCompile(
 		`(?:承载的数据|处理的数据|业务数据)(?:主要)?(?:包括|包含|分为)[：:]?[^。；;\n]{2,120}`),
 	"report_data_classification": regexp.MustCompile(
