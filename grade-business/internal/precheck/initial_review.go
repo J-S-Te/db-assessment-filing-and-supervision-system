@@ -2,6 +2,7 @@ package precheck
 
 import (
 	"context"
+	"time"
 
 	"grade-business/internal/filingaudit"
 )
@@ -28,8 +29,7 @@ func queuedInitialReview(findings []Finding) InitialReview {
 func (s *Service) saveInitialReview(ctx context.Context, run *aiExecution,
 	docs []filingaudit.Document, plan []filingaudit.AuditSubcheck,
 ) error {
-	coverage, issues := filingaudit.InitialAuditReview(docs, plan)
-	result := InitialReview{Findings: run.findings, Coverage: coverage, ConfirmedIssues: issues}
+	result := s.localInitialReview(run.findings, docs, plan)
 	tag, err := s.pool.Exec(ctx, `UPDATE filing_prechecks
 		SET initial_review=$3,unit_fingerprint=$4 `+currentPrecheckClaim,
 		run.job, run.claim, result, run.unitKey)
@@ -37,4 +37,43 @@ func (s *Service) saveInitialReview(ctx context.Context, run *aiExecution,
 		return errAIInputSuperseded
 	}
 	return err
+}
+
+// localInitialReview 用途 为提交响应和后台执行使用同一套首版发布口径。
+// 参数 findings、docs、plan 为必传件核验、同批材料及本地检查计划。
+// 返回值 可保存及立即展示的首版核验结果。
+func (s *Service) localInitialReview(findings []Finding, docs []filingaudit.Document,
+	plan []filingaudit.AuditSubcheck,
+) InitialReview {
+	var review InitialReview
+	review.Findings = findings
+	if s.prepareContent != nil {
+		review.Coverage, review.ConfirmedIssues = filingaudit.InitialPreparedAuditReview(docs, plan)
+	} else {
+		review.Coverage, review.ConfirmedIssues = filingaudit.InitialAuditReview(docs, plan)
+	}
+	return review
+}
+
+// queuedReviewForSnapshot 用途 复用同版本热特征立即生成首版，冷材料直接走后台准备。
+// 参数 ctx、filing、snapshot、findings 为当前提交、材料快照及必传件核验结果。
+// 返回值 提交首版以及用于失效判断的单位快照指纹，冷材料的指纹为空。
+func (s *Service) queuedReviewForSnapshot(ctx context.Context, filing string,
+	snapshot Snapshot, findings []Finding,
+) (InitialReview, string) {
+	if s.prepareContent == nil {
+		return queuedInitialReview(findings), ""
+	}
+	bounded, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	docs, unit, err := s.readPreparedSnapshot(bounded, filing, snapshot.Materials, &snapshot.Revision)
+	if err != nil {
+		return queuedInitialReview(findings), ""
+	}
+	docs = includeUnreadableMaterials(filingaudit.FilingReviewMaterials(docs), snapshot.Materials)
+	review := s.localInitialReview(findings, docs, filingaudit.PlanAuditSubchecks(docs, unit))
+	if bounded.Err() != nil {
+		return queuedInitialReview(findings), ""
+	}
+	return review, unitFingerprint(unit)
 }

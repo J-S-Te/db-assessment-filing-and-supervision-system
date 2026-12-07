@@ -68,7 +68,44 @@ func legacyTextParagraphs() []string {
 	}
 }
 
-// legacyTextFilingFixture 用途 生成按栏名补出逻辑行的旧版 DOC 合成备案表。
+var historicalFixtureRows = map[int]map[string][]int{
+	1: {
+		"单位名称":          {1, 1},
+		"单位统一社会信用代码":    {1, 1},
+		"行政区划代码":        {1, 1},
+		"隶属关系":          {1, 2},
+		"本次备案的定级对象数量":   {1, 1},
+		"第二级定级对象数":      {1, 1},
+		"第三级定级对象数":      {1, 1},
+		"第四级定级对象数":      {1, 1},
+		"第五级定级对象数":      {1, 1},
+		"定级对象总数（含本次备案）": {1, 1},
+		"第一级定级对象数":      {1, 1},
+	},
+	2: {
+		"定级对象":   {1, 1},
+		"定级对象编号": {1, 1, 1, 1, 1, 1},
+		"定级对象类型": {1, 3},
+		"服务范围":   {1, 3},
+		"服务对象":   {1, 1},
+		"网络性质":   {1, 3},
+		"网络互联情况": {1, 2},
+	},
+	6: {
+		"数据名称":          {1, 1},
+		"数据安全责任部门":      {1, 1},
+		"数据安全负责人":       {1, 1},
+		"个人信息涉及情况":      {1, 2},
+		"数据总量":          {1, 2},
+		"数据月增长量":        {1, 1},
+		"数据来源（可多选）":     {1, 2},
+		"单位间数据流转情况":     {1, 2},
+		"与其他数据处理者的交互情况": {1, 4},
+		"数据存储位置（名称）":    {1, 5},
+	},
+}
+
+// legacyTextFilingFixture 用途 模拟已持久化的历史 DOC 结构化收据。
 // 参数 paragraphs 为按正文顺序的段落文字。
 // 返回值 各段带独立段号、已补出表一、表二、表六逻辑行的备案表。
 func legacyTextFilingFixture(paragraphs []string) Document {
@@ -76,7 +113,31 @@ func legacyTextFilingFixture(paragraphs []string) Document {
 	for index, text := range paragraphs {
 		doc.Lines = append(doc.Lines, Line{Location: fmt.Sprintf("第 %d 段", index+1), Text: text})
 	}
-	attachLegacyFilingFormRows(doc.Lines)
+	var table, page int
+	for i, line := range doc.Lines {
+		for n, heading := range []string{"表一", "表二", "表三", "表四", "表五", "表六"} {
+			if strings.HasPrefix(line.Text, heading) {
+				table, page = n+1, i+1
+				break
+			}
+		}
+		sizes := historicalFixtureRows[table][line.Text]
+		if len(sizes) == 0 {
+			continue
+		}
+		row := &filingFormRow{Table: table, Page: page, Legacy: true}
+		start := i
+		for _, size := range sizes {
+			if start+size > len(doc.Lines) {
+				break
+			}
+			cells := paragraphs[start : start+size]
+			row.Cells = append(row.Cells, filingFormCell{Text: strings.Join(cells, " "),
+				Line: start, End: start + size, Location: doc.Lines[start].Location})
+			start += size
+		}
+		doc.Lines[i].FormRow = row
+	}
 	return doc
 }
 
@@ -143,16 +204,9 @@ func TestLegacyTextFilingRows(t *testing.T) {
 	if count := len(filingSubcheckTables(doc, 1, 2, 6)); count != 3 {
 		t.Fatalf("应按表一、表二、表六各成一张物理表，实际 %d", count)
 	}
-	guarded := Document{Kind: form, FileName: "备案表.doc"}
-	for index, text := range legacyTextParagraphs() {
-		guarded.Lines = append(guarded.Lines, Line{Location: fmt.Sprintf("第 %d 段", index+1), Text: text})
-	}
-	guarded.Lines[0].FormRow = &filingFormRow{Table: 1}
-	attachLegacyFilingFormRows(guarded.Lines)
-	if slices.ContainsFunc(guarded.Lines, func(line Line) bool {
-		return line.FormRow != nil && line.FormRow.Legacy
-	}) {
-		t.Fatal("已有 Word 表格结构时不应再补逻辑行")
+	structured := fixtureFormRow(doc, 1, 3, 4)
+	if structured.Legacy || len(structured.Cells) != 2 {
+		t.Fatal("物理 Word 表格不能误标为历史逻辑行")
 	}
 }
 

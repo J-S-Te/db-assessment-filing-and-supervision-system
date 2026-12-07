@@ -56,6 +56,7 @@ const maxConcurrentSummaryGroups = 2
 
 // DeepSeek 调用官方 Flash API 并将返回的依据校验到原件。
 type DeepSeek struct {
+	productionSemantic bool
 	config             DeepSeekConfig
 	key                string
 	endpoint           string
@@ -63,6 +64,7 @@ type DeepSeek struct {
 	provider           *providerAdmission
 	localAuditPlan     []AuditSubcheck
 	auditSubcheckPlan  []AuditSubcheck
+	board              *checkpointBoard
 	windowWork         *exactReviewWork[BatchResult]
 	gradeWork          *exactReviewWork[gradeDependencyDecision]
 	ocrWork            *exactReviewWork[string]
@@ -88,6 +90,8 @@ type promptSource struct {
 	Matrix                *matrixCell   `json:"matrixCell,omitempty"`
 	CertificateTechnology string        `json:"certificateImageFor,omitempty"`
 	Structure             *wordLocation `json:"wordStructure,omitempty"`
+
+	Metadata *sourceMetadata `json:"metadata,omitempty"`
 }
 
 // supportsRule 用途 判断原文是否已被服务端明确分配给当前规则。
@@ -101,13 +105,14 @@ func (source promptSource) supportsRule(rule string) bool {
 }
 
 type preparedSource struct {
-	Prompt          promptSource
-	Ref             Evidence
-	VisualStatus    string
-	OriginalText    []Line `json:"-"`
-	CertificateSlot string `json:"-"`
-	ocrFallback     bool
-	subsystemCell   bool
+	Prompt           promptSource
+	Ref              Evidence
+	VisualStatus     string
+	OriginalText     []Line `json:"-"`
+	CertificateSlot  string `json:"-"`
+	ocrFallback      bool
+	subsystemCell    bool
+	checkpointScoped bool
 	// proof 由同一请求的来源共享，避免重复扫描同一材料快照的分节。
 	proof *proofSections
 }
@@ -240,7 +245,7 @@ func (d *DeepSeek) requestBodyWithWindow(sources []preparedSource, unit Unit, ki
 	if window != nil {
 		instructions += documentWindowPrompt
 	}
-	local := d.localAuditPromptChecks(sources, rules)
+	local := d.phase2PromptLocalChecks(sources, rules)
 	if len(local) != 0 {
 		instructions += localAuditScopePrompt
 	}
@@ -252,14 +257,14 @@ func (d *DeepSeek) requestBodyWithWindow(sources []preparedSource, unit Unit, ki
 		Window               *reviewWindow           `json:"window,omitempty"`
 		LocalChecks          []localAuditPromptCheck `json:"localChecks,omitempty"`
 		PendingChecks        []ModelPendingCheck     `json:"pendingChecks"`
-	}{rules, maskedUnit(unit), catalog, truncated, window, local,
+	}{d.phase2PromptRules(rules), maskedUnit(d.phase2ModelUnit(unit)), catalog, truncated, window, local,
 		d.pendingAuditChecks(sources, rules, pendingIndependent, nil, nil)})
 	if err != nil {
 		return nil, err
 	}
 	parts := []aiContent{{Type: "text", Text: string(text)}}
 	return json.Marshal(completionInput{d.config.Model, d.reasoningForRules(ReviewingMaterials, documentRules(kind)), d.outputBudget(kind),
-		[]aiMessage{{"system", instructions}, {"user", parts}}, map[string]string{"type": "json_object"}})
+		[]aiMessage{{"system", d.phase2ModelPrompt(instructions)}, {"user", parts}}, map[string]string{"type": "json_object"}})
 }
 
 type modelFailure string
@@ -270,6 +275,7 @@ const (
 	modelInvalid     modelFailure = "模型返回格式无效"
 	modelIncomplete  modelFailure = "模型未返回完整审核结果"
 	modelUnavailable modelFailure = "模型服务暂时不可用"
+	modelQuota       modelFailure = "模型服务额度不足"
 	modelRateLimited modelFailure = "模型服务请求过多，请稍后重试"
 )
 
@@ -453,7 +459,8 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 	started := time.Now()
 	request = observeDocumentWindowRequest(ctx, request, body)
 	raw, err := d.readCompletion(request, &usage)
-	for attempt := 1; errors.Is(err, modelRateLimited) && attempt <= 2; attempt++ {
+	// 严格通道的限流回执直接登记为待核，避免绕过物理请求预算及新租约。
+	for attempt := 1; !d.productionSemantic && errors.Is(err, modelRateLimited) && attempt <= 2; attempt++ {
 		if !waitModelRateLimit(ctx, attempt) {
 			return nil, modelTimeout
 		}
@@ -541,6 +548,9 @@ func (d *DeepSeek) readCompletion(request *http.Request, usage *Usage) ([]byte, 
 		if response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusGatewayTimeout {
 			usage.Outcome = "timeout"
 			return nil, modelTimeout
+		}
+		if response.StatusCode == http.StatusPaymentRequired {
+			return nil, modelQuota
 		}
 		if response.StatusCode == http.StatusTooManyRequests {
 			return nil, modelRateLimited
@@ -691,7 +701,7 @@ func validateAIItems(raw []byte, sources []preparedSource, allowPartial bool) ([
 // 参数 item、index 为模型的一项输出和对应输入出处。
 // 返回值 保留或降级为待人工核实的结果。
 func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
-	item = releaseFilingTableCountsToLocal(item)
+	item = scopeFilingTableReply(item, index)
 	result := pendingSingleSidedCrossResult(verifyBaseAIItem(item, index), index)
 	var changes []filingAdjustment
 	var routed []reviewFinding

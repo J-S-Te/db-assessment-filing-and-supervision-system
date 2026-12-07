@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 
 // Issue 是可逐条定位、确认或驳回的一项审核记录。
 type Issue struct {
+	OccurrenceKey   string                `json:"occurrenceKey,omitempty"`
 	CheckKey        string                `json:"checkKey,omitempty"`
 	FindingType     string                `json:"findingType,omitempty"`
 	Expected        string                `json:"expected,omitempty"`
@@ -65,7 +67,13 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 		default:
 			issue = IdentifyIssue(issue)
 		}
+		issue = identifyIssueOccurrence(issue)
 		for prior, exists := seen[issue.ID]; exists; prior, exists = seen[issue.ID] {
+			if same, known := keyedIssueMatch(prior, issue); known && !same &&
+				prior.OccurrenceKey != issue.OccurrenceKey {
+				issue.ID, _ = fingerprint(issue.ID, issue.OccurrenceKey)
+				continue
+			}
 			switch {
 			case !sameIssueEvidenceLocations(prior.Evidence, issue.Evidence):
 				issue.ID = versionedIssueID(issue)
@@ -94,6 +102,9 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 	}
 	for _, check := range checks {
 		for _, issue := range issuesForCheck(check) {
+			if representedDateIssue(issue, coverage) || representedTopologyTextIssue(issue, coverage) {
+				continue
+			}
 			// 归属约定先于标识生成，避免改挂后历史复核对不上。
 			appendIssue(NormalizeIssueAttribution(issue))
 		}
@@ -107,6 +118,10 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 				continue
 			}
 			issue := Issue{Kind: "coverage", Status: "pending", Source: "coverage", Message: gap.Reason}
+			if gap.SubcheckRuleID != "" && gap.SubcheckKey != "" {
+				issue.RuleID, issue.CheckKey = gap.SubcheckRuleID, gap.SubcheckKey
+				issue.Place = gap.Location
+			}
 			if gap.AttachmentID != "" {
 				issue.Evidence = []Evidence{{AttachmentID: gap.AttachmentID, FileName: gap.FileName,
 					ScopeID: gap.ScopeID, Location: gap.Location, VisualRegionID: gap.visualRegion}}
@@ -269,6 +284,11 @@ func sameLocatedIssue(pending, confirmed Issue) bool {
 		place != normalizeIssuePosition(confirmed.Place) || len(pending.Evidence) == 0 {
 		return false
 	}
+	if !compatibleIssueLabel(pending.FindingType, confirmed.FindingType) ||
+		!compatibleIssueLabel(cmp.Or(pending.Actual, pending.Wrong), cmp.Or(confirmed.Actual, confirmed.Wrong)) ||
+		!compatibleIssueLabel(cmp.Or(pending.Expected, pending.Correct), cmp.Or(confirmed.Expected, confirmed.Correct)) {
+		return false
+	}
 	// 确认跨材料差异可能比旧待核记录多一侧引文，已有的位置和证据类型都须一致。
 	return issueEvidenceMatches(pending.Evidence, confirmed.Evidence, false)
 }
@@ -282,7 +302,8 @@ func sameTypedIssueEvidence(first, second []Evidence, matchWord bool) bool {
 			anchor := typedIssueAnchor(ref)
 			matched := slices.ContainsFunc(candidates, func(candidate Evidence) bool {
 				return typedIssueAnchor(candidate) == anchor &&
-					(!matchWord || compatibleIssueWordAnchor(ref.WordAnchor, candidate.WordAnchor))
+					(!matchWord || compatibleIssueWordAnchor(ref.WordAnchor, candidate.WordAnchor) &&
+						compatibleIssuePDFAnchor(ref.PDFAnchor, candidate.PDFAnchor))
 			})
 			if !matched {
 				return false
@@ -318,14 +339,14 @@ func typedEvidenceIssueID(issue Issue) string {
 	return usageDigest([]byte(strings.Join(parts, "\x00")))
 }
 
-// wordAnchorIssueID 用途 为同一旧标识下实际 Word 位置不同的问题生成独立标识。
+// wordAnchorIssueID 用途 为同一旧标识下 Word 或 PDF 实际位置不同的问题生成独立标识。
 // 参数 issue 为具有旧标识和实际 Word 引文坐标的后续问题。
 // 返回值 固定原件和坐标组合下可重复生成的独立摘要。
 func wordAnchorIssueID(issue Issue) string {
 	proofs := make([]string, 0, len(issue.Evidence))
 	for _, ref := range issue.Evidence {
 		proof, _ := fingerprint(ref.AttachmentID, ref.FileName, ref.ScopeID, ref.Location,
-			ref.Kind, ref.VisualRegionID, ref.WordAnchor)
+			ref.Kind, ref.VisualRegionID, ref.WordAnchor, ref.PDFAnchor)
 		proofs = append(proofs, proof)
 	}
 	slices.Sort(proofs)
@@ -497,7 +518,7 @@ func issuesForCheck(check Result) []Issue {
 		}
 		issues = append(issues, requireBilateralCrossIssue(issue))
 	}
-	if check.Status != "fail" && check.Status != "manual" {
+	if check.structuredOnly || check.Status != "fail" && check.Status != "manual" {
 		return issues
 	}
 	seen := make(map[string]bool)
@@ -624,7 +645,7 @@ func IdentifyIssue(issue Issue) Issue {
 		}
 	}
 	issue.ID = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(parts, "\x00"))))
-	return issue
+	return identifyIssueOccurrence(issue)
 }
 
 // RedactIssue 用途 在共享或持久化前移除问题字段及其原件引文中的完整个人号码。

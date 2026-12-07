@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { auditCheckpointLabel, localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
 import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { Check, CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
@@ -26,7 +27,8 @@ const cancelling = ref(false)
 const canRecheckVisual = computed(() => hasPermission('admin.grade.filing.audit'))
 const hasActiveJob = computed(() =>
   latest.value?.status === 'queued' || latest.value?.status === 'running')
-const startDisabled = computed(() => Boolean(starting.value) || cancelling.value || loading.value || hasActiveJob.value)
+const startDisabled = computed(() =>
+  Boolean(starting.value) || cancelling.value || loading.value || isActive.value)
 const failure = ref('')
 const retryingRead = ref(false)
 const publishedChecks = computed(() => latest.value && !latest.value.stale &&
@@ -71,7 +73,7 @@ const windowProgress = computed(() => precheckWindowProgress(windowRows.value.fl
 const windowSubcheckTitles: Record<string, string> = {
   business_matrix: '业务信息等级矩阵', service_matrix: '系统服务等级矩阵',
 }
-const totalDuration = computed(() => precheckTotalDuration(latest.value, timeSinceObservation.value))
+const totalDuration = computed(() => latest.value?.elapsed_ms ?? precheckTotalDuration(latest.value, timeSinceObservation.value))
 const ruleCounts = computed(() => latest.value?.recommendation?.ruleCounts)
 const ruleTotal = computed(() => Object.values(ruleCounts.value ?? {}).reduce((sum, count) => sum + count, 0))
 const ruleTitles = computed(() => new Map(latest.value?.coverage?.ruleExecutions?.map(rule => [rule.ruleId, rule.title])))
@@ -183,7 +185,7 @@ function update(result: Precheck) {
   retryingRead.value = false
   if (latest.value?.id !== result.id) selectedFlowStage.value = undefined
   latest.value = result
-  if (result.status === 'queued' || result.status === 'running') {
+  if (!result.stale && (result.status === 'queued' || result.status === 'running')) {
     timer = setTimeout(() => void read(result.id, true), 700)
   }
 }
@@ -353,7 +355,10 @@ onBeforeUnmount(() => {
               <CheckCircle2 v-if="'complete' in progress && progress.complete" :size="17" aria-hidden="true" />
               <Clock3 v-else :size="17" aria-hidden="true" />{{ progress.message }}
             </span>
-            <span v-if="ruleCounts" class="precheck-progress-count">
+            <span v-if="latest.checked_rule_count !== undefined" class="precheck-progress-count">
+              已核 {{ latest.checked_rule_count }} 条 · 通过 {{ latest.passed_rules?.length ?? 0 }} 条
+            </span>
+            <span v-else-if="ruleCounts" class="precheck-progress-count">
               共 {{ ruleTotal }} 项 · 已判定 {{ ruleCounts.verified }} 项
               · 待人工复核 {{ ruleCounts.pending }} 项
               <template v-if="ruleCounts.notApplicable">
@@ -408,10 +413,11 @@ onBeforeUnmount(() => {
           <dd>{{ formatPrecheckDuration(totalDuration) }}</dd>
         </dl>
         <section v-if="initialReview" class="precheck-advice" aria-labelledby="precheck-initial-title">
-          <h3 id="precheck-initial-title">预审首版</h3>
+          <h3 id="precheck-initial-title">本地核验首版</h3>
           <p class="precheck-stage-detail" role="status">
             <template v-if="totalDuration !== undefined && totalDuration >= 180_000">自提交已满 3 分钟。</template>
-            其余项目继续在后台核验，审核完成后本页自动更新。
+            <template v-if="latest?.preparingMaterials">材料就绪后将补齐正文核验结果。</template>
+            <template v-else>其余项目在后台核验，完成后本页自动更新。</template>
           </p>
           <details class="material-checklist" open>
             <summary>已核回执 · {{ initialUploadedMaterials.length + initialReceipts.length }} 项</summary>
@@ -422,8 +428,8 @@ onBeforeUnmount(() => {
                   :href="attachmentURL(path, finding.attachmentId)">查看材料</a>
               </li>
               <li v-for="(item, index) in initialReceipts" :key="'receipt:' + index">
-                <strong>{{ item.title }}</strong> · {{ ruleExecutionLabels[item.status] }}
-                <p v-if="item.message">{{ item.message }}</p>
+                <strong>{{ auditCheckpointLabel(item.key, item.title) }}</strong> · {{ ruleExecutionLabels[item.status] }}
+                <p v-if="item.message">{{ localizeAuditCheckpointText(item.message) }}</p>
                 <ul v-if="item.evidence?.length" class="precheck-issue-evidence">
                   <li v-for="(evidence, evidenceIndex) in item.evidence" :key="evidenceIndex">
                     <a v-if="evidence.attachmentId" class="text-action"
@@ -448,8 +454,8 @@ onBeforeUnmount(() => {
                   :href="attachmentURL(path, finding.attachmentId)">查看材料</a>
               </li>
               <li v-for="issue in initialReview.confirmedIssues" :key="'issue:' + issue.issueId">
-                <span>{{ issue.message }}</span>
-                <template v-if="issue.place"> · {{ issue.place }}</template>
+                <span>{{ localizeAuditCheckpointText(issue.message) }}</span>
+                <template v-if="issue.place"> · {{ localizeAuditCheckpointText(issue.place) }}</template>
                 <ul v-if="issue.evidence?.length" class="precheck-issue-evidence">
                   <li v-for="(evidence, index) in issue.evidence" :key="index">
                     <a v-if="evidence.attachmentId" class="text-action"
@@ -466,7 +472,8 @@ onBeforeUnmount(() => {
             <summary>待核范围 · {{ initialReview.coverage.gaps?.length ?? 0 }} 处</summary>
             <ul v-if="initialReview.coverage.gaps?.length" class="finding-list">
               <li v-for="(gap, index) in initialReview.coverage.gaps" :key="index" class="precheck-gap">
-                <span>{{ [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location, gap.reason]
+                <span>{{ [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location && localizeAuditCheckpointText(gap.location),
+                  gap.subcheckKey && auditCheckpointLabel(gap.subcheckKey), localizeAuditCheckpointText(gap.reason)]
                   .filter(Boolean).join(' · ') }}</span>
                 <a v-if="gap.attachmentId" class="text-action"
                   :href="attachmentURL(path, gap.attachmentId)">查看材料</a>
@@ -504,7 +511,8 @@ onBeforeUnmount(() => {
             <summary>待核验范围 · {{ latest.coverage.gaps.length }} 处</summary>
             <ul class="finding-list">
               <li v-for="({ gap, review }, index) in gapReviews" :key="index" class="precheck-gap">
-                <span>{{ [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location, gap.reason]
+                <span>{{ [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location && localizeAuditCheckpointText(gap.location),
+                  gap.subcheckKey && auditCheckpointLabel(gap.subcheckKey), localizeAuditCheckpointText(gap.reason)]
                   .filter(Boolean).join(' · ') }}</span>
                 <span v-if="gap.attachmentId" class="precheck-gap-actions">
                   <RouterLink v-if="reviewLink && review" class="text-action"
@@ -513,10 +521,10 @@ onBeforeUnmount(() => {
                   </RouterLink>
                   <a v-else class="text-action" :href="attachmentURL(path, gap.attachmentId)">查看材料</a>
                   <button v-if="canRecheckVisual && visualRecheckTarget(latest, gap)" class="button neutral small"
-                    type="button" :disabled="startDisabled" :aria-label="'复核此处图像 ' + gap.location"
+                    type="button" :disabled="startDisabled" :aria-label="'复核此处图像 ' + localizeAuditCheckpointText(gap.location ?? '')"
                     @click="recheckVisual(gap)">复核此处图像</button>
                 </span>
-                <p v-if="review?.message && review.message !== gap.reason" class="precheck-gap-reason muted">{{ review.message }}</p>
+                <p v-if="review?.message && review.message !== gap.reason" class="precheck-gap-reason muted">{{ localizeAuditCheckpointText(review.message) }}</p>
               </li>
             </ul>
           </details>
@@ -536,11 +544,11 @@ onBeforeUnmount(() => {
                 <ul v-if="latest.coverage.subchecks?.some(item => item.ruleId === rule.ruleId)" class="finding-list">
                   <template v-for="(item, subcheckIndex) in latest.coverage.subchecks" :key="subcheckIndex">
                     <li v-if="item.ruleId === rule.ruleId">
-                      <span>{{ item.title }} · {{ ruleExecutionLabels[item.status] }}</span>
-                      <p v-if="item.message">{{ item.message }}</p>
+                      <span>{{ auditCheckpointLabel(item.key, item.title) }} · {{ ruleExecutionLabels[item.status] }}</span>
+                      <p v-if="item.message">{{ localizeAuditCheckpointText(item.message) }}</p>
                       <ul v-if="item.evidence?.length" class="precheck-issue-evidence">
                         <li v-for="(evidence, evidenceIndex) in item.evidence" :key="evidenceIndex">
-                          <RouterLink v-if="reviewLink && evidence.wordAnchor && evidence.attachmentId" class="text-action"
+                          <RouterLink v-if="reviewLink && evidence.attachmentId" class="text-action"
                             :to="{ path: reviewLink, query: { focus: [latest.id, subcheckIndex, evidenceIndex].join(':') } }">
                             {{ evidenceLabel(evidence) }}
                           </RouterLink>
@@ -580,7 +588,7 @@ onBeforeUnmount(() => {
                       :key="[obligation.ruleId, obligation.subcheckId, obligation.scopeDigest].join(':')">
                       {{ ruleTitles.get(obligation.ruleId) ?? '审核规则' }}
                       <span v-if="obligation.subcheckId">
-                        · {{ windowSubcheckTitles[obligation.subcheckId] ?? '独立子项' }}
+                        · {{ windowSubcheckTitles[obligation.subcheckId] ?? auditCheckpointLabel(obligation.subcheckId) }}
                       </span>
                       · {{ precheckWindowObligationLabel(obligation) }}
                     </li>
@@ -625,11 +633,11 @@ onBeforeUnmount(() => {
               <ol class="precheck-issue-list">
                 <li v-for="issue in list.items" :key="issue.issueId">
                   <strong v-if="issue.ruleId && ruleTitles.get(issue.ruleId)">{{ ruleTitles.get(issue.ruleId) }} · </strong>
-                  <span>{{ issue.message }}</span>
-                  <template v-if="issue.place"> · {{ issue.place }}</template>
+                  <span>{{ localizeAuditCheckpointText(issue.message) }}</span>
+                  <template v-if="issue.place"> · {{ localizeAuditCheckpointText(issue.place) }}</template>
                   <ul v-if="issue.evidence?.length || issue.reviewLocations?.length" class="precheck-issue-evidence">
                     <li v-for="({ evidence, label, reviewRange }, index) in issueReviewCitations(issue)" :key="index">
-                      <RouterLink v-if="reviewLink && evidence.wordAnchor?.paragraph && evidence.attachmentId"
+                      <RouterLink v-if="reviewLink && evidence.attachmentId"
                         class="text-action"
                         :to="{ path: reviewLink, query: { focus: [latest.id, 'issue', issue.issueId, index].join(':') } }">
                         {{ label ?? evidenceLabel(evidence) }}

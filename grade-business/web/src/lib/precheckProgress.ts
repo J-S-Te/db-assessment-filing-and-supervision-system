@@ -242,6 +242,9 @@ export function precheckFlowNodes(job?: Precheck, elapsedSinceObservation = 0): 
 export function precheckProgress(job?: Precheck) {
   if (!job || job.stale || job.status === 'failed' || job.status === 'cancelled') return
   if (job.status === 'queued') {
+    if (job.preparingMaterials) {
+      return { message: '正在准备审核材料', detail: '后台正在生成本版材料的审核特征，就绪后会自动开始预审。' }
+    }
     return { message: '等待后台检查', detail: '预审请求已受理，正在等待后台领取。' }
   }
 

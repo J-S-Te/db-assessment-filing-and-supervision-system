@@ -250,8 +250,17 @@ func evaluateSystemInformation(out *evaluation, in auditInput) {
 func evaluateUnitInformation(out *evaluation, in auditInput) {
 	a, b := in.entries[form], in.entries[report]
 	out.compare("单位名称", true, comparable, a["unit"], b["unit"])
-	out.matchDirectory("单位名称", a["unit"], in.unit.Name, comparable)
-	compareFilingCreditCode(out, a["credit"], in.unit.Code)
+	var names []value
+	for _, doc := range in.docs {
+		if doc.Kind == form {
+			names = append(names, unitComparisonReadings(doc)...)
+		}
+	}
+	if len(names) == 0 {
+		names = a["unit"]
+	}
+	out.matchDirectory("单位名称", names, in.unit.directoryName(), comparable)
+	compareFilingCreditCode(out, a["credit"], in.unit)
 	districtCodeCheck(out, a["district_code"])
 	affiliationCheck(out, a["relation"])
 }
@@ -266,7 +275,7 @@ func (out *evaluation) matchDirectory(label string, values []value, registered s
 	case len(candidates) == 0:
 		out.Manual = append(out.Manual, label+"缺少可定位的实填原文")
 	case known == "":
-		out.Manual = append(out.Manual, "备案表"+label+"已填写，本备案未绑定单位名录，暂不能比对")
+		out.Manual = append(out.Manual, "备案表"+label+"已填写，本备案未绑定单位名录，提示：本地名录暂未收录该单位（待核实）")
 	case len(candidates) > 1 || candidates[0] != known:
 		message := label + "与本地单位名录不一致"
 		out.Failed = append(out.Failed, message)

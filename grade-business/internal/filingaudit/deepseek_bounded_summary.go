@@ -109,7 +109,8 @@ func (d *DeepSeek) summarizeBoundedGroup(ctx context.Context, review boundedSumm
 		}
 	}
 	scoped, sources := review.scopedInput(rules)
-	scoped.LocalChecks = d.localAuditPromptChecks(sources, rules)
+	sources = d.phase2SummarySources(&scoped, sources)
+	scoped.LocalChecks = d.phase2PromptLocalChecks(sources, rules)
 	scoped.PendingChecks = d.pendingAuditChecks(sources, rules, pendingSummary, nil, nil)
 	ctx = withExpectedCheckKeys(ctx, pendingCheckKeys(scoped.PendingChecks))
 	if shouldSeparateSummaryAssetsData(scoped, d.outputBudget(SummarizingReview)) {
@@ -226,7 +227,8 @@ func (d *DeepSeek) summarizeMaterialPart(ctx context.Context, part boundedSummar
 	rules []Rule,
 ) ([]Result, error) {
 	scoped, sources := part.scopedInput(rules)
-	scoped.LocalChecks = d.localAuditPromptChecks(sources, rules)
+	sources = d.phase2SummarySources(&scoped, sources)
+	scoped.LocalChecks = d.phase2PromptLocalChecks(sources, rules)
 	scoped.PendingChecks = d.pendingAuditChecks(sources, rules, pendingSummary, nil, nil)
 	ctx = withExpectedCheckKeys(ctx, pendingCheckKeys(scoped.PendingChecks))
 	input, err := marshalSummaryInput(scoped)
@@ -253,7 +255,7 @@ func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
 	sources []preparedSource, rules []Rule, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
 	instructions := groupedSystemPrompt(auditSystemPrompt+summaryPromptForRules(rules)) + pendingAuditPrompt
-	if len(d.localAuditPromptChecks(sources, rules)) != 0 {
+	if len(d.phase2PromptLocalChecks(sources, rules)) != 0 {
 		instructions += localAuditScopePrompt
 	}
 	instructions += summaryAssetContextPrompt(sources, rules) + summaryReportDataContextPrompt(sources, rules)
@@ -266,7 +268,7 @@ func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
 		budget = max(budget, min(protectionSummaryOutputTokens, d.retryOutputBudget()))
 	}
 	wire, err := json.Marshal(completionInput{d.config.Model, effort,
-		budget, []aiMessage{{"system", instructions}, {"user", string(input)}},
+		budget, []aiMessage{{"system", d.phase2ModelPrompt(instructions)}, {"user", string(input)}},
 		map[string]string{"type": "json_object"}})
 	if err != nil {
 		return nil, err
@@ -370,7 +372,8 @@ func mergeSummaryMaterialChecks(checks []Result) Result {
 func (d *DeepSeek) summaryGroupScope(review boundedSummaryGroup) (string, error) {
 	rules := review.group.selectedRules()
 	input, sources := review.scopedInput(rules)
-	input.LocalChecks = d.localAuditPromptChecks(sources, rules)
+	sources = d.phase2SummarySources(&input, sources)
+	input.LocalChecks = d.phase2PromptLocalChecks(sources, rules)
 	input.PendingChecks = d.pendingAuditChecks(sources, rules, pendingSummary, nil, nil)
 	refs := make([]Evidence, 0, len(sources))
 	for _, source := range sources {

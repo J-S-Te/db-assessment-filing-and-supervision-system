@@ -26,6 +26,7 @@ type VisionRegion struct {
 	Question         string       `json:"question"`
 	PDFPage          int          `json:"pdf_page,omitempty"`
 	WordImage        string       `json:"word_image,omitempty"`
+	WordImageSHA256  string       `json:"word_image_sha256,omitempty"`
 	DOCParagraph     int          `json:"doc_paragraph,omitempty"`
 	ImageWidth       int          `json:"image_width"`
 	ImageHeight      int          `json:"image_height"`
@@ -76,7 +77,8 @@ func (d *DeepSeek) VisitApprovedVisualImages(ctx context.Context, source io.Read
 	fingerprint := hex.EncodeToString(hash.Sum(nil))
 	for _, region := range d.config.VisionRegions {
 		if region.SHA256 != fingerprint || ctx.Err() != nil ||
-			region.OCROriginalImage && region.Crop == (VisionRect{}) && d.recognizeImageText == nil {
+			region.DOCParagraph == 0 && region.OCROriginalImage &&
+				region.Crop == (VisionRect{}) && d.recognizeImageText == nil {
 			continue
 		}
 		full, readOK := read(ctx, region)
@@ -103,11 +105,23 @@ func validateVisionRegions(regions []VisionRegion) error {
 		if err != nil || len(digest) != sha256.Size || hex.EncodeToString(digest) != region.SHA256 ||
 			counts[region.SHA256] > 3 || !HasRule(region.RuleID) ||
 			strings.TrimSpace(region.Question) == "" || utf8.RuneCountInString(region.Question) > 240 ||
-			!validVisionLocation(region) || !validVisionRegionInput(region) {
+			!validVisionLocation(region) || !validVisionImageDigest(region) || !validVisionRegionInput(region) {
 			return errors.New("视觉区域须指定有效的原件摘要、规则、位置，以及裁切或拓扑原图 OCR 用途")
 		}
 	}
 	return nil
+}
+
+// validVisionImageDigest 用途 验证转换后重新批准的图片原始字节摘要。
+// 参数 region 为一项视觉审批。
+// 返回值 未配置摘要或符合 Word 图片有效 SHA-256 格式时为真。
+func validVisionImageDigest(region VisionRegion) bool {
+	if region.WordImageSHA256 == "" {
+		return true
+	}
+	image, err := hex.DecodeString(region.WordImageSHA256)
+	return region.WordImage != "" && err == nil && len(image) == sha256.Size &&
+		hex.EncodeToString(image) == region.WordImageSHA256
 }
 
 // validVisionLocation 用途为限定每个批准区域只使用一个可复核的原件定位。

@@ -62,7 +62,13 @@ func (s *Service) Run(ctx context.Context) {
 // 参数 ctx 为服务上下文，active 记录本进程在途备案，workers 跟踪处理退出。
 // 返回值 查询待办备案失败时返回数据库错误。
 func (s *Service) dispatchReadyFilings(ctx context.Context, active *sync.Map, workers *sync.WaitGroup) error {
-	rows, err := s.pool.Query(ctx, readyFilingsSQL)
+	query := readyFilingsSQL
+	var args []any
+	if s.prepareContent != nil {
+		query += eligiblePreparedFilingsSQL
+		args = append(args, preparedContentProtocol, s.profile())
+	}
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return err
 	}

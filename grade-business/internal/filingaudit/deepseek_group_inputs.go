@@ -272,7 +272,8 @@ func (d *DeepSeek) requestDocumentGroup(ctx context.Context, doc Document, unit 
 		return !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == id })
 	})
 	sources, truncated := prepareDocumentSources(doc, &group)
-	local := d.localAuditPromptChecks(sources, rules)
+	sources = d.phase2Sources(sources)
+	local := d.phase2PromptLocalChecks(sources, rules)
 	pending := d.pendingAuditChecks(sources, rules, pendingIndependent, nil, nil)
 	payload := struct {
 		Group         string                  `json:"ruleGroup"`
@@ -284,7 +285,7 @@ func (d *DeepSeek) requestDocumentGroup(ctx context.Context, doc Document, unit 
 		Truncated     bool                    `json:"textExcerptTruncated,omitempty"`
 		LocalChecks   []localAuditPromptCheck `json:"localChecks,omitempty"`
 		PendingChecks []ModelPendingCheck     `json:"pendingChecks"`
-	}{group.id, "single_material", string(doc.Kind), rules, maskedUnit(unit), sourcePrompts(sources), truncated, local, pending}
+	}{group.id, "single_material", string(doc.Kind), d.phase2PromptRules(rules), maskedUnit(d.phase2ModelUnit(unit)), sourcePrompts(sources), truncated, local, pending}
 	specialty := documentSpecialtyPrompt(doc.Kind)
 	if doc.Kind == report {
 		specialty = reportPromptForGroup(group)
@@ -300,7 +301,7 @@ func (d *DeepSeek) requestDocumentGroup(ctx context.Context, doc Document, unit 
 		return nil, err
 	}
 	wire, err := json.Marshal(completionInput{d.config.Model, d.reasoningForRules(ReviewingMaterials, rules),
-		budget, []aiMessage{{"system", instructions}, {"user", string(input)}},
+		budget, []aiMessage{{"system", d.phase2ModelPrompt(instructions)}, {"user", string(input)}},
 		map[string]string{"type": "json_object"}})
 	if err != nil {
 		return nil, err
@@ -716,6 +717,8 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 		}
 		return settled, nil
 	}
+	sources = d.phase2FollowupSources(&last, sources)
+	own = d.phase2Sources(own)
 	d.scopePendingFollowup(&last, sources)
 	ctx = withExpectedCheckKeys(ctx, pendingCheckKeys(last.PendingChecks))
 	legacyInput, legacySources := last, sources
@@ -726,10 +729,10 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 	}
 	var gradePlan, legacyGradePlan []gradeObligationPlan
 	if group.id == "protection" && stage == ComparingMaterials && d.config.RequireGradeObligationReceipts {
-		gradePlan = planGradeObligations(file, gradeForms, sources, last.GradeFacts)
+		gradePlan = d.phase2GradeObligations(planGradeObligations(file, gradeForms, sources, last.GradeFacts))
 		last.GradeObligations = gradeObligationWire(gradePlan)
 		if len(last.GradeFacts) != 0 {
-			legacyGradePlan = planGradeObligations(file, gradeForms, legacySources, nil)
+			legacyGradePlan = d.phase2GradeObligations(planGradeObligations(file, gradeForms, legacySources, nil))
 			legacyInput.GradeObligations = gradeObligationWire(legacyGradePlan)
 		}
 	}
@@ -819,7 +822,7 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 			nameEvidenceReply = raw
 		}
 		return missing || invalidEvidence, validationErr
-	}, correctiveVisualFollowupPrompt, splitOnLength, repair)
+	}, correctiveVisualFollowupPrompt, splitOnLength, false, repair)
 	if err == nil && len(nameEvidenceReply) != 0 && hasInvalidReviewEvidence(results) {
 		if pending, ok := unpairedObjectNameComparison(nameEvidenceReply, sources,
 			forms[0].doc, file.doc, serverItems); ok {
@@ -890,7 +893,7 @@ func (d *DeepSeek) followupWire(ctx context.Context, file reviewedDocument, grou
 	initial, err := json.Marshal(struct {
 		Unit      Unit `json:"unit"`
 		Truncated bool `json:"textExcerptTruncated,omitempty"`
-	}{maskedUnit(unit), truncated})
+	}{maskedUnit(d.phase2ModelUnit(unit)), truncated})
 	if err != nil {
 		return nil, err
 	}
@@ -942,7 +945,7 @@ func (d *DeepSeek) followupWire(ctx context.Context, file reviewedDocument, grou
 	if stage == ComparingMaterials && group != nil {
 		instructions, budget = d.initialRuleOutput(file.doc.Kind, rules, instructions)
 	}
-	messages := []aiMessage{{"system", instructions}, {"user", string(initial)},
+	messages := []aiMessage{{"system", d.phase2ModelPrompt(instructions)}, {"user", string(initial)},
 		{"assistant", string(previous)}, {"user", string(body)}}
 	return json.Marshal(completionInput{d.config.Model, d.reasoningForRules(stage, rules),
 		budget, messages, map[string]string{"type": "json_object"}})

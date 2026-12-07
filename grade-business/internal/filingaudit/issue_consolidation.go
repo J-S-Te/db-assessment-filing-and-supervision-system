@@ -37,7 +37,12 @@ func consolidateAuditIssues(issues []Issue, reviewed func(string) bool, fresh bo
 			position = len(groups)
 			groups = append(groups, auditIssueGroup{item: issue})
 		} else {
-			groups[position].item = mergeAuditIssueCards(groups[position].item, issue)
+			prior := groups[position].item
+			if same, _ := keyedIssueMatch(prior, issue); same {
+				groups[position].item = mergeIssueFacts(prior, issue)
+			} else {
+				groups[position].item = mergeAuditIssueCards(prior, issue)
+			}
 		}
 		if hasOpinion {
 			groups[position].reviewedIDs = append(groups[position].reviewedIDs, issue.ID)
@@ -60,6 +65,9 @@ func consolidateAuditIssues(issues []Issue, reviewed func(string) bool, fresh bo
 // 参数 first、second 为同批次候选问题，fresh 表示问题刚从当前审核结果生成。
 // 返回值 同规则、结论及业务归属一致，且原件和具体事实均对应时为真。
 func sameAuditIssueFact(first, second Issue, fresh bool) bool {
+	if same, known := keyedIssueMatch(first, second); known {
+		return same
+	}
 	if first.TerminalFinding || second.TerminalFinding {
 		return first.TerminalFinding && second.TerminalFinding && first.ID != "" && first.ID == second.ID
 	}
@@ -125,7 +133,8 @@ func issueEvidenceMatches(first, second []Evidence, exactQuote bool) bool {
 			if anchor != typedIssueAnchor(other) {
 				continue
 			}
-			if !compatibleIssueWordAnchor(ref.WordAnchor, other.WordAnchor) {
+			if !compatibleIssueWordAnchor(ref.WordAnchor, other.WordAnchor) ||
+				!compatibleIssuePDFAnchor(ref.PDFAnchor, other.PDFAnchor) {
 				continue
 			}
 			matched = matched || !exactQuote || quote == normalizeIssuePosition(other.Quote)
@@ -142,6 +151,20 @@ func issueEvidenceMatches(first, second []Evidence, exactQuote bool) bool {
 // 返回值 一侧没有细粒度坐标或双方指向同一原文位置时为真。
 func compatibleIssueWordAnchor(first, second WordEvidenceAnchor) bool {
 	return first == second || first == (WordEvidenceAnchor{}) || second == (WordEvidenceAnchor{})
+}
+
+// compatibleIssuePDFAnchor 用途 防止同一物理页中的独立引文被合并。
+// 参数 first、second 为两个 PDF 锚点。
+// 返回值 可用坐标或页码未发生冲突时为真。
+func compatibleIssuePDFAnchor(first, second PDFEvidenceAnchor) bool {
+	if first.Page > 0 && second.Page > 0 && first.Page != second.Page {
+		return false
+	}
+	if first.Normalized.Page > 0 && second.Normalized.Page > 0 {
+		return first.Normalized == second.Normalized
+	}
+	empty := [4]float64{}
+	return first.BBox == empty || second.BBox == empty || first.BBox == second.BBox
 }
 
 type issueCreditDifference struct {
@@ -268,6 +291,7 @@ func mergeAuditIssueCitations(first, second []Evidence, sameCredit bool) []Evide
 			position := slices.IndexFunc(merged, func(prior Evidence) bool {
 				return typedIssueAnchor(ref) == typedIssueAnchor(prior) &&
 					compatibleIssueWordAnchor(ref.WordAnchor, prior.WordAnchor) &&
+					compatibleIssuePDFAnchor(ref.PDFAnchor, prior.PDFAnchor) &&
 					(sameCredit || normalizeIssuePosition(ref.Quote) == normalizeIssuePosition(prior.Quote))
 			})
 			if position < 0 {
@@ -277,6 +301,9 @@ func mergeAuditIssueCitations(first, second []Evidence, sameCredit bool) []Evide
 			prior := &merged[position]
 			if prior.WordAnchor == (WordEvidenceAnchor{}) {
 				prior.WordAnchor = ref.WordAnchor
+			}
+			if prior.PDFAnchor == (PDFEvidenceAnchor{}) {
+				prior.PDFAnchor = ref.PDFAnchor
 			}
 			if prior.VerificationStatus == "" {
 				prior.VerificationStatus = ref.VerificationStatus

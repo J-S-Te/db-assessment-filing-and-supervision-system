@@ -3,6 +3,7 @@ package cases
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -47,11 +48,11 @@ func isFilingWordKind(kind string) bool {
 	return kind == "filing_form" || kind == "classification_report" || kind == filingpolicy.DirectDocumentKind
 }
 
-// validateLegacyFilingWord 校验旧版 Word 的真实正文，保持文件原样入库。
+// validateLegacyFilingWord 用途 校验 DOC 容器及加密标记，保持文件原样入库。
 // 参数 file 为已经限量暂存的附件，_ 为调用方已检查的扩展名，size 为实际文件大小。
-// 返回值 可读取 Word 正文时为空，否则返回附件格式错误。
+// 返回值 可识别的未加密 Word 容器为空，否则返回附件格式错误。
 func validateLegacyFilingWord(file *os.File, _ string, size int64) error {
-	if _, err := wordtext.DOC(file, size); err != nil {
+	if err := wordtext.ValidateDOCContainer(file, size); err != nil {
 		return errLegacyFilingWord
 	}
 	return nil
@@ -68,8 +69,9 @@ func (h endpoint) filingMaterialText(w http.ResponseWriter, r *http.Request) {
 // 参数 w 和 r 为响应及请求，institution 为调用方选定的测评机构范围。
 // 返回值 无，成功返回文字分节或 DOCX，失败返回可展示的静态错误。
 func (h endpoint) filingMaterialTextFromScope(w http.ResponseWriter, r *http.Request, institution string) {
-	layout := r.URL.Query().Get("layout") == "word"
-	review := layout || r.URL.Query().Get("review") == "1"
+	layout := r.URL.Query().Get("layout")
+	wordLayout, pdfLayout := layout == "word", layout == "pdf"
+	review := wordLayout || pdfLayout || r.URL.Query().Get("review") == "1"
 	var member string
 	if review {
 		actor, ok := access.Current(r.Context())
@@ -86,6 +88,10 @@ func (h endpoint) filingMaterialTextFromScope(w http.ResponseWriter, r *http.Req
 	}
 	extension := strings.ToLower(path.Ext(item.FileName))
 	isPackage := item.Kind == "filing_package" && extension == ".zip"
+	if pdfLayout && (!isPackage || member == "") {
+		respondError(w, ErrInvalid)
+		return
+	}
 	isWord := extension == ".doc" || extension == ".docx"
 	if !isPackage && (member != "" || !isWord || !review && !isFilingWordKind(item.Kind)) {
 		httpx.Error(w, 415, "unsupported_filing_word", "请选择 DOC、DOCX 格式的备案表、定级报告或备案文档，也可选择备案材料包。")
@@ -100,11 +106,15 @@ func (h endpoint) filingMaterialTextFromScope(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer file.Close()
-	if layout {
+	if pdfLayout {
+		writeFilingPDFMember(w, r, file, item.Attachment, member)
+		return
+	}
+	if wordLayout {
 		writeFilingLayout(r.Context(), w, file, item.Attachment, isPackage, member, r.URL.Query().Get("anchors") == "1")
 		return
 	}
-	documents, err := filingTextDocuments(file, item.Attachment, isPackage, member)
+	documents, err := filingTextDocuments(r.Context(), file, item.Attachment, isPackage, member)
 	if errors.Is(err, ErrNotFound) {
 		respondError(w, err)
 		return
@@ -118,9 +128,9 @@ func (h endpoint) filingMaterialTextFromScope(w http.ResponseWriter, r *http.Req
 }
 
 // filingTextDocuments 用途为解析独立备案 Word 原件或归档中的正式材料。
-// 参数 source 为受控附件，item 为外层附件元数据，isPackage 为备案 ZIP 标识，member 为指定成员路径。
+// 参数 ctx、source、item、isPackage、member 为请求、受控附件、元数据、ZIP 及指定成员。
 // 返回值 与实际材料一一对应的解析结果，或文件解析错误。
-func filingTextDocuments(source io.ReaderAt, item Attachment, isPackage bool, member string) ([]filingTextDocument, error) {
+func filingTextDocuments(ctx context.Context, source io.ReaderAt, item Attachment, isPackage bool, member string) ([]filingTextDocument, error) {
 	if !isPackage {
 		category := "其他材料"
 		switch item.Kind {
@@ -131,7 +141,7 @@ func filingTextDocuments(source io.ReaderAt, item Attachment, isPackage bool, me
 		case filingpolicy.DirectDocumentKind:
 			category = filingpolicy.DirectDocumentLabel
 		}
-		file, err := parseFilingWord(source, item.Size, item.FileName, category)
+		file, err := parseFilingWord(ctx, source, item.Size, item.FileName, category)
 		if err != nil {
 			return nil, err
 		}
@@ -146,7 +156,7 @@ func filingTextDocuments(source io.ReaderAt, item Attachment, isPackage bool, me
 		return nil, err
 	}
 	if member != "" {
-		return filingTextMember(members, member)
+		return filingTextMember(ctx, members, member)
 	}
 	files, err := requiredFilingPackageFiles(members)
 	if err != nil {
@@ -154,15 +164,15 @@ func filingTextDocuments(source io.ReaderAt, item Attachment, isPackage bool, me
 	}
 	result := make([]filingTextDocument, 0, 2)
 	for _, category := range []string{filingPackageForm, filingPackageReport} {
-		result = append(result, previewFilingMember(files[category], category))
+		result = append(result, previewFilingMember(ctx, files[category], category))
 	}
 	return result, nil
 }
 
 // filingTextMember 从受控归档成员中按完整路径选择预览目标。
-// 参数 members 是已校验的成员，name 是审核依据中的完整路径。
+// 参数 ctx、members、name 为预览请求、已校验成员及审核依据中的完整路径。
 // 返回值 单份文档的文字预览，或成员不存在错误。
-func filingTextMember(members []*zip.File, name string) ([]filingTextDocument, error) {
+func filingTextMember(ctx context.Context, members []*zip.File, name string) ([]filingTextDocument, error) {
 	for _, entry := range members {
 		if entry.Name != name || filingPackageMetadata(entry.Name) {
 			continue
@@ -171,15 +181,15 @@ func filingTextMember(members []*zip.File, name string) ([]filingTextDocument, e
 		if category == "" {
 			category = "其他材料"
 		}
-		return []filingTextDocument{previewFilingMember(entry, category)}, nil
+		return []filingTextDocument{previewFilingMember(ctx, entry, category)}, nil
 	}
 	return nil, ErrNotFound
 }
 
 // previewFilingMember 解析备案包内单份材料并保留原始成员路径。
-// 参数 member 为已定位的备案包成员，category 为页面展示的业务类别。
+// 参数 ctx、member、category 为预览请求、已定位成员和展示类别。
 // 返回值 该成员的正文或简短提示。
-func previewFilingMember(member *zip.File, category string) filingTextDocument {
+func previewFilingMember(ctx context.Context, member *zip.File, category string) filingTextDocument {
 	name := path.Base(member.Name)
 	result := filingTextDocument{FileName: name, Member: member.Name, Category: category, Sections: []filingTextSection{}}
 	extension := strings.ToLower(path.Ext(name))
@@ -190,7 +200,7 @@ func previewFilingMember(member *zip.File, category string) filingTextDocument {
 	if member.UncompressedSize64 <= maxDocumentSize {
 		var content bytes.Buffer
 		if err := readFilingPackageMember(member, &content); err == nil {
-			parsed, err := parseFilingWord(bytes.NewReader(content.Bytes()), int64(content.Len()), name, category)
+			parsed, err := parseFilingWord(ctx, bytes.NewReader(content.Bytes()), int64(content.Len()), name, category)
 			if err == nil {
 				parsed.Member = member.Name
 				return parsed
@@ -202,14 +212,16 @@ func previewFilingMember(member *zip.File, category string) filingTextDocument {
 }
 
 // parseFilingWord 根据格式读取文字，并按模板可识别的章节和表名组织预览。
-// 参数 source 含 Word 原件，size 为大小，name 和 category 用于展示材料身份。
+// 参数 ctx、source、size、name、category 为读取任务、原件内容、大小与展示身份。
 // 返回值 保留顺序的正文和表格文字，或文档无法解析错误。
-func parseFilingWord(source io.ReaderAt, size int64, name, category string) (filingTextDocument, error) {
-	read := wordtext.DOCX
-	if strings.EqualFold(path.Ext(name), ".doc") {
-		read = wordtext.DOC
+func parseFilingWord(ctx context.Context, source io.ReaderAt, size int64, name, category string,
+) (filingTextDocument, error) {
+	normalized, length, cleanup, err := wordtext.OpenWordDOCX(ctx, name, source, size)
+	if err != nil {
+		return filingTextDocument{}, err
 	}
-	paragraphs, err := read(source, size)
+	defer cleanup()
+	paragraphs, err := wordtext.DOCX(normalized, length)
 	if err != nil {
 		return filingTextDocument{}, err
 	}

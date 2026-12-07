@@ -35,6 +35,7 @@ type DeepSeekConfig struct {
 	TrialWindowRelationships          bool           `json:"trial_window_relationships,omitempty"`
 	OptimizeTerminalSummary           bool           `json:"optimize_terminal_summary,omitempty"`
 	TerminalCodeMerge                 bool           `json:"terminal_code_merge,omitempty"`
+	SemanticSectionBundles            bool           `json:"semantic_section_bundles,omitempty"`
 	PruneLocalRules                   bool           `json:"prune_local_rules,omitempty"`
 	ObjectScopedSources               bool           `json:"object_scoped_sources,omitempty"`
 	RequireTerminalObligationReceipts bool           `json:"require_terminal_obligation_receipts,omitempty"`
@@ -47,6 +48,7 @@ type DeepSeekConfig struct {
 	ReuseStableArtifacts         bool `json:"reuse_stable_artifacts,omitempty"`
 	LocateEvidence               bool `json:"locate_evidence,omitempty"`
 	maxTokensExplicit            bool
+	semanticBundlesExplicit      bool
 }
 
 type deepSeekFile struct {
@@ -144,8 +146,9 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 		return config, errors.New("DeepSeek 预审配置必须是一个 JSON 对象")
 	}
 	var output struct {
-		MaxTokens            *int `json:"max_tokens"`
-		CaseModelConcurrency *int `json:"case_model_concurrency"`
+		MaxTokens              *int  `json:"max_tokens"`
+		CaseModelConcurrency   *int  `json:"case_model_concurrency"`
+		SemanticSectionBundles *bool `json:"semantic_section_bundles"`
 	}
 	// 严格解析已完成。独立识别字段是否显式给出，保留相同数值时的部署语义。
 	if err := json.Unmarshal(data, &output); err != nil {
@@ -153,6 +156,7 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	}
 	config.maxTokensExplicit = output.MaxTokens != nil
 	config.caseConcurrencyExplicit = output.CaseModelConcurrency != nil
+	config.semanticBundlesExplicit = output.SemanticSectionBundles != nil
 	if err := validateVisionRegions(config.VisionRegions); err != nil {
 		return config, err
 	}
@@ -248,7 +252,14 @@ func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	config.IndependentReviewConcurrency = 0
 	// 引文回查仅标注终审输出，保留旧批次及模型检查点的档案指纹。
 	config.LocateEvidence = false
-	raw, _ := json.Marshal(reviewProfileInput{Config: config, Rules: rules, Prompts: reviewPromptMaterial()})
+	prompts := reviewPromptMaterial()
+	if config.SemanticSectionBundles {
+		prompts += "\x00" + semanticBundlePrompt
+		if d.productionSemantic {
+			prompts += "\x00" + semanticCompactPrompt
+		}
+	}
+	raw, _ := json.Marshal(reviewProfileInput{Config: config, Rules: rules, Prompts: prompts})
 	if d.imageTextVersion != "" {
 		raw = append(raw, '\n')
 		raw = append(raw, originalImageTextProtocol...)
@@ -268,5 +279,34 @@ func (d *DeepSeek) EvidenceLocationEnabled() bool { return d.config.LocateEviden
 // 参数 无。
 // 返回值 配置中已校验的调用期限。
 func (d *DeepSeek) Timeout() time.Duration {
+	if d.productionSemantic {
+		return semanticRequestTimeout
+	}
 	return time.Duration(d.config.TimeoutSeconds) * time.Second
+}
+
+// SemanticBundlesEnabled 用途 告知服务器是否需要为当前审核协议预提取材料。
+// 参数 无。
+// 返回值 只有启用语义包的有效模型配置才返回真。
+func (d *DeepSeek) SemanticBundlesEnabled() bool {
+	return d != nil && d.config.SemanticSectionBundles
+}
+
+// WithDefaultSemanticBundles 用途 配置管理服务的严格语义审核及生产模型预算。
+// 参数 无，使用配置中明确关闭语义包的值及进程级模型名额。
+// 返回值 严格通道的客户端副本，或已关闭语义包的原客户端。
+func (d *DeepSeek) WithDefaultSemanticBundles() *DeepSeek {
+	if d == nil || d.productionSemantic ||
+		(d.config.semanticBundlesExplicit && !d.config.SemanticSectionBundles) {
+		return d
+	}
+	configured := *d
+	configured.productionSemantic = true
+	configured.config.SemanticSectionBundles = true
+	configured.config.CaseModelConcurrency = semanticBundleConcurrency
+	configured.provider = newProviderAdmissionForCase(d.config.GlobalModelConcurrency, semanticBundleConcurrency)
+	client := *d.client
+	client.Timeout = semanticRequestTimeout
+	configured.client = &client
+	return &configured
 }

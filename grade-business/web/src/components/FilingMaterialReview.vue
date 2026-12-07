@@ -6,8 +6,9 @@ import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { filingRuleCheckLabels as checkLabels, filingRuleReviewLabels as reviewLabels, formatTime } from '../lib/domain'
 import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem,
   FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
-import { canPreviewWord, groupTopologyCitations, issueInReviewScope, issueReviewCitations, reviewRows, wordEvidenceTarget, wordParagraphKey,
+import { activateFilingEvidence, canPreviewWord, groupTopologyCitations, issueInReviewScope, issueReviewCitations, reviewRows, wordEvidenceTarget, wordParagraphKey,
   type WordEvidenceTarget } from '../lib/filingReviewEvidence'
+import { localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
 import { buildFilingReviewDownload } from '../lib/filingReviewExport'
 import { useFilingAuditIssues } from '../lib/useFilingAuditIssues'
 import FilingIssueCard from './FilingIssueCard.vue'
@@ -80,6 +81,7 @@ const commentList = ref<HTMLOListElement>()
 const linkedAnchors = shallowRef<ReadonlySet<string>>(new Set())
 const activeIndex = computed(() => form.value?.items.findIndex(item => item.ruleId === selection.value?.rule) ?? -1)
 let frame = 0
+let evidenceRevision = 0
 let resize: ResizeObserver | undefined
 
 /**
@@ -155,11 +157,47 @@ async function reviewIssue(issue: FilingAuditIssue, decision: FilingIssueDecisio
  */
 async function selectEvidence(rule: string, index: number, evidence: FilingRuleEvidence, issueId?: string, reviewRange = false) {
   selection.value = { rule, index, evidence, issueId }
-  target.value = wordEvidenceTarget(evidence, props.attachments, reviewRange)
-  if (target.value) attachmentId.value = target.value.attachment.id
+  const chosen = selection.value
+  await openEvidence(wordEvidenceTarget(evidence, props.attachments, reviewRange))
   await nextTick()
+  if (selection.value !== chosen) return
   workspace.value?.querySelector<HTMLElement>('[data-current-citation]')?.scrollIntoView({ block: 'nearest' })
   queueHighlights()
+}
+
+/**
+ * 用途 等附件状态生效后再给当前预览器交付引文。
+ * 参数 source 为当前引用对应的附件、归档成员及物理位置。
+ * 返回值 完成附件切换及视图更新的异步任务。
+ */
+async function openEvidence(source?: WordEvidenceTarget) {
+  const revision = ++evidenceRevision
+  if (!source || source.attachment.id !== activeAttachment.value?.id) target.value = undefined
+  if (!source) return
+  const next = await activateFilingEvidence(source, () => activeAttachment.value?.id,
+    id => { attachmentId.value = id }, nextTick, () => revision === evidenceRevision)
+  if (next) target.value = next
+}
+
+/**
+ * 用途 点击问题正文时跳到该事项第一条可访问的实际出处。
+ * 参数 rule、issue 分别为正式规则索引和要查看的问题。
+ * 返回值 原件切换的异步任务。没有可访问出处时为空。
+ */
+function locateIssue(rule: string, issue: FilingAuditIssue) {
+  const citations = issueReviewCitations(issue)
+  const index = citations.findIndex(item => props.attachments.some(attachment => attachment.id === item.evidence.attachmentId))
+  const citation = citations[index]
+  if (citation) return selectEvidence(rule, index, citation.evidence, issue.issueId, citation.reviewRange)
+}
+
+/**
+ * 用途 判断问题是否至少有一处当前允许打开的原件。
+ * 参数 issue 为问题卡使用的审核结果。
+ * 返回值 有证据或人工查阅位置属于当前材料时为真。
+ */
+function canLocateIssue(issue: FilingAuditIssue) {
+  return issueReviewCitations(issue).some(item => props.attachments.some(attachment => attachment.id === item.evidence.attachmentId))
 }
 
 /**
@@ -168,6 +206,7 @@ async function selectEvidence(rule: string, index: number, evidence: FilingRuleE
  * 返回值 无。
  */
 function clearCitation() {
+  evidenceRevision++
   selection.value = target.value = undefined
   linkedAnchors.value = new Set()
 }
@@ -523,13 +562,12 @@ watch(() => [props.path, props.jobId] as const, ([path, job], previous) => {
   }
 }, { immediate: true })
 watch(focusedSource, (source, previous) => {
-  if (!source?.paragraph && !source?.page) {
-    if ((previous?.paragraph || previous?.page) && !selection.value) clearCitation()
+  if (!source) {
+    if (previous && !selection.value) clearCitation()
     return
   }
   clearCitation()
-  target.value = source
-  attachmentId.value = source.attachment.id
+  void openEvidence(source)
 }, { immediate: true })
 watch(rows, queueHighlights, { flush: 'post' })
 watch(commentList, (list, previous) => {
@@ -539,8 +577,9 @@ watch(commentList, (list, previous) => {
 watch([() => props.checks, auditIssues], () => {
   const chosen = selection.value
   if (!chosen) return
+  const issue = chosen.issueId ? auditIssues.value.find(item => item.issueId === chosen.issueId) : undefined
   const current = chosen.issueId
-    ? auditIssues.value.find(issue => issue.issueId === chosen.issueId)?.evidence?.[chosen.index]
+    ? issue && issueReviewCitations(issue)[chosen.index]?.evidence
     : checks.value.get(chosen.rule)?.evidence?.[chosen.index]
   const { attachmentId, fileName, scopeId, location, quote, kind, visualRegionId } = chosen.evidence
   if (current?.attachmentId !== attachmentId || current.fileName !== fileName ||
@@ -577,7 +616,7 @@ onBeforeUnmount(() => {
         @click="refresh"><RefreshCw :size="15" aria-hidden="true" />重新读取</button>
     </div>
     <p v-if="failure" class="form-message error-message" role="alert">{{ failure }}</p>
-    <p v-if="focusEvidence && !focusedSource?.paragraph && !focusedSource?.page"
+    <p v-if="focusEvidence && !focusedSource?.paragraph && !focusedSource?.page && !focusedSource?.quote"
       class="form-message warning-message" role="status">
       这处证据暂时无法定位原文，请从材料列表查看原件。
     </p>
@@ -667,6 +706,7 @@ onBeforeUnmount(() => {
                     <ol v-if="issues.length" class="review-issue-cards" aria-label="本规则逐条复核事项">
                       <li v-for="issue in issues" :key="issue.issueId">
                         <FilingIssueCard :issue="issue" :review="reviewIssue" :remark="issueRemarks[issue.issueId] ?? ''"
+                          :locate="canLocateIssue(issue) ? () => locateIssue(item.ruleId, issue) : undefined"
                           :disabled="!canReviewIssues || loading || issuesLoading || Boolean(pendingMaterial) || issueSaves.has(issue.issueId)"
                   @update:remark="editIssueRemark(issue.issueId, $event)">
                           <template #evidence>
@@ -688,9 +728,9 @@ onBeforeUnmount(() => {
                     </ol>
                     <details v-if="check && issues.length" class="review-rule-details">
                       <summary>查看原审核说明</summary>
-                      <p class="review-original-message">{{ check.message }}</p>
+                      <p class="review-original-message">{{ localizeAuditCheckpointText(check.message) }}</p>
                     </details>
-                    <FilingReviewMessage v-else-if="check" :message="check.message" :status="check.status" />
+                    <FilingReviewMessage v-else-if="check" :message="localizeAuditCheckpointText(check.message)" :status="check.status" />
                     <details v-if="evidenceGroups.length" class="review-rule-details" :open="!issues.length">
                       <summary>本规则参考原文</summary>
                       <div v-for="({ comparison, citations }, groupIndex) in evidenceGroups" :key="groupIndex">
@@ -758,6 +798,7 @@ onBeforeUnmount(() => {
             <ol class="review-issue-cards" aria-label="未归属到具体规则的事项">
               <li v-for="issue in unassignedIssues" :key="issue.issueId">
                 <FilingIssueCard :issue="issue" :review="reviewIssue" :remark="issueRemarks[issue.issueId] ?? ''"
+                  :locate="canLocateIssue(issue) ? () => locateIssue(unassignedKey, issue) : undefined"
                   :disabled="!canReviewIssues || loading || issuesLoading || Boolean(pendingMaterial) || issueSaves.has(issue.issueId)"
                   @update:remark="editIssueRemark(issue.issueId, $event)">
                   <template #evidence>

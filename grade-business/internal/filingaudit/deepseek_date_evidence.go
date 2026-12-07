@@ -182,6 +182,12 @@ func localDateResolutions(formDoc, reportDoc Document) []crossDateResolution {
 	for _, field := range comparedDateFields {
 		first, leftRefs := valuesFor(left[field.id], strings.TrimSpace)
 		second, rightRefs := valuesFor(right[field.id], strings.TrimSpace)
+		if field.id == "commission_date" && len(second) == 0 {
+			if planned, ok := matchingPlannedCommission(formDoc, reportDoc, object); ok {
+				resolved = append(resolved, planned)
+				continue
+			}
+		}
 		if len(first) != 1 || len(second) != 1 || !separateMaterialSources(leftRefs[0], rightRefs[0]) {
 			continue
 		}

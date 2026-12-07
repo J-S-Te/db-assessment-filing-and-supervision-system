@@ -1,35 +1,27 @@
 package wordtext
 
 import (
-	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
 
-// TestLegacyAnchorNumbers 用途 核对旧版段号映射、重复选项和不安全的候选。
-// 参数 t 为测试上下文，样本模拟转换前后的空段与勾选符号。
+// TestConvertedParagraphAnchors 用途 验证统一 DOCX 段号保留空段及重复文字。
+// 参数 t 为转换后 Word 正文片段的测试上下文。
 // 返回值 无。
-func TestLegacyAnchorNumbers(t *testing.T) {
-	original := []string{"", "(1同名选项", "", "R1同名选项", "0第二项"}
-	converted := []string{"□1同名选项", "", "☑1同名选项", "□第二项", ""}
-	numbers, err := legacyAnchorNumbers(original, converted)
-	if err != nil || !slices.Equal(numbers, []int{2, 0, 4, 5, 0}) {
-		t.Fatalf("段号错位：%v，%v", numbers, err)
+func TestConvertedParagraphAnchors(t *testing.T) {
+	part := `<w:document xmlns:w="` + wordNamespace + `"><w:body>
+<w:p><w:r><w:t>选项</w:t></w:r></w:p><w:p/><w:p><w:r><w:t>选项</w:t></w:r></w:p>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>物理单元格</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+</w:body></w:document>`
+	prefix, marked, err := anchorParagraphs([]byte(part))
+	if err != nil || prefix == "" {
+		t.Fatalf("书签不可用：%v", err)
 	}
-	converted[2] = "☑1其他选项"
-	if numbers, err := legacyAnchorNumbers(original, converted); !errors.Is(err, ErrInvalid) || numbers != nil {
-		t.Fatalf("发生实质变化时不应返回书签映射：%v，%v", numbers, err)
-	}
-}
-
-// TestLegacyPreviewHandlesRepeatedTextBox 用途 跳过重复的文本框段且保留后续表格定位。
-// 参数 t 为测试上下文。
-// 返回值 无。
-func TestLegacyPreviewHandlesRepeatedTextBox(t *testing.T) {
-	numbers, err := legacyAnchorNumbers([]string{"编号", "", "选项"},
-		[]string{"编号编号", "选项"})
-	if err != nil || !slices.Equal(numbers, []int{0, 3}) {
-		t.Fatalf("重复文本框影响了后续段号：%v，%v", numbers, err)
+	for _, number := range []string{"1", "3", "4"} {
+		if !strings.Contains(string(marked), prefix+number) {
+			t.Errorf("缺少转换后正文及表格段号 %s", number)
+		}
 	}
 }
 

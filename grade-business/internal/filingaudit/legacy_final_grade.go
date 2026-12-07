@@ -30,6 +30,18 @@ func legacyFinalProtectionReceipt(docs []Document) (AuditSubcheck, bool) {
 		hasAmbiguousObjectNumbers(docs) || !compatibleReportedLevelObjects(*formDoc, *reportDoc) {
 		return AuditSubcheck{}, false
 	}
+	// LibreOffice 转换的 DOC 已带真实表格结构，直接复用结构化取证。
+	if slices.ContainsFunc(formDoc.Lines, func(line Line) bool {
+		return line.Structure != nil && line.Structure.Table != 0
+	}) {
+		if !semanticSameNamedUnit(*formDoc, *reportDoc) {
+			return AuditSubcheck{}, false
+		}
+		object, _ := uniqueSemanticCoreValue(*formDoc, coreObjectNames(*formDoc), comparable)
+		left, formRef := uniqueSemanticCoreValue(*formDoc, coreFinalLevels(*formDoc), levelValue)
+		right, reportRef := uniqueSemanticCoreValue(*reportDoc, coreFinalLevels(*reportDoc), levelValue)
+		return finalProtectionReceipt(*formDoc, object, left, right, formRef, reportRef)
+	}
 	scope, ok := locateLegacyFinalGrade(*formDoc)
 	if !ok {
 		return AuditSubcheck{}, false

@@ -10,7 +10,7 @@ import (
 const (
 	interconnectionOtherSystems = `(?:任何|所有|任一)?(?:其他|其它)(?:信息|业务|应用)?系统`
 	interconnectionJoin         = `(?:与|同|和)`
-	interconnectionGeneralLink  = `(?:建立了?|发生|进行)?(?:网络)?(?:互联(?:互通)?|互通|联网|连接|联通|相连)(?:关系)?`
+	interconnectionGeneralLink  = `(?:建立了?|发生|进行)?(?:网络)?(?:互联(?:互通)?|互通|联网|连接|联通|相连)(?:关系|情况)?`
 	interconnectionLink         = `(?:建立了?)?(?:实际|稳定的|双向|单向)?(?:网络)?(?:互联(?:互通)?|互通|联网|连接|联通|相连|跨(?:边界|界)链路)(?:关系)?`
 	interconnectionActual       = `(?:当前|目前|现已|已经|已|实际)*`
 	interconnectionPeer         = `[“"「]?([\p{Han}a-zA-Z0-9·_-]{1,36}?(?:系统|平台|应用))[”"」]?`

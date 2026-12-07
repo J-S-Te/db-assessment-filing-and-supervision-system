@@ -18,7 +18,8 @@ const (
 	envelopeFormat = 1
 	headerSize     = 1 + 16
 	wrapLabel      = "grade-business/pii/rsa-oaep/v1"
-	maxPlaintext   = 16 << 20
+	// MaxPlaintextBytes 是一份认证密文支持的最大明文长度。
+	MaxPlaintextBytes = 16 << 20
 )
 
 var errEnvelope = errors.New("个人信息密文无法验证")
@@ -53,7 +54,7 @@ func NewProtector(private *rsa.PrivateKey, indexKey []byte) (*Protector, error) 
 // 参数 scope 为绑定的业务字段和记录标识，plaintext 为待保护的原始字节。
 // 返回值 版本标识、被包裹的密钥及认证密文，失败时返回错误。
 func (p *Protector) Encrypt(scope string, plaintext []byte) ([]byte, error) {
-	if scope == "" || len(plaintext) > maxPlaintext {
+	if scope == "" || len(plaintext) > MaxPlaintextBytes {
 		return nil, errors.New("个人信息加密上下文为空或内容超限")
 	}
 	var dataKey [dataKeySize]byte
@@ -81,7 +82,7 @@ func (p *Protector) Encrypt(scope string, plaintext []byte) ([]byte, error) {
 func (p *Protector) Decrypt(scope string, envelope []byte) ([]byte, error) {
 	const gcmOverhead = 12 + 16
 	start := headerSize + p.private.Size()
-	if scope == "" || len(envelope) < start+gcmOverhead || len(envelope) > start+gcmOverhead+maxPlaintext ||
+	if scope == "" || len(envelope) < start+gcmOverhead || len(envelope) > start+gcmOverhead+MaxPlaintextBytes ||
 		!bytes.Equal(envelope[:headerSize], p.header[:]) {
 		return nil, errEnvelope
 	}

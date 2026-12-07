@@ -294,7 +294,8 @@ func selectedInterconnectionLink(text string) bool {
 // 返回值 明确填写无网络互联时为真。
 func isFilingNoInterconnection(text string) bool {
 	value := strings.Trim(strings.TrimSpace(text), "。；; ")
-	return slices.Contains([]string{"无", "无互联", "无网络互联", "无网络互联情况", "不与其他系统连接"}, value)
+	return slices.Contains([]string{"无", "无互联", "无网络互联", "无网络互联情况", "不与其他系统连接"}, value) ||
+		slices.Contains([]string{"其它独立系统", "其他独立系统"}, comparable(value))
 }
 
 // appendFormInterconnectionClaim 用途 只保留能回到 Word 中实际单段的勾选或填写引文。
@@ -341,4 +342,23 @@ func interconnectionConflict(doc Document, connected, absent Evidence) AuditSubc
 	}
 	setFieldOccurrence(&check, doc, location)
 	return check
+}
+
+// coalesceCheckedInterconnection 用途 合并本地与语义包登记的相同双边通过回执。
+// 参数 checks 为同一批次已确认的子项。
+// 返回值 保留两侧位置不同的独立回执、缺陷和待复核事项。
+func coalesceCheckedInterconnection(checks []AuditSubcheck) []AuditSubcheck {
+	seen := make(map[[2]Evidence]bool)
+	return slices.DeleteFunc(checks, func(item AuditSubcheck) bool {
+		if item.Key != interconnectionConsistencyField || item.Status != "checked" || len(item.Evidence) != 2 {
+			return false
+		}
+		pair := [2]Evidence{item.Evidence[0], item.Evidence[1]}
+		inverse := [2]Evidence{pair[1], pair[0]}
+		if seen[pair] || seen[inverse] {
+			return true
+		}
+		seen[pair] = true
+		return false
+	})
 }

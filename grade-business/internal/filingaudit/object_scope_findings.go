@@ -30,8 +30,27 @@ func materialObjectKeys(docs []Document) objectEvidenceIndex {
 		objects[i] = object
 		addObjectName(keys.byName, object)
 	}
+	paired := make(map[materialKey]string)
+	pairedNames := make(map[string]string)
+	for _, object := range semanticObjects(docs) {
+		if len(object.documents) != 2 || !semanticSameNamedUnit(object.documents[0], object.documents[1]) {
+			continue
+		}
+		for _, doc := range object.documents {
+			paired[doc.materialKey()] = object.id
+		}
+		name, _ := uniqueSemanticCoreValue(object.documents[0], coreObjectNames(object.documents[0]), comparable)
+		addObjectName(pairedNames, documentAuditObject{id: object.id, name: name})
+	}
 	for i, doc := range docs {
-		keys.add(doc.materialKey(), canonicalObjectOwner(objects[i].id, keys.byName))
+		owner := paired[doc.materialKey()]
+		if owner == "" {
+			owner = canonicalObjectOwner(objects[i].id, keys.byName)
+		}
+		keys.add(doc.materialKey(), owner)
+	}
+	for name, owner := range pairedNames {
+		keys.byName[name] = owner
 	}
 	return keys
 }

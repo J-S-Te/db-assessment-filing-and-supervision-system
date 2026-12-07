@@ -66,58 +66,6 @@ var legacyFormStopFields = map[int][]string{
 	6: {"拟定数据级别", "数据类别", "机房归属"},
 }
 
-// attachLegacyFilingFormRows 用途 为没有表格行列的旧版 DOC 备案表补出表一、表二、表六的逻辑行。
-// 参数 lines 为按正文顺序读取的段落，每段原本对应一个单元格或一个正文段落。
-// 返回值 无。已有 Word 表格结构或未识别到备案表标题时不做任何改动，段落位置保持不变。
-func attachLegacyFilingFormRows(lines []Line) {
-	if len(lines) == 0 || slices.ContainsFunc(lines, func(line Line) bool {
-		return line.FormRow != nil || line.Structure != nil
-	}) {
-		return
-	}
-	captions := filingFormCaptions(lines)
-	for index, caption := range captions {
-		end := len(lines)
-		if index+1 < len(captions) {
-			end = captions[index+1].at
-		}
-		attachLegacyFormTableRows(lines, caption.number, caption.end, end)
-	}
-}
-
-// attachLegacyFormTableRows 用途 在一张表的段落范围内按栏名生成“栏名 + 实填”的逻辑行。
-// 参数 lines 为全部段落，number、start、end 为表号及不含标题行的段落范围。
-// 返回值 无。只处理有读取规则的表一、表二、表六，行挂在栏名所在的段落上。
-func attachLegacyFormTableRows(lines []Line, number, start, end int) {
-	fields := legacyFormRowFields[number]
-	if len(fields) == 0 {
-		return
-	}
-	stops := legacyFormStopFields[number]
-	isField := func(index int) bool {
-		_, found := legacyFormField(fields, stops, lines[index].Text)
-		return found
-	}
-	for index := start + 1; index < end; {
-		mode, found := legacyFormField(fields, stops, lines[index].Text)
-		if !found {
-			index++
-			continue
-		}
-		next := index + 1
-		for next < end && !isField(next) {
-			next++
-		}
-		if mode != 0 {
-			row := &filingFormRow{Table: number, Page: start, Legacy: true,
-				Cells: []filingFormCell{legacyFormLabelCell(lines[index], index)}}
-			row.Cells = append(row.Cells, legacyFormValueCells(lines, index, next, mode)...)
-			lines[index].FormRow = row
-		}
-		index = next
-	}
-}
-
 // legacyFormField 用途 判断一个段落是否为当前表的已登记栏名。
 // 参数 fields、stops 为当前表生成行的栏名和仅作边界的栏名，text 为段落原文。
 // 返回值 栏目的取值范围及是否为已登记栏名；只作边界时取值范围为 0。
@@ -138,62 +86,6 @@ func legacyFormField(fields map[string]legacyFormValue, stops []string, text str
 		return mode, true
 	}
 	return 0, slices.Contains(stops, name)
-}
-
-// legacyFormLabelCell 用途 把栏名所在的段落记为逻辑行的标签格。
-// 参数 line 为栏名段落，index 为它在全部段落中的位置。
-// 返回值 只覆盖该段落、保留原件位置的标签格。
-func legacyFormLabelCell(line Line, index int) filingFormCell {
-	return filingFormCell{Text: fieldText(line.Text), Line: index, End: index + 1,
-		Location: line.Location}
-}
-
-// legacyFormValueCells 用途 把栏名后的实填段落整理成读取规则需要的值格。
-// 参数 lines 为全部段落，label、stop 为栏名段落和下一栏名的位置，mode 为取值范围。
-// 返回值 保持原件位置的值格；栏名后没有实填时为空。
-func legacyFormValueCells(lines []Line, label, stop int, mode legacyFormValue) []filingFormCell {
-	var filled []int
-	for index := label + 1; index < stop; index++ {
-		if strings.TrimSpace(lines[index].Text) != "" {
-			filled = append(filled, index)
-		}
-	}
-	if len(filled) == 0 {
-		return nil
-	}
-	if mode == legacyValueSingle {
-		filled = filled[:1]
-	}
-	if !legacyFormSplitDigits(lines, filled) {
-		return []filingFormCell{legacyFormValueCell(lines, filled)}
-	}
-	var cells []filingFormCell
-	for _, index := range filled {
-		cells = append(cells, legacyFormValueCell(lines, []int{index}))
-	}
-	return cells
-}
-
-// legacyFormSplitDigits 用途 确认编号栏的实填是否为逐格一个数字。
-// 参数 lines 为全部段落，indexes 为编号栏的非空实填段落。
-// 返回值 每段都恰好是一个数字时为真，此时保留原有的分格位置。
-func legacyFormSplitDigits(lines []Line, indexes []int) bool {
-	return len(indexes) > 1 && !slices.ContainsFunc(indexes, func(index int) bool {
-		return len(comparable(lines[index].Text)) != 1
-	})
-}
-
-// legacyFormValueCell 用途 把一个或连续几个实填段落合并为一个值格。
-// 参数 lines 为全部段落，indexes 为按原文顺序的非空实填段落。
-// 返回值 覆盖这些段落的值格，文字已按现行规则脱敏。
-func legacyFormValueCell(lines []Line, indexes []int) filingFormCell {
-	texts := make([]string, 0, len(indexes))
-	for _, index := range indexes {
-		texts = append(texts, maskPersonalData(fieldText(lines[index].Text)))
-	}
-	last := indexes[len(indexes)-1]
-	return filingFormCell{Text: strings.Join(texts, " "), Line: indexes[0], End: last + 1,
-		Location: lines[indexes[0]].Location}
 }
 
 // legacyFormCell 用途 确认一个单元格来自旧版文字层补出的逻辑行。

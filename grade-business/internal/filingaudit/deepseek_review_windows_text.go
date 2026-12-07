@@ -458,7 +458,11 @@ func (d *DeepSeek) planDocumentWindow(ctx context.Context, file Document, lines 
 		// 保持发送范围为当前分块，服务端仍按完整原件核实实际字段。
 		sources[index].OriginalText = file.Lines
 	}
-	grades := planWindowGradeObligations(file, sources, truncated)
+	sources = d.phase2Sources(sources)
+	var grades []windowGradeObligation
+	if d.board == nil {
+		grades = planWindowGradeObligations(file, sources, truncated)
+	}
 	fullRules := requestedDocumentRules(ctx, file.Kind)
 	// 同窗可核的矩阵有自己的义务，不能由 R14 等其他字段的位置决定是否送审。
 	if len(grades) == 0 {

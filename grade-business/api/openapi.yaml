@@ -1335,7 +1335,7 @@ paths:
         format: uuid
     get:
       operationId: getFilingMaterialText
-      summary: 读取备案 Word 原件或已登记备案材料包的正文及表格文字
+      summary: 读取备案材料的文字定位或预览同一原件
       parameters:
       - name: review
         in: query
@@ -1351,10 +1351,10 @@ paths:
           maxLength: 512
       - name: layout
         in: query
-        description: 传入 word 时返回单份 Word 版式所用的 DOCX，旧版 DOC 按需转换，备案 ZIP 须指定成员完整路径
+        description: word 返回 Word 版式预览。pdf 返回备案 ZIP 内的 PDF 原件。归档成员须指定完整路径。
         schema:
           type: string
-          enum: [word]
+          enum: [word, pdf]
       - name: anchors
         in: query
         description: 传入 1 时加入可核实的原件段号书签
@@ -1363,7 +1363,7 @@ paths:
           enum: [1]
       responses:
         '200':
-          description: 按材料与章节组织的原件文字，或供 Word 版式预览的 DOCX
+          description: 按材料组织的原件文字，或供版式预览的 DOCX 与 PDF
           headers:
             X-Filing-Word-Anchor-Prefix:
               description: 成功生成原件段号书签时返回的名称前缀
@@ -1379,6 +1379,8 @@ paths:
               schema:
                 type: string
                 format: binary
+            application/pdf:
+              schema: {type: string, format: binary}
             application/json:
               schema:
                 type: object
@@ -1389,6 +1391,11 @@ paths:
                     type: array
                     items:
                       "$ref": "#/components/schemas/FilingTextDocument"
+        '206':
+          description: 备案 ZIP 内 PDF 原件的指定字节范围
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
         '415':
           "$ref": "#/components/responses/Error"
         '422':
@@ -3090,6 +3097,8 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/Precheck"
+        '409':
+          "$ref": "#/components/responses/Error"
         default:
           "$ref": "#/components/responses/Error"
   "/filings/{id}/prechecks/{jobId}/issues":
@@ -19004,6 +19013,19 @@ components:
                     pattern: '^[a-f0-9]{64}$'
                     description: 与规则和字段组合定位待核回执。无字段归属的缺口省略。
                   visualRecheck: {type: string, enum: [topology, unsupported]}
+        checked_rule_count:
+          type: integer
+          minimum: 0
+          description: 已获取通过、确证缺陷或不适用回执的正式规则数量
+        passed_rules:
+          type: array
+          items: {type: string}
+          description: 已核对并通过的正式规则编号
+        elapsed_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 入队至最终结果落库的毫秒数，包含排队和预提取等待
         resultSha256:
           type: string
           description: 终态结果摘要，对规则结论与覆盖范围取 SHA-256；历史批次省略
@@ -19031,6 +19053,9 @@ components:
         fallbackReason:
           type: string
           description: 等待自动续审、保留部分审核结果或执行本地规则时的说明
+        preparingMaterials:
+          type: boolean
+          description: 当前排队批次仍在等待同版材料预提取特征，特征就绪后自动转入严格审核。
         progressStage:
           type: string
           description: 预审执行中的当前阶段，等待自动续审时省略
@@ -19132,6 +19157,7 @@ components:
       required: [issueId, kind, status, message, source]
       properties:
         issueId: {type: string, pattern: '^[a-f0-9]{64}$'}
+        occurrenceKey: {type: string, pattern: '^[a-f0-9]{64}$'}
         ruleId: {type: string}
         code: {type: string}
         field: {type: string}
@@ -19154,6 +19180,9 @@ components:
               quote: {type: string}
               kind: {type: string}
               verificationStatus: {$ref: "#/components/schemas/EvidenceVerificationStatus"}
+              visualRegionId: {type: string}
+              wordAnchor: {$ref: "#/components/schemas/FilingMaterialEvidence/properties/wordAnchor"}
+              pdfAnchor: {$ref: "#/components/schemas/FilingMaterialEvidence/properties/pdfAnchor"}
         reviewLocations:
           type: array
           description: 可查阅的待核原件范围，与已验证原文引用独立。
@@ -19249,6 +19278,30 @@ components:
         kind: {type: string, enum: [image, image_location, embedded_certificate_image_cloud, embedded_certificate_image_bigdata]}
         visualRegionId: {type: string}
         verificationStatus: {$ref: "#/components/schemas/EvidenceVerificationStatus"}
+        pdfAnchor:
+          type: object
+          required: [page, bbox]
+          additionalProperties: false
+          properties:
+            page: {type: integer, minimum: 1}
+            bbox:
+              type: array
+              minItems: 4
+              maxItems: 4
+              items: {type: number}
+              description: PDF 用户坐标 [x1,y1,x2,y2]，用于兼容历史审核批次。
+            normalized:
+              type: object
+              additionalProperties: false
+              required: [page_num, bbox]
+              properties:
+                page_num: {type: integer, minimum: 1, description: PDF 原件物理页，从 1 开始。}
+                bbox:
+                  type: array
+                  minItems: 4
+                  maxItems: 4
+                  items: {type: number, minimum: 0, maximum: 1}
+                  description: 以页面左上角为原点的归一化坐标 [ymin,xmin,ymax,xmax]。
         wordAnchor:
           type: object
           description: Word 原件解析器的段落和可选的物理单元格坐标。
