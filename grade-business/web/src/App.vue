@@ -414,18 +414,13 @@ onBeforeUnmount(() => {
             <a v-if="item.key === 'ai-review' && canVisit(session, item.path)" class="v2-nav-item" :href="item.path">
               <span class="v2-nav-icon" aria-hidden="true"><component :is="item.icon" :size="15" /></span>{{ item.name }}
             </a>
-            <RouterLink v-else-if="item.path" class="v2-nav-item" :class="{ active: activeGroup === item.key }"
+            <RouterLink v-else-if="item.key !== 'ai-review' && item.path" class="v2-nav-item" :class="{ active: activeGroup === item.key }"
               :to="item.key === 'screen' ? dashboardTabLocation : item.path"
               :target="item.key === 'screen' ? '_blank' : undefined"
               :rel="item.key === 'screen' ? 'noopener' : undefined"
               :aria-current="activeGroup === item.key ? 'page' : undefined">
               <span class="v2-nav-icon" aria-hidden="true"><component :is="item.icon" :size="15" /></span>{{ item.name }}
             </RouterLink>
-            <button v-else class="v2-nav-item v2-unavailable v2-reserved-entry" type="button" disabled
-              title="待对接审核系统" aria-describedby="ai-review-status">
-              <span class="v2-nav-icon" aria-hidden="true"><component :is="item.icon" :size="15" /></span>{{ item.name }}
-              <small id="ai-review-status" class="v2-reserved-status">待接入</small>
-            </button>
           </template>
         </template>
       </nav>

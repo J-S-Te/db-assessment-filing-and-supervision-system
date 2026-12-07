@@ -21,8 +21,7 @@ func RegisterAIReview(mux *http.ServeMux, files fs.FS) {
 			name = "integrated.html"
 		}
 		allowed := map[string]bool{
-			"integrated.html": true, "review-platform.mjs": true, "review-evidence.mjs": true, "styles.css": true,
-			"assets/signin-space.webp": true, "assets/signin-shield.webp": true, "assets/signin-base.webp": true,
+			"integrated.html": true, "review-platform.mjs": true, "styles.css": true,
 		}
 		if !allowed[name] {
 			http.NotFound(w, r)

@@ -89,7 +89,7 @@ func TestAIReviewPolicy(t *testing.T) {
 		if allowed(actor, reportAuditPattern) != want {
 			t.Errorf("平台报告审核权限与角色不符：%s", role)
 		}
-		for _, pattern := range []string{aiReviewContextPattern, "GET /review/{$}", "GET /review/{asset...}", "GET /review"} {
+		for _, pattern := range []string{aiReviewContextPattern, "GET /api/v1/ai-review/uploads", "GET /review/{$}", "GET /review/{asset...}", "GET /review"} {
 			if allowed(actor, pattern) != want {
 				t.Errorf("%s %s", role, pattern)
 			}

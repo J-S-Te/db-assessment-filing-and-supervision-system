@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowLeft, ChevronLeft, ChevronRight, FileText, Minus, Plus, RefreshCw, RotateCw, ScanLine, SlidersHorizontal } from '@lucide/vue'
+import { ArrowLeft, ChevronLeft, ChevronRight, FileText, Minus, Plus, RefreshCw, RotateCw, ScanLine, SlidersHorizontal, Square } from '@lucide/vue'
 import PdfPageCanvasViewer from '../components/aireview/PdfPageCanvasViewer.vue'
 import ReviewIssuePanel from '../components/aireview/ReviewIssuePanel.vue'
 import ReviewRunProgress from '../components/aireview/ReviewRunProgress.vue'
 import { api, ApiError, errorText, isAbort } from '../lib/api'
 import type { Attachment, CaseAttachmentPage, CaseDetail } from '../lib/domain'
+import { session } from '../lib/session'
 import {
-  adjacentIssuePage, decisionLabels, issuePages, issueTargetPage, matchesRun, readReviewRun, reviewModeLabels, reviewStartInput, runLabels,
+  adjacentIssuePage, canCancelJob, decisionLabels, formatBatchLabel, isActiveJobStatus, issuePages, issueTargetPage,
+  matchesRun, readReviewRun, reviewModeLabels, reviewStartInput, runLabels,
   type Decision, type HumanDecision, type Issue, type ReviewRun, type ReviewJob, type ReviewJobPage,
   type ReviewMode, type RunCapabilities,
 } from '../lib/reportAiReview'
@@ -26,13 +28,21 @@ const capabilities = ref<RunCapabilities | null>(null)
 const materialRevision = ref<number>()
 const reviewPages = ref('')
 const mode = ref<ReviewMode>('AI')
+const jobs = ref<ReviewJob[]>([])
 const currentJob = ref<ReviewJob | null>(null)
+const selectedJob = computed(() => jobs.value.find(job => job.id === run.value?.run_id) ?? currentJob.value)
 const canStart = computed(() => Boolean(capabilities.value?.enabled && capabilities.value.profile &&
   capabilities.value.modes.length && materialRevision.value !== undefined))
+const runResolved = ref(false)
+const setupOpen = ref(false)
+const showSetup = computed(() => Boolean(currentAttachment.value && canStart.value) &&
+  (setupOpen.value || (runResolved.value && !run.value)))
+const hasMultipleOriginals = computed(() => files.value.length > 1 || Boolean(archiveURL.value))
 const failure = ref('')
 const actionNotice = ref('')
 const actionError = ref('')
 const submitting = ref(false)
+const cancelling = ref(false)
 const consent = ref(false)
 const deciding = ref('')
 const active = ref('')
@@ -71,7 +81,9 @@ const knownIssues = computed(() => linked.value && run.value ? issuePages(run.va
 const previousIssue = computed(() => adjacentIssuePage(knownIssues.value, page.value, -1))
 const nextIssue = computed(() => adjacentIssuePage(knownIssues.value, page.value, 1))
 const hasActiveRun = computed(() => run.value ? activeRun(run.value) :
-  Boolean(currentJob.value && ['QUEUED', 'PARSING', 'REVIEWING', 'VALIDATING'].includes(currentJob.value.status)))
+  Boolean(currentJob.value && isActiveJobStatus(currentJob.value.status)))
+const showCancel = computed(() => canCancelJob(selectedJob.value, session.value))
+const cancelPending = computed(() => Boolean(selectedJob.value?.cancelRequested && isActiveJobStatus(selectedJob.value?.status)))
 const currentAttachment = computed(() => files.value.find(file => file.id === attachment.value))
 const mismatch = computed(() => {
   if (!isComplete(run.value) || linked.value) return ''
@@ -107,18 +119,24 @@ async function readLatest(signal: AbortSignal) {
     const value = await api<unknown>(runsPath.value + suffix, { signal })
     if (signal.aborted || own !== statusAttempt) return
     progressRetrying.value = false
+    const wasActive = activeRun(run.value)
     const nextRun = value === undefined || value === null ? null : readReviewRun(value)
-    const newCompletedRun = nextRun && isComplete(nextRun) &&
+    const switchedOrCompleted = nextRun && isComplete(nextRun) &&
       (run.value?.run_id !== nextRun.run_id || !isComplete(run.value))
     run.value = nextRun
-    if (nextRun && newCompletedRun && !manualOriginalChoice) {
+    runResolved.value = true
+    if (nextRun && switchedOrCompleted && !manualOriginalChoice) {
       attachment.value = files.value.some(file => file.id === nextRun.attachment_id)
         ? nextRun.attachment_id : archivedChoice
     } else if (!isComplete(nextRun) && viewingArchive.value) {
       attachment.value = files.value[0]?.id ?? ''
     }
+    if (wasActive && !activeRun(nextRun) && pageRequest) {
+      void readConfiguration(pageRequest.signal)
+    }
   } catch (error) {
     if (signal.aborted || own !== statusAttempt || isAbort(error)) return
+    runResolved.value = true
     const deniesRead = error instanceof ApiError && [401, 403, 404].includes(error.status)
     progressRetrying.value = !deniesRead && activeRun(run.value)
     if (!progressRetrying.value && error instanceof ApiError && [401, 403, 404, 501, 503].includes(error.status)) {
@@ -134,16 +152,17 @@ async function readLatest(signal: AbortSignal) {
 /** 从服务端读取当前材料版本、任务和可用运行模式。 */
 async function readConfiguration(signal: AbortSignal) {
   try {
-    const [settings, jobs] = await Promise.all([
+    const [settings, jobPage] = await Promise.all([
       api<RunCapabilities>('/ai-review/capabilities', { signal }),
       api<ReviewJobPage>(runsPath.value, { signal }),
     ])
     if (signal.aborted) return
-    if (!Array.isArray(settings.modes) || !Array.isArray(jobs.items) ||
-        !Number.isSafeInteger(jobs.materialRevision)) throw new Error('任务配置回执不完整。')
+    if (!Array.isArray(settings.modes) || !Array.isArray(jobPage.items) ||
+        !Number.isSafeInteger(jobPage.materialRevision)) throw new Error('任务配置回执不完整。')
     capabilities.value = settings
-    materialRevision.value = jobs.materialRevision
-    currentJob.value = jobs.items[0] ?? null
+    materialRevision.value = jobPage.materialRevision
+    jobs.value = jobPage.items
+    currentJob.value = jobPage.items[0] ?? null
     if (!settings.modes.includes(mode.value)) {
       mode.value = settings.modes.includes('AI') ? 'AI' : settings.modes.includes('SEMANTIC') ? 'SEMANTIC' : 'DETERMINISTIC'
     }
@@ -168,6 +187,7 @@ async function load() {
   files.value = []
   capabilities.value = null
   materialRevision.value = undefined
+  jobs.value = []
   currentJob.value = null
   focusedJob = ''
   manualOriginalChoice = false
@@ -176,6 +196,8 @@ async function load() {
   mode.value = 'AI'
   attachment.value = ''
   run.value = null
+  runResolved.value = false
+  setupOpen.value = false
   consent.value = false
   progressRetrying.value = false
   failure.value = issueNotice.value = actionNotice.value = actionError.value = active.value = ''
@@ -257,6 +279,40 @@ function refreshReview() {
   void readConfiguration(pageRequest.signal)
 }
 
+/** 切换到当前报告的指定历史审核批次，并自动对齐其原件与页级结果。 */
+function switchBatch(runID: string) {
+  if (!runID || runID === run.value?.run_id || !pageRequest) return
+  focusedJob = runID
+  manualOriginalChoice = false
+  active.value = ''
+  actionNotice.value = actionError.value = ''
+  void readLatest(pageRequest.signal)
+}
+
+/** 取消正在排队或执行中的审核任务（仅发起人或系统管理员可用）。 */
+async function cancelRun() {
+  const target = selectedJob.value
+  if (!target || !showCancel.value || cancelling.value || submitting.value || deciding.value) return
+  const next = new AbortController()
+  actionRequest = next
+  cancelling.value = true
+  actionError.value = actionNotice.value = ''
+  try {
+    const updated = await api<ReviewJob>(runsPath.value + '/' + encodeURIComponent(target.id) + '/cancel', {
+      method: 'POST', body: {}, signal: next.signal,
+    })
+    if (next.signal.aborted) return
+    jobs.value = jobs.value.map(item => item.id === updated.id ? updated : item)
+    if (currentJob.value?.id === updated.id) currentJob.value = updated
+    actionNotice.value = updated.status === 'CANCELLED' ? '已取消审核任务。' : '已提交取消请求，正在停止当前任务…'
+    if (pageRequest) await readLatest(pageRequest.signal)
+  } catch (error) {
+    if (!next.signal.aborted && !isAbort(error)) actionError.value = errorText(error)
+  } finally {
+    cancelling.value = false
+  }
+}
+
 function openArchivedOriginal() {
   manualOriginalChoice = true
   attachment.value = archivedChoice
@@ -314,12 +370,14 @@ async function start() {
     }
     focusedJob = job.id
     currentJob.value = job
+    jobs.value = [job, ...jobs.value.filter(item => item.id !== job.id)]
     run.value = ['COMPLETED', 'COMPLETED_WITH_GAPS'].includes(job.status) ? null : readReviewRun({
       run_id: job.id, attachment_id: job.attachmentId, report_sha256: job.sourceSha256,
       status: job.status, items: [], limitations: [], failure_code: job.failureCode,
     })
     startRetry = undefined
     consent.value = false
+    setupOpen.value = false
     actionNotice.value = '审核任务已提交。'
     if (pageRequest) await readLatest(pageRequest.signal)
   } catch (error) {
@@ -385,19 +443,36 @@ function resizeByKey(event: KeyboardEvent) {
 
 <template>
   <main class="report-review">
-    <a v-if="uploaded" class="back-link" href="/review/#dashboard"><ArrowLeft :size="16" aria-hidden="true" />返回审核工作台</a>
-    <RouterLink v-else class="back-link" :to="casePath"><ArrowLeft :size="16" aria-hidden="true" />返回测评报告</RouterLink>
     <header class="review-header">
       <div class="review-heading">
-        <h1>智能报告审阅</h1>
-        <p v-if="report" class="review-identity">
-          <span>{{ report.systemName }}</span><span v-if="report.number" class="report-number">{{ report.number }}</span>
-        </p>
+        <a v-if="uploaded" class="back-link" href="/review/#reports"><ArrowLeft :size="16" aria-hidden="true" />返回报告审核</a>
+        <RouterLink v-else class="back-link" :to="casePath"><ArrowLeft :size="16" aria-hidden="true" />返回测评报告</RouterLink>
+        <div class="review-title-line">
+          <h1>智能报告审阅</h1>
+          <p v-if="report" class="review-identity">
+            <span>{{ report.systemName }}</span><span v-if="report.number" class="report-number">{{ report.number }}</span>
+          </p>
+        </div>
       </div>
       <div v-if="report" class="review-actions">
-        <span v-if="run" class="review-status" :data-status="run.status">{{ runLabels[run.status] }}</span>
+        <select v-if="jobs.length > 1" class="review-control batch-select" :value="run?.run_id || jobs[0]?.id"
+          aria-label="切换审核批次" :disabled="loading || Boolean(deciding)"
+          @change="switchBatch(($event.target as HTMLSelectElement).value)">
+          <option v-for="job in jobs" :key="job.id" :value="job.id">{{ formatBatchLabel(job) }}</option>
+        </select>
+        <span v-if="run" class="review-status" :data-status="run.status">
+          {{ cancelPending ? '取消中' : runLabels[run.status] }}
+        </span>
+        <button v-if="showCancel" type="button" class="review-control review-cancel"
+          :disabled="cancelling || submitting" @click="cancelRun">
+          <Square :size="13" aria-hidden="true" />{{ cancelling ? '取消中…' : '取消审核' }}
+        </button>
+        <button v-if="currentAttachment && canStart && run" type="button" class="review-control"
+          :aria-expanded="showSetup" @click="setupOpen = !setupOpen">
+          <SlidersHorizontal :size="15" aria-hidden="true" />{{ showSetup ? '收起审核设置' : '重新审核' }}
+        </button>
         <button type="button" class="review-control" :disabled="loading || Boolean(deciding)" @click="refreshReview">
-          <RefreshCw :size="15" aria-hidden="true" />刷新审核结果
+          <RefreshCw :size="15" aria-hidden="true" />刷新结果
         </button>
       </div>
     </header>
@@ -405,10 +480,16 @@ function resizeByKey(event: KeyboardEvent) {
     <p v-if="loading" role="status">正在读取报告与原件…</p>
     <p v-if="failure" role="alert" class="review-warning">{{ failure }} <button type="button" @click="load">重试</button></p>
     <template v-if="report">
-      <form class="review-setup" aria-labelledby="review-setup-title" @submit.prevent="start">
-        <h2 id="review-setup-title"><SlidersHorizontal :size="17" aria-hidden="true" />审核设置</h2>
-        <div class="setup-fields" :class="{ 'can-start': currentAttachment && canStart }">
-          <label v-if="files.length || archiveURL" class="setup-field setup-original">
+      <p v-if="!files.length && !archiveURL" class="review-warning" role="status">
+        暂无报告正文 PDF。请在测评报告详情上传原件。
+      </p>
+      <form v-if="showSetup" class="review-setup" aria-labelledby="review-setup-title" @submit.prevent="start">
+        <div class="setup-head">
+          <h2 id="review-setup-title"><SlidersHorizontal :size="17" aria-hidden="true" />{{ run ? '发起新审核' : '开始审核' }}</h2>
+          <button v-if="run" type="button" class="review-control setup-close" @click="setupOpen = false">收起</button>
+        </div>
+        <div class="setup-fields can-start">
+          <label class="setup-field setup-original">
             <span>报告原件</span>
             <span v-if="uploaded && !isComplete(run)" class="setup-file">{{ currentAttachment?.fileName }}</span>
             <select v-else v-model="attachment" aria-label="报告原件" @change="manualOriginalChoice = true">
@@ -416,24 +497,24 @@ function resizeByKey(event: KeyboardEvent) {
               <option v-if="archiveURL" :value="archivedChoice">本次审核存档原件</option>
             </select>
           </label>
-          <p v-else class="setup-empty">暂无报告正文 PDF。请在测评报告详情上传原件。</p>
-          <template v-if="currentAttachment && canStart">
-            <label class="setup-field">
-              <span>物理页范围</span>
-              <input v-model="reviewPages" maxlength="4096" placeholder="留空为整份报告"
-                :disabled="hasActiveRun || submitting" aria-label="审核物理页范围" />
-            </label>
-            <label class="setup-field">
-              <span>审核模式</span>
-              <select v-model="mode" aria-label="审核模式" :disabled="hasActiveRun || submitting">
-                <option v-for="option in capabilities?.modes" :key="option" :value="option">
-                  {{ reviewModeLabels[option] }}
-                </option>
-              </select>
-            </label>
-          </template>
+          <label class="setup-field">
+            <span>审核模式</span>
+            <select v-model="mode" aria-label="审核模式" :disabled="hasActiveRun || submitting">
+              <option v-for="option in capabilities?.modes" :key="option" :value="option">
+                {{ reviewModeLabels[option] }}
+              </option>
+            </select>
+          </label>
         </div>
-        <div v-if="currentAttachment && canStart" class="setup-footer">
+        <details class="setup-advanced">
+          <summary>高级选项：按物理页范围审核<span v-if="reviewPages.trim()" class="setup-advanced-tag">已设置</span></summary>
+          <label class="setup-field setup-pages">
+            <span>物理页范围（留空为整份报告，例如 1-30,45）</span>
+            <input v-model="reviewPages" maxlength="4096" placeholder="留空为整份报告"
+              :disabled="hasActiveRun || submitting" aria-label="审核物理页范围" />
+          </label>
+        </details>
+        <div class="setup-footer">
           <div class="setup-authorization">
             <label class="setup-consent"><input v-model="consent" type="checkbox" :disabled="hasActiveRun || submitting" />授权处理当前原件</label>
             <p v-if="capabilities?.processingNotice" class="setup-note">{{ capabilities.processingNotice }}</p>
@@ -446,15 +527,23 @@ function resizeByKey(event: KeyboardEvent) {
       <ReviewRunProgress v-if="run" :run="run" :retrying="progressRetrying" />
       <p v-if="run?.failure_code" role="alert" class="review-warning">任务诊断 {{ run.failure_code }}</p>
       <p v-if="actionError" class="review-warning" role="alert">{{ actionError }}</p>
-      <p v-if="actionNotice" role="status">{{ actionNotice }}</p>
-      <p v-if="issueNotice" role="status">{{ issueNotice }}</p>
+      <p v-if="actionNotice" role="status" class="review-notice">{{ actionNotice }}</p>
+      <p v-if="issueNotice" role="status" class="review-notice">{{ issueNotice }}</p>
       <p v-if="mismatch" class="review-warning" role="status">
         {{ mismatch }} 跳页与复核暂不可用。
         <button v-if="archiveURL && !viewingArchive" type="button" @click="openArchivedOriginal">查看本次审核原件</button>
       </p>
-      <div class="review-columns" :style="{ '--review-split': split + '%' }">
+      <div class="review-columns" :class="{ 'with-setup': showSetup }" :style="{ '--review-split': split + '%' }">
         <section class="review-pdf" :aria-label="viewingArchive ? '本次审核存档原件' : currentAttachment ? '原件 ' + currentAttachment.fileName : '报告原件'">
-          <header class="pdf-panel-head"><h2><FileText :size="17" aria-hidden="true" />报告原件</h2></header>
+          <header class="pdf-panel-head">
+            <h2><FileText :size="17" aria-hidden="true" />报告原件</h2>
+            <select v-if="hasMultipleOriginals && !showSetup" v-model="attachment" class="pdf-original-select"
+              aria-label="切换报告原件" @change="manualOriginalChoice = true">
+              <option v-for="file in files" :key="file.id" :value="file.id">{{ file.fileName }}</option>
+              <option v-if="archiveURL" :value="archivedChoice">本次审核存档原件</option>
+            </select>
+            <span v-else-if="currentAttachment && !showSetup" class="pdf-original-name">{{ currentAttachment.fileName }}</span>
+          </header>
           <div class="pdf-toolbar" role="group" aria-label="原件工具栏">
             <div class="pdf-tools" role="group" aria-label="原件页码">
               <button type="button" class="review-control icon-button" aria-label="上一页" title="上一页"
@@ -500,12 +589,11 @@ function resizeByKey(event: KeyboardEvent) {
         <ReviewIssuePanel :run="isComplete(run) ? run : null" :page="page" :linked="reviewable"
           :active="active" :busy="deciding" :writable="canDecide && !submitting" @select="select" @decide="save" />
       </div>
-      <details v-if="currentJob?.id && run?.run_id === currentJob.id" class="review-limits">
-        <summary>本次任务</summary>
+      <details v-if="selectedJob?.id && run?.run_id === selectedJob.id" class="review-limits">
+        <summary>本次审核参数</summary>
         <dl>
-          <dt>任务编号</dt><dd>{{ currentJob.id }}</dd>
-          <dt>审核模式</dt><dd>{{ reviewModeLabels[currentJob.mode] }}</dd>
-          <dt>物理页范围</dt><dd>{{ currentJob.pages }}</dd>
+          <dt>审核模式</dt><dd>{{ reviewModeLabels[selectedJob.mode] }}</dd>
+          <dt>物理页范围</dt><dd>{{ selectedJob.pages === 'all' ? '整份报告' : selectedJob.pages }}</dd>
         </dl>
       </details>
       <details v-if="run?.limitations.length" class="review-limits"><summary>本次审核的范围说明</summary>
@@ -524,20 +612,20 @@ function resizeByKey(event: KeyboardEvent) {
   --review-surface: #fff;
   --review-radius: 12px;
   --review-shadow: 0 2px 5px #1e3a5710;
-  --review-heading-height: 50px;
+  --review-heading-height: 46px;
   box-sizing: border-box;
   width: 100%;
-  max-width: 1660px;
+  max-width: 1680px;
   margin-inline: auto;
-  padding: 20px clamp(14px, 3vw, 40px) 32px;
+  padding: 12px clamp(14px, 2.4vw, 32px) 22px;
   color: var(--review-text);
   container: review / inline-size;
 }
 .back-link {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  min-height: 32px;
+  gap: 6px;
+  min-height: 28px;
   color: var(--review-muted);
   font-size: 13px;
   text-decoration: none;
@@ -546,14 +634,15 @@ function resizeByKey(event: KeyboardEvent) {
 .review-header {
   display: flex;
   justify-content: space-between;
-  align-items: flex-end;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 12px 24px;
-  margin: 8px 0 20px;
+  gap: 8px 20px;
+  margin: 0 0 12px;
 }
-.review-heading { min-width: 0; }
-.review-heading h1 { margin: 0; font-size: clamp(24px, 2.6vw, 32px); line-height: 1.25; letter-spacing: -.025em; }
-.review-identity { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin: 7px 0 0; overflow-wrap: anywhere; }
+.review-heading { min-width: 0; display: grid; gap: 3px; }
+.review-title-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; }
+.review-heading h1 { margin: 0; font-size: clamp(20px, 2vw, 24px); line-height: 1.25; letter-spacing: -.02em; }
+.review-identity { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 0; overflow-wrap: anywhere; }
 .review-identity > :first-child { color: var(--review-muted); font-size: 14px; }
 .report-number { color: var(--review-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .review-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -589,6 +678,10 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .review-control:enabled:hover { border-color: #9eb6cd; background: #f1f6fb; }
 .review-control:disabled { opacity: .55; cursor: default; }
+.batch-select { max-width: 260px; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.review-cancel { border-color: #e4b4b0; color: #9a2825; background: #fff6f5; }
+.review-cancel:enabled:hover { border-color: #d08882; background: #fdeae8; }
+.review-cancel svg { color: currentColor; }
 .report-review :is(button, input, select, a, summary, [role="separator"]):focus-visible {
   outline: 2px solid var(--review-accent);
   outline-offset: 2px;
@@ -600,20 +693,25 @@ function resizeByKey(event: KeyboardEvent) {
   background: var(--review-surface);
   box-shadow: var(--review-shadow);
 }
-.review-setup { margin: 0 0 18px; }
-.review-setup h2, .pdf-panel-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; line-height: 1.25; }
-.review-setup h2 { padding: 15px 18px 12px; }
+.review-setup { margin: 0 0 12px; }
+.setup-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px 10px; }
+.review-setup h2, .pdf-panel-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; line-height: 1.25; }
+.setup-close { min-height: 30px; padding: 3px 10px; font-size: 12px; }
 .review-setup h2 svg, .pdf-panel-head h2 svg, .review-actions svg { color: var(--review-accent); flex: none; }
-.setup-fields { display: grid; align-items: start; gap: 12px; padding: 0 18px 16px; }
-.setup-fields.can-start { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.25fr); }
+.setup-fields { display: grid; align-items: start; gap: 12px; padding: 0 16px 12px; }
+.setup-fields.can-start { grid-template-columns: minmax(0, 2fr) minmax(0, 1.15fr); }
 .setup-field { display: grid; min-width: 0; gap: 5px; color: var(--review-muted); font-size: 13px; font-weight: 600; }
 .setup-file { display: block; padding: 9px 11px; border: 1px solid var(--review-border); border-radius: 7px; color: var(--review-text); overflow-wrap: anywhere; }
-.setup-field input, .setup-field select, .pdf-page-number input {
+.setup-advanced { padding: 0 16px 12px; font-size: 13px; color: var(--review-muted); }
+.setup-advanced summary { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; }
+.setup-advanced-tag { padding: 1px 7px; border-radius: 999px; background: #e6f1fb; color: #18568f; font-size: 11px; }
+.setup-pages { margin-top: 8px; max-width: 420px; }
+.setup-field input, .setup-field select, .pdf-page-number input, .pdf-original-select {
   box-sizing: border-box;
   min-width: 0;
-  min-height: 40px;
+  min-height: 38px;
   margin: 0;
-  padding: 6px 10px;
+  padding: 5px 10px;
   border: 1px solid #cdd9e6;
   border-radius: 7px;
   background: var(--review-surface);
@@ -621,7 +719,7 @@ function resizeByKey(event: KeyboardEvent) {
   font: inherit;
 }
 .setup-field input, .setup-field select { width: 100%; font-size: 14px; font-weight: 450; }
-.setup-field select { text-overflow: ellipsis; }
+.setup-field select, .pdf-original-select { text-overflow: ellipsis; }
 .setup-field input:disabled, .setup-field select:disabled { background: #f5f7fb; color: var(--review-muted); }
 .setup-empty, .setup-note { margin: 0; color: var(--review-muted); font-size: 13px; overflow-wrap: anywhere; }
 .setup-footer {
@@ -629,7 +727,7 @@ function resizeByKey(event: KeyboardEvent) {
   align-items: center;
   justify-content: space-between;
   gap: 12px 22px;
-  padding: 11px 18px;
+  padding: 10px 16px;
   border-top: 1px solid #e9eef4;
   border-radius: 0 0 var(--review-radius) var(--review-radius);
   background: #f8fafd;
@@ -638,18 +736,24 @@ function resizeByKey(event: KeyboardEvent) {
 .setup-consent { display: flex; align-items: center; gap: 8px; min-height: 30px; width: fit-content; font-size: 14px; font-weight: 600; cursor: pointer; }
 .setup-consent input { margin: 0; width: 17px; height: 17px; flex: none; accent-color: var(--review-accent); }
 .setup-note { padding: 0 0 2px 25px; line-height: 1.5; }
-.review-start { flex: none; min-width: 112px; min-height: 42px; padding-inline: 14px; border-color: transparent; background: var(--review-accent); color: white; font-size: 14px; font-weight: 650; }
+.review-start { flex: none; min-width: 112px; min-height: 40px; padding-inline: 14px; border-color: transparent; background: var(--review-accent); color: white; font-size: 14px; font-weight: 650; }
 .review-start:enabled:hover { border-color: transparent; background: var(--c-primary-hover, #104c86); }
 .review-start:disabled { opacity: 1; color: #50657d; background: #e6edf5; }
-.review-warning { margin: 0 0 12px; padding: 9px 12px; border: 1px solid #f4ddb1; border-radius: 8px; background: #fff6e5; color: #734416; overflow-wrap: anywhere; }
+.review-warning { margin: 0 0 10px; padding: 8px 12px; border: 1px solid #f4ddb1; border-radius: 8px; background: #fff6e5; color: #734416; font-size: 13px; overflow-wrap: anywhere; }
 .review-warning button { margin-inline-start: 6px; }
+.review-notice { margin: 0 0 10px; color: var(--review-muted); font-size: 13px; }
 .review-columns {
   display: grid;
   grid-template-columns: minmax(0, calc(var(--review-split) - 7px)) 14px minmax(0, 1fr);
-  block-size: clamp(460px, calc(100dvh - 400px), 950px);
+  block-size: clamp(500px, calc(100dvh - 185px), 1120px);
+}
+.review-columns.with-setup {
+  block-size: clamp(440px, calc(100dvh - 385px), 960px);
 }
 .review-pdf { display: flex; min-height: 0; flex-direction: column; overflow: hidden; }
-.pdf-panel-head { display: flex; align-items: center; min-height: var(--review-heading-height); padding: 0 16px; border-bottom: 1px solid #e9eef4; }
+.pdf-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: var(--review-heading-height); padding: 0 14px; border-bottom: 1px solid #e9eef4; }
+.pdf-original-select { min-height: 30px; max-width: min(55%, 360px); padding: 3px 8px; font-size: 12px; }
+.pdf-original-name { min-width: 0; overflow: hidden; color: var(--review-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .pdf-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 9px 12px; border-bottom: 1px solid var(--review-border); background: #f8fafd; }
 .pdf-tools { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; max-width: 100%; }
 .pdf-tools .review-control, .pdf-evidence-pages .review-control, .pdf-page-number input { min-height: 34px; }
@@ -670,16 +774,14 @@ function resizeByKey(event: KeyboardEvent) {
 .review-limits dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 15px; margin-bottom: 0; }
 .review-limits dd { margin: 0; color: var(--review-muted); }
 @container review (max-width: 810px) {
-  .review-columns { grid-template-columns: minmax(0, 1fr); block-size: auto; gap: 14px; }
+  .review-columns, .review-columns.with-setup { grid-template-columns: minmax(0, 1fr); block-size: auto; gap: 14px; }
   .review-pdf { block-size: clamp(385px, 64dvh, 680px); }
   .review-divider { display: none; }
-  .setup-fields.can-start { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .setup-fields.can-start .setup-original { grid-column: 1 / -1; }
+  .setup-fields.can-start { grid-template-columns: minmax(0, 1fr); }
 }
 @container review (max-width: 480px) {
-  .review-header { align-items: flex-start; margin-bottom: 14px; }
-  .review-setup h2, .setup-fields, .setup-footer { padding-inline: 13px; }
-  .setup-fields.can-start { grid-template-columns: minmax(0, 1fr); }
+  .review-header { align-items: flex-start; margin-bottom: 12px; }
+  .setup-head, .setup-fields, .setup-advanced, .setup-footer { padding-inline: 13px; }
   .setup-footer { align-items: stretch; flex-direction: column; }
   .review-start { width: 100%; }
   .pdf-view-controls { margin-left: 0; }
