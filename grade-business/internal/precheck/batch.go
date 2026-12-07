@@ -33,7 +33,9 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 		return filingaudit.BatchResult{Checks: checks}, err, nil
 	}
 	docs = includeUnreadableMaterials(docs, materials)
-	duration := min(20*time.Minute, s.assessor.Timeout()*time.Duration(2*len(docs)+2))
+	// 长文案例的终审耗时接近单件之和：按每份材料三个请求估算并整批留两分钟余量，
+	// 上限放宽到 30 分钟，避免 20 分钟内跑不完时整批重来。
+	duration := batchReviewTimeout(s.assessor.Timeout(), len(docs))
 	modelContext, cancel := context.WithTimeout(ctx, duration)
 	defer cancel()
 	var progressErr error
@@ -45,7 +47,7 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 		var result filingaudit.BatchResult
 		err := run.BeforeRequest(modelContext)
 		if err == nil {
-			modelContext = filingaudit.WithUsageObserver(modelContext, run.recordUsage)
+			modelContext = run.withModelObservations(modelContext)
 			if limited, ok := model.(interface {
 				ModelBatchLimits() filingaudit.ModelBatchLimits
 			}); ok {
@@ -78,6 +80,16 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 // includeUnreadableMaterials 用途 记录因格式、体积或读取失败而缺失的审核附件。
 // 参数 docs、materials 分别为解析结果和本次备案的原始附件快照。
 // 返回值 含未能读取附件的批次输入。
+// batchReviewTimeout 用途 按单次请求期限和材料数估算整批审核期限。
+// 参数 request 为单次模型请求期限，documents 为参与终审的材料数。
+// 返回值 每份材料按三个请求估算并留两分钟余量，上限 30 分钟。
+func batchReviewTimeout(request time.Duration, documents int) time.Duration {
+	if documents < 1 {
+		documents = 1
+	}
+	return min(30*time.Minute, request*time.Duration(3*documents+2))
+}
+
 func includeUnreadableMaterials(docs []filingaudit.Document, materials []Material) []filingaudit.Document {
 	seen := make(map[string]bool, len(docs))
 	for _, doc := range docs {

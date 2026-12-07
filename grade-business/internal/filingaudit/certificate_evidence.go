@@ -10,7 +10,7 @@ import (
 
 const platformNumberMask = "【平台备案编号已脱敏】"
 
-const certificateEvidencePrompt = "分别核对表四技术选项、证明是否提供、证明内容可读性及与报告部署和服务对象的对应。" +
+const certificateEvidencePrompt = "依据已核验的表四实际技术选项和资产采用情况确认适用证明。分别核对证明是否提供、内容可读性及与报告平台和服务对象的对应。" +
 	"已脱敏的证明编号交由本地按双方原件精确核对；需要比对时引用两处编号字段并使用 cloud_certificate_number_comparison 或 bigdata_certificate_number_comparison。"
 
 var platformNumberText = regexp.MustCompile(
@@ -173,10 +173,10 @@ func proofSourceSections(doc Document) []string {
 // 参数 doc 为带来源范围的主材料。
 // 返回值 原件行上可引用的实填证据，不拼接相邻位置。
 func certificateContextEvidence(doc Document) []Evidence {
-	masked := maskedLineTexts(doc.Lines)
+	masked := maskedLinesFor(doc)
 	counts := make(map[string]int)
 	var refs []Evidence
-	for i, section := range proofSourceSections(doc) {
+	for i, section := range proofSectionsFor(doc) {
 		line, text := doc.Lines[i], masked[i]
 		if line.Location == "" || !filled(text) || line.Matrix != nil || counts[section] >= 6 {
 			continue
@@ -217,8 +217,8 @@ var certificateFieldLabels = map[string]string{
 // 返回值 按技术与字段分组的本地端实填值，号码只在本地保留。
 func certificatePlatformFields(doc Document) map[string][]value {
 	fields := make(map[string][]value)
-	masked := maskedLineTexts(doc.Lines)
-	for i, section := range proofSourceSections(doc) {
+	masked := maskedLinesFor(doc)
+	for i, section := range proofSectionsFor(doc) {
 		if section != "form4" && section != "02" && section != "10" {
 			continue
 		}
@@ -289,25 +289,39 @@ func compareCertificateNumbers(finding reviewFinding, index map[string]preparedS
 // 返回值 已识别的选项原文，以及是否定位到表四。
 func anchoredTechnologyFields(doc Document, technology string) ([]value, bool) {
 	var choices []value
-	sections := proofSourceSections(doc)
+	sections := proofSectionsFor(doc)
 	for i, section := range sections {
 		if section != "form4" {
 			continue
 		}
-		key, raw, quote := fieldAt(doc.Lines, i, auditFieldLabels)
-		if key != technology || technologyChoice(raw) == "" {
-			continue
+		if field, found := filingTechnologyFieldAt(doc, i, technology); found && field.text != "" {
+			choices = append(choices, field)
 		}
-		line := doc.Lines[i]
-		if quote != fieldText(line.Text) {
-			next := doc.Lines[i+1]
-			if !protectionFieldValueFollows(line.Structure, next.Structure) {
-				continue
-			}
-			line = next
-		}
-		ref := doc.evidenceAt(line.Location, evidenceQuote(fieldText(line.Text)))
-		choices = append(choices, value{raw, ref})
 	}
 	return choices, slices.Contains(sections, "form4")
+}
+
+// filingTechnologyFieldAt 用途 读取一处采用栏并区分无法确认的选项和普通正文。
+// 参数 doc、index、technology 为备案表、所在段落和待核技术。
+// 返回值 可以复核的实填选项与是否发现该技术采用栏，值不明时保留空值。
+func filingTechnologyFieldAt(doc Document, index int, technology string) (value, bool) {
+	key, raw, quote := fieldAt(doc.Lines, index, auditFieldLabels)
+	line := doc.Lines[index]
+	if key != technology {
+		label := headingPrefix.ReplaceAllString(fieldText(line.Text), "")
+		match := filingTechnologyLabel.FindStringSubmatch(label)
+		return value{}, match != nil && auditFieldLabels[match[1]] == technology
+	}
+	if technologyChoice(raw) == "" {
+		return value{}, true
+	}
+	if quote != fieldText(line.Text) {
+		next := doc.Lines[index+1]
+		if !protectionFieldValueFollows(line.Structure, next.Structure) {
+			return value{}, true
+		}
+		line = next
+	}
+	ref := doc.evidenceAt(line.Location, evidenceQuote(fieldText(line.Text)))
+	return value{raw, ref}, true
 }

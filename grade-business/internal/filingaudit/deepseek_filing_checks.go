@@ -12,7 +12,7 @@ var filingFactFields = map[string]struct{ rule, success string }{
 	"filing_affiliation":          {UnitInformationRuleID, "备案表隶属关系恰好勾选一项。"},
 	"filing_form_dates":           {"classification_date", "备案表定级时间与填表日期为同一天。"},
 	filingDataCaptionField:        {"carried_data", "已按各张表六的原件顺序核对标题编号。"},
-	"responsibility_contact_name": {"responsible_person", "表一 08 联系人与报告 R05 直接负责的主管人员姓名一致。"},
+	"responsibility_contact_name": {"responsible_person", "定级报告 R05 直接负责的主管人员姓名与备案表表一 06、08、10 中已填的姓名之一一致。"},
 }
 
 // identityProseRule 用途 识别明确只涉及系统名称、单位信息或日期的单条审核意见。
@@ -155,7 +155,9 @@ func verifyFilingFact(rule string, finding reviewFinding, index map[string]prepa
 	} else {
 		evaluateFormFact(&verified, finding.Field, docs)
 	}
-	if !supportsFilingFact(finding.Field, verified.Evidence, finding.Evidence) {
+	if !supportsFilingFact(finding.Field, verified.Evidence, finding.Evidence) &&
+		!(finding.Field == "responsibility_contact_name" &&
+			personnelCitedAnotherCandidate(&verified, docs, finding.Evidence)) {
 		if finding.Kind == "defect" || finding.Kind == "cross_defect" || finding.Kind == "checked" {
 			finding.Kind, finding.Text = "pending", "请核对本项实际字段与原件依据。"
 			finding.Source = "local_rules"
@@ -174,6 +176,9 @@ func verifyFilingFact(rule string, finding reviewFinding, index map[string]prepa
 		finding.Kind, finding.Text = "pending", strings.Join(verified.Manual, "。")+"。"
 	default:
 		finding.Kind, finding.Text = "checked", spec.success
+		if finding.Field == "responsibility_contact_name" && len(verified.Notes) == 1 {
+			finding.Text = verified.Notes[0]
+		}
 	}
 	return finding, true
 }
@@ -208,7 +213,7 @@ func citedFilingDocuments(index map[string]preparedSource, refs []Evidence) []Do
 				len(source.OriginalText) == 0 || !strings.Contains(source.Prompt.Text, ref.Quote) {
 				continue
 			}
-			doc := Document{Kind: source.Prompt.Category, AttachmentID: ref.AttachmentID,
+			doc := Document{Kind: source.Prompt.Category, AttachmentID: ref.AttachmentID, proof: source.proof,
 				FileName: ref.FileName, ScopeID: ref.ScopeID, Lines: source.OriginalText}
 			if !slices.ContainsFunc(docs, func(prior Document) bool {
 				return prior.materialKey() == doc.materialKey()
@@ -228,9 +233,111 @@ func sameFilingEvidenceDocument(first, second Evidence) bool {
 	return first.materialKey() == second.materialKey()
 }
 
+// isMaterialChecklistDefect 用途 识别对表五清单填写提出的明确缺陷。
+// 参数 finding 为已处理的模型发现。
+// 返回值 字段或案语明确指向表五清单时为真。
+func isMaterialChecklistDefect(finding reviewFinding) bool {
+	return (finding.Kind == "defect" || finding.Kind == "cross_defect") &&
+		(strings.HasPrefix(finding.Field, filingFormBranchPrefix+"materials_") ||
+			strings.Contains(comparable(finding.Text), "表五"))
+}
+
+// guardMaterialChecklistScope 用途 让模型对表五的缺陷与本地适用性门禁一致。
+// 参数 finding、index 为引用原件的缺陷及本轮可核验来源。
+// 返回值 明确适用的缺陷，或证据和等级不足时独立待核的结果。
+func guardMaterialChecklistScope(finding reviewFinding, index map[string]preparedSource) reviewFinding {
+	for _, doc := range citedFilingDocuments(index, finding.Evidence) {
+		if doc.Kind != form {
+			continue
+		}
+		tables := filingSubcheckTables(doc, 1, 2, 3, 5)
+		for _, table := range tables {
+			if table.table.number != 5 ||
+				!materialChecklistCited(doc, table, finding.Evidence) {
+				continue
+			}
+			checks := planFilingMaterialsBranch(doc, table, tables)
+			if checked, ok := verifyMaterialChecklistRow(finding, checks); ok {
+				return checked
+			}
+		}
+	}
+	finding.Kind, finding.Source = "pending", "local_rules"
+	finding.Text = "请先核对表五所对应对象的适用等级，再核验清单栏实填。"
+	return finding
+}
+
+// materialChecklistField 用途 从模型案语识别表五的行号和实际核对栏。
+// 参数 text 为独立一条模型结论。
+// 返回值 与表内回执一致的字段键，不能唯一定位行时返回通用待核键。
+func materialChecklistField(text string) string {
+	plain := comparable(text)
+	_, row, found := strings.Cut(plain, "表五")
+	if !found {
+		return ""
+	}
+	for _, spec := range filingBranchMaterialRows {
+		if !strings.HasPrefix(row, spec.code) {
+			continue
+		}
+		field := filingFormBranchPrefix + spec.key
+		if strings.Contains(plain, "附件") {
+			return field + "_attachment"
+		}
+		return field + "_status"
+	}
+	return filingFormBranchPrefix + "materials_pending"
+}
+
+// verifyMaterialChecklistRow 用途 使用同一物理表已核适用性和实际行状态纠正模型案语。
+// 参数 finding、checks 为模型发现和该物理表的独立本地回执。
+// 返回值 已证实的本地行结论或可明确不适用的结论，其他事项保留待核。
+func verifyMaterialChecklistRow(finding reviewFinding, checks []AuditSubcheck) (reviewFinding, bool) {
+	field := finding.Field
+	if !strings.HasPrefix(field, filingFormBranchPrefix+"materials_") {
+		field = materialChecklistField(finding.Text)
+	}
+	for _, check := range checks {
+		if check.Key == filingFormBranchPrefix+"materials_applicability" && check.Status == "not_applicable" {
+			finding.Kind, finding.Source = "checked", "local_rules"
+			finding.Text, finding.Evidence = "同一对象定级低于三级，表五不适用。", check.Evidence
+			return finding, true
+		}
+		if check.Key != field {
+			continue
+		}
+		switch check.Status {
+		case "issue_found":
+			return check.finding, true
+		case "checked", "not_applicable":
+			finding.Kind, finding.Source = "checked", "local_rules"
+			finding.Text, finding.Evidence = check.Message, check.Evidence
+			return finding, true
+		}
+	}
+	return finding, false
+}
+
+// materialChecklistCited 用途 确认模型引用确实指向当前物理表五。
+// 参数 doc、table、refs 为备案表、表五及当前问题的核验引文。
+// 返回值 至少一条同材料引文落在该表格实际单元格时为真。
+func materialChecklistCited(doc Document, table filingSubcheckRows, refs []Evidence) bool {
+	for _, row := range table.rows {
+		for _, cell := range row.Cells {
+			target := filingCellEvidence(doc, cell)
+			if target.Location != "" && slices.ContainsFunc(refs, func(ref Evidence) bool {
+				return ref.materialKey() == doc.materialKey() && ref.Location == target.Location
+			}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // supportsFilingFact 用途 确认证据覆盖被核对字段及必要的对应材料。
 // 参数 field 为稳定字段，actual 和 cited 为核对得到的原文及实际模型引文。
-// 返回值 有可定位的同栏引文，或姓名比对具备双方实际姓名时为真。
+// 返回值 有可定位的同栏引文，或姓名比对具备双方实际姓名时为真。备案表一侧可引用多个候选栏目。
 func supportsFilingFact(field string, actual, cited []Evidence) bool {
 	var covered []Evidence
 	for _, ref := range actual {
@@ -244,7 +351,7 @@ func supportsFilingFact(field string, actual, cited []Evidence) bool {
 		}
 	}
 	if field == "responsibility_contact_name" {
-		return len(covered) == 2
+		return len(covered) >= 2
 	}
 	return len(covered) == 1
 }
@@ -284,7 +391,8 @@ func reviewFilingField(rule, line string) string {
 			return "filing_form_dates"
 		}
 	case "responsible_person":
-		if strings.Contains(line, "姓名") && strings.Contains(line, "联系") &&
+		if strings.Contains(line, "姓名") &&
+			(strings.Contains(line, "联系") || strings.Contains(line, "单位负责人")) &&
 			(strings.Contains(line, "R05") || strings.Contains(line, "主管人员")) {
 			return "responsibility_contact_name"
 		}

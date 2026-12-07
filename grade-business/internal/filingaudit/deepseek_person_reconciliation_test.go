@@ -42,6 +42,42 @@ func TestSummaryKeepsVerifiedPersonnelAfterWindowReview(t *testing.T) {
 	}
 }
 
+// TestSummaryAcceptsOtherCandidateMatchingReportSupervisor 用途 验证模型只比较表一 08 而报姓名不一致时，
+// 终审按备案表另一候选栏目与报告一致判定通过，并指明通过的栏目。
+// 参数 t 为报告主管人员分别与 06、10 一致的合成材料测试上下文。
+// 返回值 无。
+func TestSummaryAcceptsOtherCandidateMatchingReportSupervisor(t *testing.T) {
+	for _, tc := range []struct {
+		name, contact, unitHead, reportName, dataContact, matched string
+	}{
+		{name: "06 单位负责人与报告一致", contact: "网络安全责任部门联系人 姓名 孙样",
+			unitHead: "单位负责人姓名：赵样", reportName: "赵样", matched: "06 单位负责人"},
+		{name: "10 数据安全管理部门联系人与报告一致", contact: "网络安全责任部门联系人 姓名 孙样",
+			dataContact: "数据安全管理部门联系人 姓名 赵样", matched: "10 数据安全管理部门联系人"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := personnelReviewFiles()
+			formDoc := &files[0].doc
+			formDoc.Lines[2].Text = tc.contact
+			if tc.unitHead != "" {
+				formDoc.Lines[3].Text = tc.unitHead
+			}
+			if tc.dataContact != "" {
+				formDoc.Lines = append(formDoc.Lines, Line{Location: "第 20 段", Text: tc.dataContact})
+			}
+			ref := filingLineEvidence(*formDoc, formDoc.Lines[2], formDoc.Lines[2].Text)
+			files[0].checks[0].Evidence = []Evidence{ref}
+			files[0].checks[0].findings[0].Evidence = []Evidence{ref}
+			files[1].doc.Lines[2].Text = "由赵样为直接负责的主管人员。"
+			got := runPersonnelSummary(t, files, "fail",
+				"备案表表一 08 联系人与定级报告 R05 直接负责的主管人员姓名不一致。")
+			if got.Status != "pass" || !strings.Contains(got.Message, tc.matched) || !strings.Contains(got.Message, "姓名一致") {
+				t.Fatalf("其他候选栏目与报告一致时应通过：%s / %s", got.Status, got.Message)
+			}
+		})
+	}
+}
+
 // TestSummaryKeepsOnlyApplicablePersonnelChecks 用途 验证暂停的专家附件不会遮盖人员姓名及报告职责结论。
 // 参数 t 为测试上下文。
 // 返回值 无。
@@ -372,8 +408,8 @@ func runPersonnelSummary(t *testing.T, files []reviewedDocument, status, message
 			if rule.ID == "responsible_person" {
 				item.Status, item.Message = status, message
 				for _, source := range input.Sources {
-					if strings.Contains(source.Text, "联系人 姓名 赵样") ||
-						strings.Contains(source.Text, "赵样为直接负责的主管人员") {
+					if strings.Contains(source.Text, "联系人 姓名") ||
+						strings.Contains(source.Text, "为直接负责的主管人员") {
 						item.Evidence = append(item.Evidence, aiCitation{SourceID: source.ID, Quote: source.Text})
 					}
 				}

@@ -23,6 +23,10 @@ type Document struct {
 	LocalTopologyText []TopologyText `json:"-"`
 	VisualGaps        []CoverageGap  `json:"-"`
 	UnreadableReason  string         `json:",omitempty"`
+	// proof 由请求内来源共享，缓存同一材料快照的分节结果；不参与序列化和指纹。
+	proof *proofSections
+	// objectID 仅在协议级对象作用域开启时携带本材料的定级对象标识，不进入 JSON/检查点。
+	objectID string
 }
 
 // TopologyText 保存本机图像读取结果及其原件位置。
@@ -60,8 +64,9 @@ type Evidence struct {
 	Quote        string `json:"quote"`
 	Kind         string `json:"kind,omitempty"`
 	// VisualRegionID 是已批准裁切图像的内容摘要。
-	VisualRegionID string             `json:"visualRegionId,omitempty"`
-	WordAnchor     WordEvidenceAnchor `json:"wordAnchor,omitzero"`
+	VisualRegionID     string             `json:"visualRegionId,omitempty"`
+	WordAnchor         WordEvidenceAnchor `json:"wordAnchor,omitzero"`
+	VerificationStatus string             `json:"verificationStatus,omitempty"`
 }
 
 // WordEvidenceAnchor 标记 Word 原件段落及可用的物理单元格坐标。
@@ -122,14 +127,18 @@ func redactEvidence(ref Evidence) Evidence {
 
 // Result 保存一条规则的独立结论、理由和出处。
 type Result struct {
-	RuleID               string               `json:"ruleId"`
-	Status               string               `json:"status"`
-	Message              string               `json:"message"`
-	Evidence             []Evidence           `json:"evidence,omitempty"`
-	CrossMaterial        bool                 `json:"crossMaterial,omitempty"`
-	TopologyStatus       string               `json:"topologyStatus,omitempty"`
-	TopologyComparisons  []TopologyComparison `json:"topologyComparisons,omitempty"`
-	Industry             *FilingIndustry      `json:"industry,omitempty"`
+	RuleID              string               `json:"ruleId"`
+	Status              string               `json:"status"`
+	Message             string               `json:"message"`
+	Evidence            []Evidence           `json:"evidence,omitempty"`
+	CheckKeys           []string             `json:"checkKeys,omitempty"`
+	SingleMaterial      bool                 `json:"singleMaterial,omitempty"`
+	CrossMaterial       bool                 `json:"crossMaterial,omitempty"`
+	TopologyStatus      string               `json:"topologyStatus,omitempty"`
+	TopologyComparisons []TopologyComparison `json:"topologyComparisons,omitempty"`
+	Industry            *FilingIndustry      `json:"industry,omitempty"`
+	// Issues 保存已发布的规则级问题快照，使历史批次无需重跑模型即可复核。
+	Issues               []Issue `json:"issues,omitempty"`
 	findings             []reviewFinding
 	visualRefocus        topologyRefocusState
 	topologyObservations []Evidence
@@ -173,7 +182,7 @@ var labels = map[string][]string{
 	"data":                         {"承载数据", "数据类别", "数据类型"},
 	"sharing":                      {"是否单位间数据流转", "是否存在单位间数据流转", "单位间数据流转"},
 	"recipient":                    {"数据流转对象", "单位间数据流转对象"},
-	filingInternalFlowField:        {"外部单位数据流转", "是否存在外部单位数据流转", "与本单位外部主体的数据流转"},
+	filingInternalFlowField:        {"本单位内部数据流转", "单位间数据流转", "与本单位内部主体的数据流转"},
 	filingExternalInteractionField: {"与其他数据处理者的交互情况", "与外部数据处理者交互", "是否与外部数据处理者交互"},
 	"responsible":                  {"责任主体", "网络安全保护责任主体"},
 	"maintenance":                  {"运维主体", "运行维护主体"},
@@ -209,6 +218,10 @@ func collect(docs []Document) entries {
 		var structured map[string][]value
 		if doc.Kind == form {
 			structured = filingObjectFields(doc)
+			// 表二 01 的实填名称只在结构化行里，普通段落没有“系统名称”标签。
+			if names, known := filingTableTwoNames(doc); known {
+				structured["system"] = append(structured["system"], names...)
+			}
 			for field, values := range structured {
 				group[field] = append(group[field], values...)
 			}
@@ -216,7 +229,12 @@ func collect(docs []Document) entries {
 			group["system"] = append(group["system"], reportConclusionNames(doc)...)
 		}
 		for i, line := range doc.Lines {
-			key, text, quote := fieldAt(doc.Lines, i, auditFieldLabels)
+			lookahead := 1
+			if doc.Kind == form {
+				// 旧版 Word 备案表的标签与取值分段，允许跳过空行与版式标记。
+				lookahead = 3
+			}
+			key, text, quote := fieldAtLookahead(doc.Lines, i, auditFieldLabels, lookahead)
 			if _, found := structured[key]; found || key == "" || strings.TrimSpace(text) == "" ||
 				(key != "relation" && !filled(text)) {
 				continue
@@ -242,10 +260,17 @@ var auditFieldLabels = func() map[string]string {
 // 参数 lines、i 为原文和行位置，fields 为支持的标签。
 // 返回值 字段标识、值和带上下文的原文引证。
 func fieldAt(lines []Line, i int, fields map[string]string) (string, string, string) {
+	return fieldAtLookahead(lines, i, fields, 1)
+}
+
+// fieldAtLookahead 用途 识别字段标签，并在限定行数内寻找分离填写的取值。
+// 参数 lines、i 为原文和行位置，fields 为支持的标签，lookahead 为向后查找行数。
+// 返回值 字段标识、值和带上下文的原文引证。
+func fieldAtLookahead(lines []Line, i int, fields map[string]string, lookahead int) (string, string, string) {
 	text := fieldText(lines[i].Text)
 	field := headingPrefix.ReplaceAllString(text, "")
 	if label := filingAffiliationLabel.FindString(field); label != "" && fields["隶属关系"] == "relation" {
-		value, quote := filingAffiliationAt(lines, i, text, field[len(label):])
+		value, quote, _ := filingAffiliationAt(lines, i, text, field[len(label):])
 		return "relation", value, quote
 	}
 	if !filled(field) {
@@ -274,18 +299,25 @@ func fieldAt(lines []Line, i int, fields map[string]string) (string, string, str
 		field = field[:separator]
 	}
 	key := fields[strings.TrimSpace(field)]
-	if key == "" || i+1 >= len(lines) {
+	if key == "" {
 		return "", "", ""
 	}
-	next := fieldText(lines[i+1].Text)
-	nextLabel, _, _ := strings.Cut(headingPrefix.ReplaceAllString(next, ""), "：")
-	if fields[nextLabel] != "" || fields[strings.SplitN(next, ":", 2)[0]] != "" ||
-		filingFormFieldLabel.MatchString(next) || filingAffiliationLabel.MatchString(next) ||
-		filingTechnologyLabel.MatchString(next) || (key == "district_code" && filingCodeNextHeading.MatchString(next)) ||
-		!filled(next) || strings.HasPrefix(next, "表") {
-		return "", "", ""
+	// 旧版 Word 的标签与取值之间可能夹着空行或版式标记；其他材料只看紧邻一行。
+	for offset := 1; offset <= lookahead && i+offset < len(lines); offset++ {
+		next := fieldText(lines[i+offset].Text)
+		if !filled(next) {
+			continue
+		}
+		nextLabel, _, _ := strings.Cut(headingPrefix.ReplaceAllString(next, ""), "：")
+		if fields[nextLabel] != "" || fields[strings.SplitN(next, ":", 2)[0]] != "" ||
+			filingFormFieldLabel.MatchString(next) || filingAffiliationLabel.MatchString(next) ||
+			filingTechnologyLabel.MatchString(next) || (key == "district_code" && filingCodeNextHeading.MatchString(next)) ||
+			strings.HasPrefix(next, "表") || (offset > 1 && len([]rune(next)) > 40) {
+			return "", "", ""
+		}
+		return key, next, text + " " + next
 	}
-	return key, next, text + " " + next
+	return "", "", ""
 }
 
 // fieldText 用途 从原件文字剥离可选的格式证据后缀。
@@ -361,4 +393,19 @@ func valuesFor(values []value, normalize func(string) string) ([]string, []Evide
 		evidence = append(evidence, item.source)
 	}
 	return matched, evidence
+}
+
+// splitFormReports 用途 按材料类别拆分备案表和定级报告，保持各自原始顺序。
+// 参数 docs 为本轮已解析的原件。
+// 返回值 备案表与定级报告，其他类型材料不在返回值中。
+func splitFormReports(docs []Document) (forms, reports []Document) {
+	for _, doc := range docs {
+		switch doc.Kind {
+		case form:
+			forms = append(forms, doc)
+		case report:
+			reports = append(reports, doc)
+		}
+	}
+	return forms, reports
 }

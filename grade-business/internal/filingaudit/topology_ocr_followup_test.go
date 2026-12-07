@@ -40,7 +40,7 @@ func TestTopologyOCRFollowupAddsMissingLabels(t *testing.T) {
 				observations = append(observations, *imageObservationSource(doc, image, 0,
 					visualObservation{Status: topologyObserved, Value: tc.observation}))
 			}
-			input, sources := comparisonInput(nil, observations, nil, doc, []Rule{{ID: "assets"}})
+			input, sources := comparisonInput(nil, observations, nil, doc, []Rule{{ID: "assets"}}, nil)
 			isOCR := func(source promptSource) bool {
 				return source.Kind == "image_location" && source.Location == doc.LocalTopologyText[0].Location
 			}
@@ -110,7 +110,7 @@ func TestTopologyOCRFollowupExcludesUnrelatedText(t *testing.T) {
 func TestTopologyOCRFollowupDoesNotConfirmWithoutVisualEvidence(t *testing.T) {
 	doc, _ := topologyOCRFollowupFixture()
 	rules := []Rule{{ID: "assets"}}
-	_, sources := comparisonInput(nil, nil, nil, doc, rules)
+	_, sources := comparisonInput(nil, nil, nil, doc, rules, nil)
 	ocr := slices.IndexFunc(sources, func(source preparedSource) bool {
 		return source.Ref.Kind == "image_location" && strings.Contains(source.Prompt.Text, "USG-6000")
 	})

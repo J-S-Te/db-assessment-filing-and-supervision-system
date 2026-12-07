@@ -22,7 +22,7 @@ func TestModelBudgetIsAtomicAndSurvivesReclaim(t *testing.T) {
 	service := New(pool, func(context.Context, string) (Snapshot, error) {
 		return Snapshot{Revision: 1}, nil
 	})
-	job, err := service.start(t.Context(), filing, false)
+	job, err := service.startWithAuthorization(t.Context(), filing, false, "test-actor")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestModelBudgetIsAtomicAndSurvivesReclaim(t *testing.T) {
 		switch err := <-outcomes; {
 		case err == nil:
 			granted++
-		case errors.Is(err, filingaudit.ErrModelBatchBudget):
+		case errors.Is(err, filingaudit.ErrModelTokenBudget):
 		default:
 			t.Fatal(err)
 		}
@@ -53,7 +53,7 @@ func TestModelBudgetIsAtomicAndSurvivesReclaim(t *testing.T) {
 	if err != nil || resumed.run.job != job.ID || resumed.run.claim == claim.run.claim {
 		t.Fatalf("续审未在原任务上取得新租约：%v", err)
 	}
-	if err := resumed.run.reserveModelBudget(t.Context(), limits, 1); !errors.Is(err, filingaudit.ErrModelBatchBudget) {
+	if err := resumed.run.reserveModelBudget(t.Context(), limits, 1); !errors.Is(err, filingaudit.ErrModelTokenBudget) {
 		t.Fatalf("续审丢失已用 token 预算：%v", err)
 	}
 	// 旧领取的真实回执晚到时，额度仍结算到同一任务。另一条无回执的预留保留。
@@ -62,7 +62,7 @@ func TestModelBudgetIsAtomicAndSurvivesReclaim(t *testing.T) {
 	if err := resumed.run.reserveModelBudget(t.Context(), limits, 29); err != nil {
 		t.Fatalf("新领取不能使用真实回执释放的额度：%v", err)
 	}
-	if err := resumed.run.reserveModelBudget(t.Context(), limits, 0); !errors.Is(err, filingaudit.ErrModelBatchBudget) {
+	if err := resumed.run.reserveModelBudget(t.Context(), limits, 0); !errors.Is(err, filingaudit.ErrModelCallBudget) {
 		t.Fatalf("续审丢失整案请求次数预算：%v", err)
 	}
 	if err := claim.run.reserveModelBudget(t.Context(), limits, 0); !errors.Is(err, errAILeaseLost) {

@@ -134,15 +134,12 @@ func TestTopologySummaryRetainsScopedComparisonAndUnresolvedCount(t *testing.T) 
 	pending := reviewedDocument{doc: other, checks: []Result{{RuleID: "assets", Status: "manual", TopologyStatus: topologyPending}}}
 	final := []Result{{RuleID: "assets", Status: "pass", Message: "资产表已有正文。"}}
 	preserveTopologyReviews(final, []reviewedDocument{file, pending})
-	local := []Result{{RuleID: "assets", Status: "fail", Message: "云计算采用情况未填写。",
-		Evidence: []Evidence{file.doc.evidenceAt("第 7 段", "云计算采用情况：空白")}}}
-	merged := MergeLocalChecks(final, local)
-	if got := merged[0]; got.Status != "manual" || got.TopologyStatus != topologyPartial ||
+	got := final[0]
+	if got.Status != "manual" || got.TopologyStatus != topologyPartial ||
 		!strings.Contains(got.Message, compared) || !strings.Contains(got.Message, count) ||
-		strings.Contains(got.Message, "云计算采用情况未填写") ||
 		!slices.Contains(got.Evidence, text) || !slices.Contains(got.Evidence, image) ||
 		slices.Contains(got.Evidence, otherText) ||
-		!slices.ContainsFunc(AuditIssues(merged, nil), func(issue Issue) bool {
+		!slices.ContainsFunc(AuditIssues(final, nil), func(issue Issue) bool {
 			return issue.Field == "topology_asset_count" && issue.Status == "pending"
 		}) {
 		t.Fatalf("终审和本地合并应保留已核对原图、配套原文及独立数量待核：%+v", got)

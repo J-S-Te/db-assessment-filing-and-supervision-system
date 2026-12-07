@@ -41,7 +41,7 @@ type topologyAssetAmount struct {
 func verifyTopologyAssetCount(finding reviewFinding, refs []Evidence) reviewFinding {
 	image, diagram, imageOK := topologyAmountSide(refs, finding.Subject, "image")
 	text, prose, textOK := topologyAmountSide(refs, finding.Subject, "")
-	differentZones := image.zone != "" && text.zone != "" && image.zone != text.zone
+	differentZones := image.zone != text.zone
 	differentUnits := image.unit != "" && text.unit != "" && image.unit != text.unit
 	if !imageOK || !textOK || diagram.materialKey() != prose.materialKey() ||
 		differentZones || image.qualifier != text.qualifier || differentUnits {
@@ -106,9 +106,7 @@ func topologyAmountFromQuote(quote, subject string) (topologyAssetAmount, bool) 
 		return topologyAssetAmount{}, false
 	}
 	var values []topologyAssetAmount
-	for _, clause := range strings.FieldsFunc(normalized, func(r rune) bool {
-		return strings.ContainsRune("。｡；;，,、､！!？?\n", r)
-	}) {
+	for _, clause := range topologyQuantityClauses(normalized) {
 		clause = strings.TrimSpace(clause)
 		for _, start := range topologyAssetSubjectStarts(clause, name) {
 			if entry, ok := topologyAmountAtSubject(clause, name, start); ok && !slices.Contains(values, entry) {
@@ -120,6 +118,15 @@ func topologyAmountFromQuote(quote, subject string) (topologyAssetAmount, bool) 
 		return topologyAssetAmount{}, false
 	}
 	return values[0], true
+}
+
+// topologyQuantityClauses 用途 将拓扑设备数量分成独立语句，避免借用附近其他设备的数值。
+// 参数 text 为图像观察或正文段落的原始文字。
+// 返回值 保留各连续原文片段，不跨标点拼接设备和数量。
+func topologyQuantityClauses(text string) []string {
+	return strings.FieldsFunc(text, func(r rune) bool {
+		return strings.ContainsRune("。｡；;，,、､！!？?\n", r)
+	})
 }
 
 // topologyAmountAtSubject 用途 读取设备前后紧邻的数量及同语句中的明确分区。

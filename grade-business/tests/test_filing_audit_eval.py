@@ -1,6 +1,12 @@
+import copy
+import json
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
-from filing_audit_eval import evaluate
+from filing_audit_eval import compare_replays, evaluate
 
 
 def defect(location, field="credit", subject="系统甲", status="confirmed"):
@@ -304,3 +310,204 @@ class FilingAuditEvaluationTest(unittest.TestCase):
             labels = {"cases": [{"id": "A", "defects": [], "subchecks": rows}]}
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 evaluate(labels, {"cases": []})
+
+
+
+def replay_fixture():
+    """用途 生成共享冻结标注、两种结果格式和三套方案的合成回放。
+    参数 无。
+    返回值 标注、原流程、分流、分流加兜底的输入对象。
+    """
+    versions = {"datasetVersion": "fixture-1", "ruleVersion": "rule-1", "modelVersion": "model-1"}
+    anchor = {"attachmentId": "fixture", "location": "第 1 段"}
+    subcheck = {"ruleId": "system_and_unit", "key": "credit", "scopeKey": "fixture"}
+    first = dict(id="A", materialRevision=7, defects=[defect("第 1 段")],
+                 subchecks=[dict(subcheck, evidence=[anchor])])
+    gold = {"metadata": versions, "cases": [first, dict(id="B", materialRevision=9, defects=[])]}
+
+    issue = api_issue("correct", "第 1 段", decision="confirmed")
+    case_a = {"id": "A", "issuePages": [
+        {"offset": 0, "materialRevision": 7, "available": True, "items": [issue]}],
+        "reviewComplete": True, "coverage": {"subchecks": [
+            dict(subcheck, status="issue_found", evidence=[anchor])]},
+        "metrics": {"manualReviewItems": 2, "modelRequests": 4, "visualRequests": 1,
+                    "totalTokens": 500, "wallClockMs": 100}}
+    case_b = {"id": "B", "materialRevision": 9, "automated": [defect("第 2 段")], "final": [],
+              "metrics": {"manualReviewItems": 0, "modelRequests": 1, "visualRequests": 0,
+                          "totalTokens": 10, "wallClockMs": 300}}
+    original = {"metadata": dict(versions, implementationVersion="original"), "cases": [case_b, case_a]}
+    routing = copy.deepcopy(original)
+    routing["metadata"]["implementationVersion"] = "routing"
+    routing["cases"][1]["issuePages"][0]["items"] = []
+    routed_fallback = copy.deepcopy(original)
+    routed_fallback["metadata"]["implementationVersion"] = "routingWithFallback"
+    return gold, original, routing, routed_fallback
+
+
+class FilingAuditReplayComparisonTest(unittest.TestCase):
+    def test_compare_cli_scores_shared_samples_and_aggregates_whole_case_metrics(self):
+        """用途 验证命令行比较保留误报、漏报、精确率、定位和整案效率。
+        参数 无。
+        返回值 无。
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            paths = []
+            for index, value in enumerate(replay_fixture()):
+                path = Path(temp) / f"{index}.json"
+                path.write_text(json.dumps(value), encoding="utf-8")
+                paths.append(path)
+            script = Path(__file__).with_name("filing_audit_eval.py")
+            completed = subprocess.run(
+                [sys.executable, script, *paths[:2], "--compare", *paths[2:]],
+                capture_output=True, text=True, check=False,
+            )
+            legacy = subprocess.run([sys.executable, script, *paths[:2]],
+                                    capture_output=True, text=True, check=False)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+        report = json.loads(completed.stdout)
+        self.assertEqual(report["sampleRevisions"], {"A": 7, "B": 9})
+        variants = report["variants"]
+        self.assertEqual({value["label"] for value in variants.values()},
+                         {"原流程", "分流", "分流加兜底"})
+        original = variants["original"]
+        self.assertEqual(json.loads(legacy.stdout), original["quality"])
+        self.assertEqual(original["quality"]["automated"]["precision"], 0.5)
+        self.assertEqual(original["quality"]["automated"]["falsePositiveDetails"][0]["caseId"], "B")
+        self.assertEqual(original["quality"]["endToEnd"]["falsePositives"], 0)
+        self.assertEqual(original["quality"]["evidenceExactMatch"]["rate"], 1)
+        self.assertEqual(variants["routing"]["quality"]["automated"]["missedDetails"][0]["location"],
+                         "第 1 段")
+        self.assertEqual(variants["routingWithFallback"]["quality"]["automated"]["recall"], 1)
+        self.assertEqual(original["operations"]["byCase"]["B"]["visualRequests"], 0)
+        metrics = original["operations"]["metrics"]
+        self.assertEqual(metrics["manualReviewItems"]["total"], 2)
+        self.assertEqual(metrics["modelRequests"]["total"], 5)
+        self.assertEqual(metrics["visualRequests"]["total"], 1)
+        self.assertEqual(metrics["totalTokens"]["total"], 510)
+        self.assertEqual(metrics["wallClockMs"], {"p50": 200, "p95": 300, "missingCases": []})
+
+
+    def test_missing_metrics_leave_whole_cohort_aggregates_unknown(self):
+        """用途 验证未采集的实测值及其整组汇总保持未知，实测零仍有效。
+        参数 无。
+        返回值 无。
+        """
+        gold, original, routing, routed_fallback = replay_fixture()
+        routing["cases"][0]["metrics"] = {"manualReviewItems": 0, "totalTokens": None}
+        del routed_fallback["cases"][0]["metrics"]
+        report = compare_replays(gold, original, routing, routed_fallback)
+        routed = report["variants"]["routing"]["operations"]
+        fallback = report["variants"]["routingWithFallback"]["operations"]
+        self.assertEqual(routed["byCase"]["B"]["manualReviewItems"], 0)
+        self.assertEqual(routed["metrics"]["manualReviewItems"], {"total": 2, "missingCases": []})
+        for name in ("modelRequests", "visualRequests", "totalTokens"):
+            self.assertIsNone(routed["byCase"]["B"][name])
+            self.assertEqual(routed["metrics"][name], {"total": None, "missingCases": ["B"]})
+        self.assertEqual(routed["metrics"]["wallClockMs"],
+                         {"p50": None, "p95": None, "missingCases": ["B"]})
+        self.assertIsNone(fallback["metrics"]["manualReviewItems"]["total"])
+
+    def test_unavailable_results_remain_in_shared_quality_denominators(self):
+        """用途 验证已经采集到的不可用回执仍保留整案及缺陷分母。
+        参数 无。
+        返回值 无。
+        """
+        gold, original, routing, routed_fallback = replay_fixture()
+        routing["cases"][1]["issuePages"][0].update(available=False, items=[])
+        del routing["cases"][1]["metrics"]
+        report = compare_replays(gold, original, routing, routed_fallback)
+        quality = report["variants"]["routing"]["quality"]
+        self.assertEqual(quality["automated"]["missingCases"], ["A"])
+        self.assertEqual(quality["automated"]["recall"], 0)
+        self.assertEqual(quality["cases"], 2)
+        self.assertFalse(quality["automated"]["scoringComplete"])
+
+    def test_comparison_rejects_incomparable_cases_and_versions(self):
+        """用途 验证样本集合、冻结材料及规则和模型版本冲突导致比较失败。
+        参数 无。
+        返回值 无。
+        """
+        for field in ("datasetVersion", "ruleVersion", "modelVersion"):
+            gold, original, routing, routed_fallback = replay_fixture()
+            routing["metadata"][field] += "-other"
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "分流.*版本"):
+                compare_replays(gold, original, routing, routed_fallback)
+
+        gold, original, routing, routed_fallback = replay_fixture()
+        case_b, case_a = routing["cases"]
+        for rows, message in (
+            ([case_a], "样本集合.*缺少.*B"),
+            ([case_a, case_b, {**case_b, "id": "C"}], "样本集合.*额外.*C"),
+            ([case_a, case_b, case_b], "样本编号.*唯一"),
+            ([case_a, {**case_b, "materialRevision": 7}], "样本 B.*材料版本"),
+            ([case_a, {**case_b, "materialRevision": None}], "样本 B.*材料版本"),
+            ([{**case_a, "materialRevision": 9}, case_b], "样本 A.*材料版本"),
+            ([{"id": "A", "automated": []}, case_b], "样本 A.*材料版本"),
+            ([case_a, {**case_b, "final": {}}], "样本 B.*final"),
+        ):
+            routing["cases"] = rows
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                compare_replays(gold, original, routing, routed_fallback)
+
+        routing["cases"] = [case_a, case_b]
+        case_a["issuePages"][0]["materialRevision"] = 8
+        with self.assertRaisesRegex(ValueError, "样本 A.*材料版本"):
+            compare_replays(gold, original, routing, routed_fallback)
+        gold["cases"][0]["materialRevision"] = None
+        with self.assertRaisesRegex(ValueError, "标注样本 A.*材料版本"):
+            compare_replays(gold, original, routing, routed_fallback)
+
+    def test_comparison_rejects_inconsistent_metric_values(self):
+        """用途 验证已记录的指标拒绝拼写错误、布尔值、负数及矛盾计数。
+        参数 无。
+        返回值 无。
+        """
+        gold, original, routing, routed_fallback = replay_fixture()
+        for fields in ({"token": 0}, {"totalTokens": True}, {"wallClockMs": -1},
+                       {"modelRequests": 0, "visualRequests": 1}):
+            routing["cases"][0]["metrics"] = fields
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "样本 B"):
+                compare_replays(gold, original, routing, routed_fallback)
+
+    def test_comparison_rejects_boolean_revision_on_later_page(self):
+        """用途 验证部分分页用布尔值冒充同一材料版本时不能计为完整回执。
+        参数 无。
+        返回值 无。
+        """
+        gold, original, routing, routed_fallback = replay_fixture()
+        gold["cases"][0]["materialRevision"] = 1
+        for replay in (original, routing, routed_fallback):
+            replay["cases"][1]["issuePages"][0]["materialRevision"] = 1
+        pages = original["cases"][1]["issuePages"]
+        pages[0]["nextOffset"] = 1
+        pages.append({"offset": 1, "materialRevision": True, "available": True, "items": []})
+        with self.assertRaisesRegex(ValueError, "原流程.*材料版本"):
+            compare_replays(gold, original, routing, routed_fallback)
+
+
+    def test_wall_clock_p95_excludes_an_outlier_beyond_the_nearest_rank(self):
+        """用途 验证有足够样本时，整案耗时 P95 采用约定秩而非最大值。
+        参数 无。
+        返回值 无。
+        """
+        gold, original, _, _ = replay_fixture()
+        labels, cases = [], []
+        for index in range(1, 21):
+            sample = {"id": str(index), "materialRevision": 7}
+            labels.append(dict(sample, defects=[]))
+            duration = 9000 if index == 20 else index * 100
+            cases.append(dict(sample, automated=[], metrics={"wallClockMs": duration}))
+        replay = dict(original, cases=cases)
+        report = compare_replays(dict(gold, cases=labels), replay, replay, replay)
+        times = report["variants"]["original"]["operations"]["metrics"]["wallClockMs"]
+        self.assertEqual(times, {"p50": 1050, "p95": 1900, "missingCases": []})
+
+    def test_comparison_rejects_nonobject_results(self):
+        """用途 验证格式错误的结果不是字典时仍有方案级输入诊断。
+        参数 无。
+        返回值 无。
+        """
+        gold, original, _, routed_fallback = replay_fixture()
+        with self.assertRaisesRegex(ValueError, "分流.*对象"):
+            compare_replays(gold, original, [], routed_fallback)

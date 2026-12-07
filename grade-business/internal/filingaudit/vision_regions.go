@@ -21,16 +21,17 @@ const maxVisionImageBytes = 2 << 20
 
 // VisionRegion 将批准外送的区域限定到具体原件摘要、规则和裁切范围。
 type VisionRegion struct {
-	SHA256       string       `json:"sha256"`
-	RuleID       string       `json:"rule_id"`
-	Question     string       `json:"question"`
-	PDFPage      int          `json:"pdf_page,omitempty"`
-	WordImage    string       `json:"word_image,omitempty"`
-	DOCParagraph int          `json:"doc_paragraph,omitempty"`
-	ImageWidth   int          `json:"image_width"`
-	ImageHeight  int          `json:"image_height"`
-	Crop         VisionRect   `json:"crop"`
-	Redactions   []VisionRect `json:"redactions,omitempty"`
+	SHA256           string       `json:"sha256"`
+	RuleID           string       `json:"rule_id"`
+	Question         string       `json:"question"`
+	PDFPage          int          `json:"pdf_page,omitempty"`
+	WordImage        string       `json:"word_image,omitempty"`
+	DOCParagraph     int          `json:"doc_paragraph,omitempty"`
+	ImageWidth       int          `json:"image_width"`
+	ImageHeight      int          `json:"image_height"`
+	Crop             VisionRect   `json:"crop"`
+	Redactions       []VisionRect `json:"redactions,omitempty"`
+	OCROriginalImage bool         `json:"ocr_original_image,omitempty"`
 }
 
 // VisionRect 表示像素矩形。脱敏矩形以裁切后图像左上角为原点。
@@ -44,9 +45,9 @@ type VisionRect struct {
 // VisionImageReader 从匹配摘要的原件读取受控的 PDF 物理页、DOCX 或旧版 DOC 内嵌图片。
 type VisionImageReader func(context.Context, VisionRegion) (Image, bool)
 
-// ApprovedVisualImages 用途为验证材料摘要和像素边界，只生成部署方批准的脱敏裁切图。
+// ApprovedVisualImages 用途 验证原件摘要和图像用途，生成部署方批准的视觉或 OCR 输入。
 // 参数 ctx、source、size 为读取上下文和真实原件，read 按批准配置读取图像。
-// 返回值 可传给模型的脱敏区域。无配置、摘要不符或裁切失败时为空。
+// 返回值 可用于指定用途的图像。原图只保存在内部 OCR 输入中。
 func (d *DeepSeek) ApprovedVisualImages(ctx context.Context, source io.ReaderAt, size int64,
 	read VisionImageReader,
 ) []Image {
@@ -59,9 +60,9 @@ func (d *DeepSeek) ApprovedVisualImages(ctx context.Context, source io.ReaderAt,
 	return images
 }
 
-// VisitApprovedVisualImages 用途为逐一提供与原件摘要匹配的批准区域及其裁切结果。
+// VisitApprovedVisualImages 用途 逐一读取绑定原件摘要的批准图片和配置中的图像用途。
 // 参数 ctx、source、size 为读取上下文和原件，read 读取批准位置，visit 接收区域及其成功状态。
-// 返回值 无，只有校验成功的区域才具有可转发的图像数据。
+// 返回值 无，分别输出裁切视觉输入和明确获准的原图 OCR 输入。
 func (d *DeepSeek) VisitApprovedVisualImages(ctx context.Context, source io.ReaderAt, size int64,
 	read VisionImageReader, visit func(VisionRegion, Image, bool),
 ) {
@@ -74,7 +75,8 @@ func (d *DeepSeek) VisitApprovedVisualImages(ctx context.Context, source io.Read
 	}
 	fingerprint := hex.EncodeToString(hash.Sum(nil))
 	for _, region := range d.config.VisionRegions {
-		if region.SHA256 != fingerprint || ctx.Err() != nil {
+		if region.SHA256 != fingerprint || ctx.Err() != nil ||
+			region.OCROriginalImage && region.Crop == (VisionRect{}) && d.recognizeImageText == nil {
 			continue
 		}
 		full, readOK := read(ctx, region)
@@ -82,7 +84,7 @@ func (d *DeepSeek) VisitApprovedVisualImages(ctx context.Context, source io.Read
 			visit(region, Image{}, false)
 			continue
 		}
-		approved, ok := cropApprovedRegion(full, region)
+		approved, ok := d.prepareApprovedVisionImage(full, region)
 		visit(region, approved, ok)
 	}
 }
@@ -101,8 +103,8 @@ func validateVisionRegions(regions []VisionRegion) error {
 		if err != nil || len(digest) != sha256.Size || hex.EncodeToString(digest) != region.SHA256 ||
 			counts[region.SHA256] > 3 || !HasRule(region.RuleID) ||
 			strings.TrimSpace(region.Question) == "" || utf8.RuneCountInString(region.Question) > 240 ||
-			!validVisionLocation(region) || !validVisionCrop(region) {
-			return errors.New("视觉区域必须指定有效的原件摘要、规则、核验问题、位置和安全裁切范围")
+			!validVisionLocation(region) || !validVisionRegionInput(region) {
+			return errors.New("视觉区域须指定有效的原件摘要、规则、位置，以及裁切或拓扑原图 OCR 用途")
 		}
 	}
 	return nil
@@ -130,11 +132,77 @@ func validVisionLocation(region VisionRegion) bool {
 	return false
 }
 
+// validVisionRegionInput 用途 按配置的使用范围分别检查裁切图和拓扑原图 OCR。
+// 参数 region 为绑定原件的图像审批配置。
+// 返回值 已配置有效视觉裁切或独立拓扑原图 OCR 用途时为真。
+func validVisionRegionInput(region VisionRegion) bool {
+	if !region.OCROriginalImage {
+		return validVisionCrop(region)
+	}
+	if region.RuleID != "assets" {
+		return false
+	}
+	if region.Crop != (VisionRect{}) {
+		return validVisionCrop(region)
+	}
+	return len(region.Redactions) == 0 &&
+		(region.ImageWidth == 0 && region.ImageHeight == 0 ||
+			validVisionImageSize(region.ImageWidth, region.ImageHeight))
+}
+
+// validVisionImageSize 用途 限定已批准图像的最大解码尺寸。
+// 参数 width、height 为从配置或文件头取得的像素尺寸。
+// 返回值 宽高均在可处理范围内时为真。
+func validVisionImageSize(width, height int) bool {
+	return width >= 1 && height >= 1 && width <= 5000 && height <= 5000
+}
+
+// prepareApprovedVisionImage 用途 为同一张获批图片分别准备视觉和文字识别所需的数据。
+// 参数 original、region 为从实际位置读取的原图和已绑定的用途配置。
+// 返回值 裁切视觉输入或独立的原图 OCR 输入及其可用状态。
+func (d *DeepSeek) prepareApprovedVisionImage(original Image, region VisionRegion) (Image, bool) {
+	var approved Image
+	if region.Crop != (VisionRect{}) {
+		var ok bool
+		approved, ok = cropApprovedRegion(original, region)
+		if !ok {
+			return Image{}, false
+		}
+	}
+	if !region.OCROriginalImage || d.recognizeImageText == nil || !validOriginalOCRImage(original, region) {
+		return approved, approved.Approved
+	}
+	if !approved.Approved {
+		approved = Image{Approved: true, Topology: true, RuleID: region.RuleID,
+			Question: maskPersonalData(region.Question), Location: original.Location}
+	}
+	approved.originalOCRImage = original.Data
+	approved.OCRImageDigest = usageDigest(original.Data)
+	return approved, true
+}
+
+// validOriginalOCRImage 用途 校验已定位到网络拓扑的整图边界，保留图片原有编码。
+// 参数 original、region 为原件图片与其整图 OCR 审批。
+// 返回值 匹配用图、格式和资源上限时为真。
+func validOriginalOCRImage(original Image, region VisionRegion) bool {
+	if region.RuleID != "assets" || !original.Topology || original.Location == "" ||
+		len(original.Data) == 0 || len(original.Data) > maxVisionImageBytes {
+		return false
+	}
+	config, format, err := image.DecodeConfig(bytes.NewReader(original.Data))
+	if err != nil || !validVisionImageSize(config.Width, config.Height) ||
+		(format != "png" && format != "jpeg") {
+		return false
+	}
+	return region.ImageWidth == 0 && region.ImageHeight == 0 ||
+		region.ImageWidth == config.Width && region.ImageHeight == config.Height
+}
+
 // validVisionCrop 用途为检查渲染尺寸、裁切区域及黑色遮盖区域。
 // 参数 region 为部署方批准的原图尺寸和矩形列表。
 // 返回值 所有矩形都落在对应图像边界且满足大小限制时为真。
 func validVisionCrop(region VisionRegion) bool {
-	if region.ImageWidth < 1 || region.ImageHeight < 1 || region.ImageWidth > 5000 || region.ImageHeight > 5000 ||
+	if !validVisionImageSize(region.ImageWidth, region.ImageHeight) ||
 		region.Crop.Width > 2048 || region.Crop.Height > 2048 || len(region.Redactions) > 32 ||
 		!region.Crop.inside(region.ImageWidth, region.ImageHeight) {
 		return false

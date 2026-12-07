@@ -17,6 +17,7 @@ var protectionMatrix = [3][3]int{{1, 2, 2}, {2, 3, 4}, {4, 5, 5}}
 var degreePhrase = regexp.MustCompile(`特别严重损害|严重损害|一般损害`)
 var degreeDeclaration = regexp.MustCompile(`(?:造成|构成|属于|判定为|确定为|程度为|程度[：:])(?:特别严重损害|严重损害|一般损害)`)
 var nonActualProtectionText = regexp.MustCompile(`示例|样例|例如|填写说明|填表说明|模板|假设|如果|如有|若|[□☐]`)
+var checkedProtectionOption = regexp.MustCompile(`[√☑■▣●◉✓]`)
 var standaloneProtectionExample = regexp.MustCompile(`^(?:填写示例|填表示例|示例|样例|例如)\s*[:：]?$`)
 var protectionFieldDeclaration = regexp.MustCompile(`^(.+?)\s*(?:确定为|定级为|填报为|填写为|评定为|为|[:：\t]| {2,})\s*(.*)$`)
 var narrativeGradeDeclaration = regexp.MustCompile(
@@ -65,7 +66,9 @@ func actualProtectionLines(lines []Line) []Line {
 		for _, sentence := range strings.FieldsFunc(text, func(r rune) bool {
 			return strings.ContainsRune("。；;\n", r)
 		}) {
-			if filled(sentence) && !nonActualProtectionText.MatchString(sentence) {
+			// 同一行既有勾选项又有空白选项时，不能把整行当成预印模板丢弃。
+			if filled(sentence) && (!nonActualProtectionText.MatchString(sentence) ||
+				checkedProtectionOption.MatchString(sentence)) {
 				sentences = append(sentences, sentence)
 			}
 		}
@@ -144,6 +147,16 @@ func protectionFieldValue(clause string) (string, string) {
 // 参数 doc 为本次待核验的单份原件。
 // 返回值 按字段分组的对象标识、实填等级和实际引文。
 func reportedLevelFields(doc Document) map[string][]value {
+	if doc.proof != nil {
+		return cloneProtectionFields(doc.proof.loadFields())
+	}
+	return protectionFieldsWithFilingChecks(doc, nil)
+}
+
+// protectionFieldsWithFilingChecks 用途 读取对象及等级原文，在结构可靠时优先使用实际表三。
+// 参数 doc 为本次原件，out 为可选的本地备案表等级核验结果。
+// 返回值 可用的对象和等级实填值，含真实出处。
+func protectionFieldsWithFilingChecks(doc Document, out *evaluation) map[string][]value {
 	fields := make(map[string][]value)
 	for _, item := range readProtectionFields(doc, actualProtectionLines(doc.Lines)) {
 		fields[item.key] = append(fields[item.key], item.value)
@@ -161,8 +174,76 @@ func reportedLevelFields(doc Document) map[string][]value {
 		if counts, known := structured[filingCurrentCount]; known {
 			fields[filingCurrentCount] = counts
 		}
+		applyFilingTableProtectionFields(doc, fields, out)
+		// 旧版 DOC 没有表三物理行时，按矩阵唯一着色格取业务信息和系统服务等级。
+		for index, table := range []int{1, 2} {
+			key := []string{"business_level", "system_level"}[index]
+			if len(fields[key]) != 0 {
+				continue
+			}
+			if grade, ref, ok := filingMatrixSelectedLevel(doc, table); ok {
+				fields[key] = []value{{text: grade, source: ref}}
+			}
+		}
+		// 表三 01、02 在旧版文字层是两段勾选项，按模板顺序取两个唯一勾选等级。
+		if business, system, ok := legacyFilingProtectionLevels(doc); ok {
+			if len(fields["business_level"]) == 0 {
+				fields["business_level"] = []value{business}
+			}
+			if len(fields["system_level"]) == 0 {
+				fields["system_level"] = []value{system}
+			}
+		}
 	}
 	return fields
+}
+
+// legacyFilingProtectionLevels 用途 按 2025 版表三模板顺序读取旧版文字层的业务信息和系统服务等级。
+// 参数 doc 为备案表。
+// 返回值 业务信息等级、系统服务等级及是否恰好读到两个唯一勾选等级。
+func legacyFilingProtectionLevels(doc Document) (value, value, bool) {
+	inTable := false
+	var levels []value
+	tables := filingCaptionNumbers(doc.Lines)
+	for index, line := range doc.Lines {
+		text := comparable(fieldText(line.Text))
+		if !inTable {
+			if tables[index] == 3 {
+				inTable = true
+			}
+			continue
+		}
+		if tables[index] != 0 || text == "定级对象安全保护等级" {
+			break
+		}
+		if level := checkedLevelValue(line.Text); level != "" {
+			levels = append(levels, value{level,
+				doc.evidenceAt(line.Location, evidenceQuote(strings.TrimSpace(line.Text)))})
+		}
+	}
+	if len(levels) != 2 {
+		return value{}, value{}, false
+	}
+	return levels[0], levels[1], true
+}
+
+// filingMatrixSelectedLevel 用途 从旧版文字层的矩阵底纹取唯一选中等级。
+// 参数 doc 为备案表，table 为 1 或 2 所指的分项矩阵。
+// 返回值 等级名称、原件位置及是否找到唯一选中格。
+func filingMatrixSelectedLevel(doc Document, table int) (string, Evidence, bool) {
+	selection := readMatrixSelection(doc, table)
+	if selection.ambiguous || len(selection.grades) != 1 {
+		return "", Evidence{}, false
+	}
+	line := doc.Lines[selection.grades[0]]
+	if line.Matrix == nil {
+		return "", Evidence{}, false
+	}
+	grade := matrixFixedText(line.Matrix)
+	if grade == "" || line.Location == "" {
+		return "", Evidence{}, false
+	}
+	return grade, doc.evidenceAt(line.Location, evidenceQuote(grade)), true
 }
 
 // compatibleReportedLevelObjects 用途 检查候选双方的对象范围、名称和编号有无冲突。
@@ -240,6 +321,7 @@ type reportProtection struct {
 	final           []levelCriterion
 	grades          map[string][]value
 	multipleObjects bool
+	dataFloor       businessDataFloor
 }
 
 // readReportProtection 用途 从定级报告的正文小节和独立等级声明提取可交叉核对的证据。
@@ -430,6 +512,7 @@ func reportLevelLines(doc Document) map[int]bool {
 // 返回值 可用于与备案表交叉核对的正文等级。
 func checkReportProtection(out *evaluation, doc Document) map[string][]value {
 	facts := readReportProtection(doc)
+	facts.dataFloor = reportBusinessDataFloor(doc, facts)
 	names := [2]string{"业务信息", "系统服务"}
 	var tallies [3]gradeFrequency
 	for i := range tallies {
@@ -437,7 +520,12 @@ func checkReportProtection(out *evaluation, doc Document) map[string][]value {
 	}
 	for index, part := range facts.parts {
 		begin := len(out.Failed)
-		checkProtectionPart(out, doc, part, index+1, names[index])
+		floor := 0
+		if index == 0 {
+			floor = facts.dataFloor.level
+			checkBusinessDataFloor(out, doc, facts)
+		}
+		checkProtectionPart(out, doc, part, index+1, names[index], floor)
 		recordGradeFrequency(out, doc, tallies[index], reportGradeFields[index].name, begin)
 	}
 	recordGradeFrequency(out, doc, tallies[2], reportGradeFields[2].name, len(out.Failed))
@@ -465,15 +553,11 @@ func checkReportProtection(out *evaluation, doc Document) map[string][]value {
 }
 
 // checkProtectionPart 用途 对单个明确的客体和程度查矩阵并核对正文及底纹。
-// 参数 out、doc、part、table、name 为结论、原件、正文事实、矩阵表号和分项名称。
+// 参数 out、doc、part、table、name、floor 为结论、原件、正文事实、矩阵表号、分项名称和已核定下限。
 // 返回值 无。
-func checkProtectionPart(out *evaluation, doc Document, part protectionNarrative, table int, name string) {
-	subject, subjectOK := unambiguousCriterion(part.subjects)
-	degree, degreeOK := unambiguousCriterion(part.degrees)
+func checkProtectionPart(out *evaluation, doc Document, part protectionNarrative, table int, name string, floor int) {
+	subject, degree, subjectOK, degreeOK := protectionPartCriteria(doc, part)
 	grade, gradeOK := unambiguousCriterion(part.grade)
-	if len(part.subjects) == 0 && degreeOK {
-		subject, subjectOK = unambiguousCriterion(matchProtectionSubjects(doc.Lines[degree.line].Text, degree.line))
-	}
 	if !subjectOK || !degreeOK {
 		out.Manual = append(out.Manual, "定级报告"+name+"的实际侵害客体或对应侵害程度需核验")
 		checkMatrixSelection(out, doc, table, -1, -1, "")
@@ -494,6 +578,8 @@ func checkProtectionPart(out *evaluation, doc Document, part protectionNarrative
 	if gradeOK {
 		out.addEvidence(reportGradeValue(doc, grade).source)
 		switch {
+		case grade.index == floor && floor > expected:
+			out.Notes = append(out.Notes, basis+"，按已核定的数据分级下限调整后为"+levelLabel(floor))
 		case table == 1 && grade.index > expected && grade.index >= 3:
 			out.Manual = append(out.Manual, basis+"，正文写为"+levelLabel(grade.index)+"，请核验数据分级下限或其他提高等级的依据")
 		case grade.index != expected:
@@ -505,23 +591,43 @@ func checkProtectionPart(out *evaluation, doc Document, part protectionNarrative
 	checkMatrixSelection(out, doc, table, subject.index, degree.index, basis)
 }
 
-// checkMatrixSelection 用途 根据明确的单元格底纹核对选中的行列及实际固定文字。
-// 参数 out、doc、table、subject、degree、basis 为结论、原件、表号、预期行列及正文推导依据。
+// protectionPartCriteria 用途 提取单一客体和侵害程度，也认可同一句明确论证中的客体。
+// 参数 doc、part 为报告原件及当前分项的实际正文。
+// 返回值 客体、程度及两项是否分别能唯一确认。
+func protectionPartCriteria(doc Document, part protectionNarrative) (subject, degree levelCriterion, subjectOK, degreeOK bool) {
+	subject, subjectOK = unambiguousCriterion(part.subjects)
+	degree, degreeOK = unambiguousCriterion(part.degrees)
+	if len(part.subjects) == 0 && degreeOK {
+		subject, subjectOK = unambiguousCriterion(matchProtectionSubjects(doc.Lines[degree.line].Text, degree.line))
+	}
+	return subject, degree, subjectOK, degreeOK
+}
+
+// checkMatrixSelection 用途 按两个分项的原表坐标独立核对固定文字和实际底纹。
+// 参数 out、doc、table、subject、degree、basis 为核验结果、原件、表号及已证实的正文客体、程度和依据。
 // 返回值 无。
 func checkMatrixSelection(out *evaluation, doc Document, table, subject, degree int, basis string) {
-	label := []string{"表一", "表二"}[table-1]
+	label := []string{"R09 表一", "R13 表二"}[table-1]
+	checkMatrixFixedText(out, doc, table, label)
 	selection := readMatrixSelection(doc, table)
+	if selection.ambiguous {
+		out.Manual = append(out.Manual, label+"有多张同名矩阵，底纹需按实际对象核验")
+		return
+	}
 	rows, columns, grades := selection.rows, selection.columns, selection.grades
 	for _, index := range slices.Concat(rows, columns, grades) {
 		out.addEvidence(reportGradeValue(doc, levelCriterion{line: index}).source)
 	}
+	if len(grades) == 0 && len(rows)+len(columns) == 0 {
+		out.Manual = append(out.Manual, label+"未读取到明确的单元格底纹标记")
+		return
+	}
+	if subject >= 0 && degree >= 0 {
+		checkMatrixSelectedCoordinates(out, doc, selection, subject, degree, label, basis)
+	}
 	if len(grades) != 1 {
-		if len(rows)+len(columns)+len(grades) == 0 {
-			out.Manual = append(out.Manual, label+"未读取到明确的单元格底纹标记")
-		} else {
-			out.Manual = append(out.Manual, fmt.Sprintf("%s已读到底纹，标记客体%d处、侵害程度%d处、交叉等级%d处，请核对所选项",
-				label, len(rows), len(columns), len(grades)))
-		}
+		out.Manual = append(out.Manual, fmt.Sprintf("%s已读到底纹，标记客体%d处、侵害程度%d处、交叉等级%d处，请核对所选项",
+			label, len(rows), len(columns), len(grades)))
 		return
 	}
 	selected := doc.Lines[grades[0]].Matrix
@@ -530,33 +636,134 @@ func checkMatrixSelection(out *evaluation, doc Document, table, subject, degree 
 		out.Manual = append(out.Manual, label+"已读到底纹，但等级单元格坐标无法核验")
 		return
 	}
-	level := protectionMatrix[y-1][x-1]
-	mark := fmt.Sprintf("%s底纹标为%s＋%s（X=%d，Y=%d，%s，底色 #%s）",
-		label, protectionSubjects[y-1], protectionDegrees[x-1], x, y, levelLabel(level), selected.DirectFill)
-	if subject >= 0 && degree >= 0 && (x != degree+1 || y != subject+1) {
-		out.Failed = append(out.Failed, "【前后不一致】定级报告"+mark+"，与正文论证不一致，"+basis)
-	} else {
-		out.Notes = append(out.Notes, mark)
+	if subject < 0 || degree < 0 || (x == degree+1 && y == subject+1) {
+		out.Notes = append(out.Notes, matrixMarkedCoordinate(label, selected))
 	}
 	if len(rows) != 1 || len(columns) != 1 || doc.Lines[rows[0]].Matrix.Y != y || doc.Lines[columns[0]].Matrix.X != x {
 		out.Manual = append(out.Manual, label+"客体或侵害程度的底纹标记缺失、重复或与交叉等级格不对应")
 	}
-	if levelValue(selected.ActualText) != strconv.Itoa(level) {
-		out.Failed = append(out.Failed, fmt.Sprintf("%s固定等级文字与模板不一致（X=%d，Y=%d，应为%s）", label, x, y, levelLabel(level)))
+}
+
+// checkMatrixFixedText 用途 在底纹可读性之外独立核对真实单元格内的模板固定文字。
+// 参数 out、doc、table、label 为结果、报告原件、矩阵表号及展示名称。
+// 返回值 无。
+func checkMatrixFixedText(out *evaluation, doc Document, table int, label string) {
+	for i, line := range doc.Lines {
+		cell := line.Matrix
+		if cell == nil || cell.Table != table {
+			continue
+		}
+		expected := matrixFixedText(cell)
+		if expected == "" || strings.Join(strings.Fields(cell.ActualText), "") == expected {
+			continue
+		}
+		actual := strings.TrimSpace(cell.ActualText)
+		if actual == "" {
+			actual = "空白"
+		}
+		out.Failed = append(out.Failed, fmt.Sprintf("定级报告%s固定文字不符合模板（X=%d，Y=%d，实际“%s”，应为“%s”）",
+			label, cell.X, cell.Y, actual, expected))
+		if ref := reportGradeValue(doc, levelCriterion{line: i}).source; ref.Quote != "" {
+			out.addEvidence(ref)
+		} else {
+			for index, nearby := range doc.Lines {
+				if nearby.Matrix != nil && nearby.Matrix.Table == table &&
+					nearby.Matrix.physicalTable == cell.physicalTable &&
+					nearby.Matrix.X == 0 && nearby.Matrix.Y == cell.Y {
+					out.addEvidence(reportGradeValue(doc, levelCriterion{line: index}).source)
+				}
+			}
+		}
 	}
+}
+
+// matrixFixedText 用途 返回当前矩阵单元格在模板中的固定文字。
+// 参数 cell 为已确认表号和坐标的实际矩阵单元格。
+// 返回值 模板固定文字，无可靠对应时为空。
+func matrixFixedText(cell *matrixCell) string {
+	x, y := cell.X, cell.Y
+	switch {
+	case x < 0 || x > 3 || y < -1 || y > 3:
+		return ""
+	case y == -1 && x == 0:
+		if cell.Table == 1 {
+			return "业务信息安全被破坏时所侵害的客体"
+		}
+		return "系统服务安全被破坏时所侵害的客体"
+	case y == -1 && x == 1:
+		return "对相应客体的侵害程度"
+	case y == -1 || x == 0 && y == 0:
+		return ""
+	case x == 0:
+		return protectionSubjects[y-1]
+	case y == 0:
+		return protectionDegrees[x-1]
+	default:
+		return levelLabel(protectionMatrix[y-1][x-1])
+	}
+}
+
+// checkMatrixSelectedCoordinates 用途 用已明确的唯一客体程度定位实际错标格，并把一组错标合并。
+// 参数 out、doc、selection、subject、degree、label、basis 为结果、原件、着色坐标和正文依据。
+// 返回值 无。
+func checkMatrixSelectedCoordinates(out *evaluation, doc Document, selection matrixSelection,
+	subject, degree int, label, basis string,
+) {
+	var wrongGrades, wrongAxes []string
+	for _, index := range selection.grades {
+		cell := doc.Lines[index].Matrix
+		if cell.X >= 1 && cell.X <= 3 && cell.Y >= 1 && cell.Y <= 3 &&
+			(cell.X != degree+1 || cell.Y != subject+1) {
+			wrongGrades = append(wrongGrades, matrixMarkedCoordinate(label, cell))
+		}
+	}
+	// 有错标的交叉格时，随其着色的轴名属于同一处差异。
+	if len(wrongGrades) == 0 {
+		for _, index := range slices.Concat(selection.rows, selection.columns) {
+			cell := doc.Lines[index].Matrix
+			if cell.X == 0 && cell.Y != subject+1 || cell.Y == 0 && cell.X != degree+1 {
+				wrongAxes = append(wrongAxes, matrixMarkedCoordinate(label, cell))
+			}
+		}
+	}
+	if wrong := append(wrongGrades, wrongAxes...); len(wrong) != 0 {
+		out.Failed = append(out.Failed, "【前后不一致】定级报告"+strings.Join(wrong, "、")+"，与正文论证不一致，"+basis)
+	}
+}
+
+// matrixMarkedCoordinate 用途 如实列出实际着色格的坐标和颜色。
+// 参数 label、cell 为报告的矩阵名称与实读着色格。
+// 返回值 可用原件复核的底纹说明。
+func matrixMarkedCoordinate(label string, cell *matrixCell) string {
+	x, y := cell.X, cell.Y
+	name := cell.ActualText
+	if x >= 1 && x <= 3 && y >= 1 && y <= 3 {
+		name = protectionSubjects[y-1] + "＋" + protectionDegrees[x-1]
+		name += "，" + levelLabel(protectionMatrix[y-1][x-1])
+	}
+	return fmt.Sprintf("%s底纹标为%s（X=%d，Y=%d，底色 #%s）", label, name, x, y, cell.DirectFill)
 }
 
 type matrixSelection struct {
 	rows, columns, grades []int
+	ambiguous             bool
 }
 
 // readMatrixSelection 用途 查找同一报告矩阵中实际着色的行、列及交叉格。
 // 参数 doc 为原始定级报告，table 为 1 或 2 所指的分项矩阵。
 // 返回值 各已着色单元格的段落位置。
 func readMatrixSelection(doc Document, table int) (selection matrixSelection) {
+	physicalTable := 0
 	for index, line := range doc.Lines {
 		cell := line.Matrix
-		if cell == nil || cell.Table != table || cell.Y < 0 || cell.DirectFill == "" ||
+		if cell == nil || cell.Table != table {
+			continue
+		}
+		if physicalTable != 0 && cell.physicalTable != 0 && physicalTable != cell.physicalTable {
+			return matrixSelection{ambiguous: true}
+		}
+		physicalTable = max(physicalTable, cell.physicalTable)
+		if cell.Y < 0 || cell.DirectFill == "" ||
 			strings.EqualFold(cell.DirectFill, "FFFFFF") {
 			continue
 		}

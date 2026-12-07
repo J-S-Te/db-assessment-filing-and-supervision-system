@@ -48,6 +48,8 @@ func TestReportConclusionNameCorrectsModelFinding(t *testing.T) {
 		{"合成系统", false, true, "填报为“合成系统”"},
 	} {
 		doc, header, cell := reportConclusionNameFixture(t, scenario.reportName)
+		doc.Lines = append(doc.Lines,
+			Line{Location: "第 100 段", Text: "定级对象编号：26001"})
 		source := aiSource(1, doc, header.Location)
 		source.Prompt.Text = header.Text
 		index := map[string]preparedSource{"R": source}
@@ -160,4 +162,44 @@ func reportConclusionNameFixture(t *testing.T, name string) (Document, Line, Lin
 		t.Fatal("解析后的合成报告缺少目标表格位置")
 	}
 	return doc, header, cell
+}
+
+// TestMixedTitleSummaryRequiresPairedObject 用途 防止摘要同时提到标题、正文和结论表时绕过对象归属校验。
+// 参数 t 提供可定位的两份合成 Word 原件。
+// 返回值 无。
+func TestMixedTitleSummaryRequiresPairedObject(t *testing.T) {
+	formDoc := objectFieldsFixture(t)
+	reportDoc, _, reportName := reportConclusionNameFixture(t, "另一地合成系统")
+	var formName Line
+	for _, line := range formDoc.Lines {
+		if line.Text == "合成系统" {
+			formName = line
+			break
+		}
+	}
+	if formName.Location == "" {
+		t.Fatal("合成备案表缺少实填名称")
+	}
+	formSource := filingReferenceSource(formDoc, filingSourceReference{SystemInformationRuleID,
+		filingLineEvidence(formDoc, formName, formName.Text)})
+	reportSource := filingReferenceSource(reportDoc, filingSourceReference{SystemInformationRuleID,
+		filingLineEvidence(reportDoc, reportName, reportName.Text)})
+	index := map[string]preparedSource{"form1": formSource, "report1": reportSource}
+	result := verifiedAIItem(aiItem{RuleID: SystemInformationRuleID, Status: "fail",
+		Message:  "【前后不一致】定级报告标题、正文及结论表均为“另一地合成系统”，备案表表二 01 为“合成系统”，两处不一致。",
+		Evidence: []aiCitation{{SourceID: "form1", Quote: formName.Text}}}, index)
+	if result.Status != "manual" || !strings.Contains(result.Message, "对象归属待核") ||
+		len(result.Evidence) != 2 {
+		t.Fatalf("对象名称的物理差异应回到归属核验，并保留原件双方：%+v", result)
+	}
+}
+
+// TestMixedIndependentTitleIssueIsNotReplaced 用途 保留报告标题与结论表本身存在差异的独立意见。
+// 参数 t 提供包含跨材料附带说明的合成摘要。
+// 返回值 无。
+func TestMixedIndependentTitleIssueIsNotReplaced(t *testing.T) {
+	const reported = "定级报告标题是甲系统，正文与R14结论表是乙系统，备案表表二01是丙系统。"
+	if claimsReportConclusionName(reported) {
+		t.Fatal("单条混合摘要不能整体改写为跨材料对象待核")
+	}
 }

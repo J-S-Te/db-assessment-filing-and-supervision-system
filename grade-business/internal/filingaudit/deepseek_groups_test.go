@@ -30,6 +30,11 @@ func TestLongReportResumesOnlyMissingRules(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
+			// 模拟故障响应发出后，尚在传输的同件请求会随该组一起取消。
+			if outage.Load() && missingCalls.Load() > 0 && r.Context().Err() != nil &&
+				errors.Is(err, io.ErrUnexpectedEOF) {
+				return
+			}
 			t.Error(err)
 			return
 		}

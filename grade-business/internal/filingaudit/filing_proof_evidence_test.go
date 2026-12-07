@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -73,7 +74,16 @@ func TestFilingProofWindowMasksKnownNumberInMetadata(t *testing.T) {
 		if strings.Contains(string(wire), proofFixtureNumber) || !strings.Contains(string(wire), platformNumberMask) {
 			t.Error("分段审核应在输入中隐藏已识别的原件编号")
 		}
-		writeScopedFixture(w, documentRules(report), false)
+		var request struct {
+			Messages []struct{ Content json.RawMessage }
+		}
+		if err := json.Unmarshal(wire, &request); err != nil || len(request.Messages) < 2 {
+			t.Errorf("无法读取分段规则计划：%v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		payload := readWindowCoverageFixture(t, request.Messages[1].Content)
+		writeScopedFixture(w, payload.Rules, false)
 	}))
 	t.Cleanup(server.Close)
 	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")

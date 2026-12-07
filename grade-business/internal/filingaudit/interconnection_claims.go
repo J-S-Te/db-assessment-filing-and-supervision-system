@@ -204,16 +204,16 @@ func normalizeInterconnectionText(text string) string {
 	return strings.ToLower(strings.Join(strings.Fields(text), ""))
 }
 
-// reportInterconnectionClaims 用途 为定级报告收集当前对象的实际互联依据。
+// reportInterconnectionClaims 用途 为报告收集当前对象的实际互联和可辅助核对的数据库连接依据。
 // 参数 doc 为带原件位置的当前定级报告。
-// 返回值 有互联和无互联各自的原文证据。
-func reportInterconnectionClaims(doc Document) (present, absent []Evidence) {
+// 返回值 正反陈述和对端身份仍需核对的数据库连接原文。
+func reportInterconnectionClaims(doc Document) (claims interconnectionClaims) {
 	if doc.Kind != report || doc.AttachmentID == "" {
-		return nil, nil
+		return claims
 	}
 	name, unique := interconnectionReportObject(doc)
 	if !unique {
-		return nil, nil
+		return claims
 	}
 	excluded := false
 	for _, line := range doc.Lines {
@@ -224,15 +224,48 @@ func reportInterconnectionClaims(doc Document) (present, absent []Evidence) {
 		for _, clause := range interconnectionClauses(line.Text, name) {
 			connected, unconnected := classifyInterconnectionClause(clause, name)
 			ref := doc.evidenceAt(line.Location, maskPersonalData(clause.quote))
-			if connected && !slices.Contains(present, ref) {
-				present = append(present, ref)
-			}
-			if unconnected && !slices.Contains(absent, ref) {
-				absent = append(absent, ref)
+			switch {
+			case connected && !slices.Contains(claims.present, ref):
+				claims.present = append(claims.present, ref)
+			case unconnected && !slices.Contains(claims.absent, ref):
+				claims.absent = append(claims.absent, ref)
+			case !connected && !unconnected && directsToSystemDatabase(clause, name) &&
+				!slices.Contains(claims.related, ref):
+				claims.related = append(claims.related, ref)
 			}
 		}
 	}
-	return present, absent
+	return claims
+}
+
+var currentDatabaseRoute = interconnectionActual +
+	"(?:通过|经由|经)[\\p{Han}a-zA-Z0-9·_-]{1,20}"
+
+var interconnectionDatabaseStatements = []*regexp.Regexp{
+	regexp.MustCompile("^" + currentDatabaseRoute + interconnectionJoin +
+		interconnectionPeer + "数据库" + interconnectionLink + "$"),
+	regexp.MustCompile("^" + currentDatabaseRoute + "(?:访问|读取|调取)" +
+		interconnectionPeer + "数据库$"),
+}
+
+// directsToSystemDatabase 用途 识别当前报告实际记录的在线数据库连接，供人工对照原文。
+// 参数 clause 为已排除计划、历史和其他对象的原文分句，currentName 为已核本对象名称。
+// 返回值 原文明确描述到具名系统数据库的连接或访问时为真。
+func directsToSystemDatabase(clause interconnectionClause, currentName string) bool {
+	if !clause.online {
+		return false
+	}
+	text := interconnectionNow.ReplaceAllString(normalizeInterconnectionText(clause.quote), "")
+	text = strings.TrimPrefix(text, currentName)
+	for _, subject := range interconnectionSelf {
+		if rest, ok := strings.CutPrefix(text, subject); ok {
+			text = rest
+			break
+		}
+	}
+	return slices.ContainsFunc(interconnectionDatabaseStatements, func(pattern *regexp.Regexp) bool {
+		return interconnectionPeerMatch(pattern, text, currentName)
+	})
 }
 
 // interconnectionReportObject 用途 确认报告没有同时描述多个本次定级对象。

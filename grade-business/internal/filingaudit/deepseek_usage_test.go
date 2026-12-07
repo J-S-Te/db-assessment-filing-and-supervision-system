@@ -2,11 +2,80 @@ package filingaudit
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 )
+
+// TestDeepSeekUsageSeparatesResponseAndVerification 用途 证明请求首个正文、响应结束及验证是不同的观测事件。
+// 参数 t 为使用本地 HTTP 响应和真实业务校验回调的测试上下文。
+// 返回值 无。
+func TestDeepSeekUsageSeparatesResponseAndVerification(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(visualCompletionFixture(`{"items":[]}`)))
+	}))
+	defer server.Close()
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	model.endpoint = server.URL
+	var got Usage
+	ctx := WithUsageObserver(t.Context(), func(_ context.Context, usage Usage) { got = usage })
+	if _, err := model.complete(withUsageStage(ctx, ComparingMaterials), []byte("{}"),
+		func(_ []byte) (bool, error) { return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(got.Trace)
+	var times map[string]any
+	if err := json.Unmarshal(raw, &times); err != nil {
+		t.Fatal(err)
+	}
+	var previous float64
+	for _, name := range []string{"startedUnixMs", "requestSentUnixMs", "firstBodyUnixMs", "responseEndedUnixMs", "validationEndedUnixMs"} {
+		stamp, ok := times[name].(float64)
+		if !ok || stamp == 0 || stamp < previous {
+			t.Fatalf("缺少按顺序记录的客户端事件 %s：%s", name, raw)
+		}
+		previous = stamp
+	}
+}
+
+// TestDeepSeekUsageKeepsScopeOnCorrection 用途 在纠错消息后仍提取实际发送的原始规则与子项。
+// 参数 t 为含多个用户消息的合成调用轨迹。
+// 返回值 无。
+func TestDeepSeekUsageKeepsScopeOnCorrection(t *testing.T) {
+	first := `{"ruleGroup":"protection","rules":[{"ruleId":"protection_level"}],"sources":[{"id":"S1","text":"合成文字"}],"gradeObligations":[{"id":"business_matrix"},{"id":"compare_final_grade","serverChecked":true}]}`
+	wire, err := json.Marshal(completionInput{Messages: []aiMessage{
+		{"system", "合成测试指令"}, {"user", first}, {"assistant", "{}"}, {"user", "重新核对刚才的子项"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trace := modelCallTrace(t.Context(), wire, ComparingMaterials, time.Now())
+	if trace.RuleGroup != "protection" || !slices.Equal(trace.RuleIDs, []string{"protection_level"}) ||
+		!slices.Equal(trace.SubcheckIDs, []string{"business_matrix"}) || trace.ReadContextDigest == "" {
+		t.Fatalf("纠错后的日志仍应关联实际规则、待审子项和原文摘要：%+v", trace)
+	}
+}
+
+// TestDeepSeekUsageRetryKeepsPhysicalPredecessor 用途 验证同一模型重试只引用实际的首发调用。
+// 参数 t 为两个逻辑载荷相同的独立会话产生交错记录的测试上下文。
+// 返回值 无。
+func TestDeepSeekUsageRetryKeepsPhysicalPredecessor(t *testing.T) {
+	ctx := WithUsageObserver(t.Context(), func(context.Context, Usage) {})
+	ctx = withAuditDependencyCapture(ctx)
+	first := withAuditConversationTrace(ctx)
+	other := withAuditConversationTrace(ctx)
+	body := []byte("{}")
+	initial := modelCallTrace(first, body, ComparingMaterials, time.Now())
+	parallel := modelCallTrace(other, body, ComparingMaterials, time.Now())
+	retry := modelCallTrace(first, body, ComparingMaterials, time.Now())
+	if retry.LogicalTaskID != parallel.LogicalTaskID || retry.LogicalTaskID != initial.LogicalTaskID ||
+		!slices.Equal(retry.Dependencies, []string{initial.CallID}) || len(parallel.Dependencies) != 0 {
+		t.Fatalf("同输入的独立会话不能替代实际重试的物理前驱：%+v", retry)
+	}
+}
 
 // TestDeepSeekUsage 用途 验证计量只读取响应元数据，保留模型正文和完成校验。
 // 参数 t 提供脱敏的请求、响应和用量观察器。

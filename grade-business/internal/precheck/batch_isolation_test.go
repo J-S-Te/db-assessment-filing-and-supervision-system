@@ -54,11 +54,11 @@ func TestIndependentPrecheckBatches(t *testing.T) {
 	model := &isolatedAssessment{started: make(chan string, 4), resume: make(chan struct{})}
 	service := New(pool, source, content)
 	service.WithAssessor(model)
-	c, err := service.Start(t.Context(), systemC)
+	c, err := startAuthorized(t, service, systemC)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := service.Start(t.Context(), systemB)
+	b, err := startAuthorized(t, service, systemB)
 	if err != nil || c.ID == b.ID {
 		t.Fatalf("两个备案应有各自的审核批次：%v", err)
 	}
@@ -81,7 +81,7 @@ func TestIndependentPrecheckBatches(t *testing.T) {
 	if !started[systemC] || !started[systemB] {
 		t.Fatal("执行中的审核批次归属不正确")
 	}
-	active, err := service.Start(t.Context(), systemC)
+	active, err := startAuthorized(t, service, systemC)
 	if err != nil || active.ID != c.ID || active.Status != "running" {
 		t.Fatalf("执行中的重复点击应继续使用原批次：%v", err)
 	}
@@ -93,11 +93,11 @@ func TestIndependentPrecheckBatches(t *testing.T) {
 	if _, err := service.Get(t.Context(), systemB, c.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("读取其他备案的批次应返回未找到：%v", err)
 	}
-	repeat, err := service.Start(t.Context(), systemC)
+	repeat, err := startAuthorized(t, service, systemC)
 	if err != nil || repeat.ID == c.ID {
 		t.Fatalf("再次发起应产生新批次并保留旧结果：%v", err)
 	}
-	active, err = service.Start(t.Context(), systemC)
+	active, err = startAuthorized(t, service, systemC)
 	if err != nil || active.ID != repeat.ID || active.Status != "queued" {
 		t.Fatalf("新批次排队时应复用同一批次：%v", err)
 	}

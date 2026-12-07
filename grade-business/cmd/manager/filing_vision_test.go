@@ -59,6 +59,43 @@ func TestParseKeepsVerifiedWordImageOutsideTopology(t *testing.T) {
 	}
 }
 
+// TestFilingEvidenceRoutesOriginalOCRToMatchingTopology 用途 验证管理入口按报告图像锚点准备 OCR 原图。
+// 参数 t 为含拓扑图和普通插图的合成 Word 原件及识别配置。
+// 返回值 无。
+func TestFilingEvidenceRoutesOriginalOCRToMatchingTopology(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	payload := filingWordFixture(t,
+		`<w:p><w:r><w:t>网络结构拓扑图</w:t></w:r></w:p>`+filingPictureParagraph("rId1")+
+			`<w:p><w:r><w:t>其他附件说明</w:t></w:r></w:p>`+filingPictureParagraph("rId2"))
+	source := bytes.NewReader(payload)
+	lines, err := filingaudit.Parse(t.Context(), "报告.docx", source, int64(len(payload)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regions := []filingaudit.VisionRegion{
+		{RuleID: "assets", Question: "核对拓扑设备名称", WordImage: "image1.png", OCROriginalImage: true},
+		{RuleID: "assets", Question: "核对图中文字", WordImage: "image2.png", OCROriginalImage: true},
+	}
+	model := filingVisionTestModel(t, payload, regions)
+	model, err = model.WithImageTextRecognizer("original-fixture-v1", func(context.Context, []byte) (string, error) {
+		t.Error("材料读取阶段只准备识别输入")
+		return "", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := []filingaudit.Document{{Kind: "classification_report", Lines: lines}}
+	budget := 3
+	readFilingEvidence(t.Context(), docs, lines, "报告.docx", source, int64(len(payload)), model, &budget)
+	images := docs[0].Images
+	original, ok := filingaudit.FilingWordImage(source, int64(len(payload)), "image1.png")
+	if !ok || len(images) != 1 || !images[0].Approved || !images[0].Topology ||
+		len(images[0].Data) != 0 || images[0].OCRImageDigest != fmt.Sprintf("%x", sha256.Sum256(original.Data)) ||
+		images[0].Location != "第 2 段 · 内嵌图像 image1.png" {
+		t.Fatalf("应仅保留真实拓扑原图的识别入口和原件位置，区域 %d，取得原图 %t", len(images), ok)
+	}
+}
+
 // TestFilingEvidenceRoutesApprovedWordRegionsToTheirScopes 验证报告 OCR 及裁切元数据按原段落入链。
 // 参数 t 为含备案证明和定级报告拓扑图的合成 DOCX 测试。
 // 返回值 无。

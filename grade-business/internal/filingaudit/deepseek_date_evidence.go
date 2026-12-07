@@ -83,15 +83,23 @@ func dateObjectName(text string) string {
 func crossMaterialDateFields(doc Document) map[string][]value {
 	fields := make(map[string][]value)
 	actual := actualProtectionLines(doc.Lines)
+	labels := auditFieldLabels
+	if doc.Kind == report {
+		labels = reportDateFieldLabels
+	}
 	for i, line := range doc.Lines {
 		if actual[i].Text == "" {
 			continue
 		}
 		quote := fieldText(line.Text)
-		key, raw, parsed := fieldAt(doc.Lines, i, auditFieldLabels)
+		key, raw, parsed := fieldAt(doc.Lines, i, labels)
 		day := dateValue(raw)
 		if key == "" {
 			key, day = comparableReviewField("classification_date", quote)
+		}
+		if doc.Kind == report && day == "" {
+			appendReportDateReadings(fields, doc, line, quote)
+			continue
 		}
 		formFilledDate := doc.Kind == form && key == "form_filled_date"
 		if (key != "classification_date" && key != "commission_date" && !formFilledDate) || day == "" {

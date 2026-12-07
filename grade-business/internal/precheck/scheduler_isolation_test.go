@@ -180,7 +180,7 @@ func schedulerFixture(t *testing.T, model Assessor) (*Service, *atomic.Int64) {
 // 返回值 新入队或正在处理的该备案批次。
 func startSchedulerJob(t *testing.T, service *Service, filing string) Job {
 	t.Helper()
-	job, err := service.Start(t.Context(), filing)
+	job, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,15 @@ import (
 // 参数 rule、finding、index 为规则、单条发现及本轮证据。
 // 返回值 校正后的发现及是否已经核对。
 func scopedFilingFinding(rule string, finding reviewFinding, index map[string]preparedSource) (reviewFinding, bool) {
+	if isMaterialChecklistDefect(finding) {
+		return guardMaterialChecklistScope(finding, index), true
+	}
+	if verified, ok := verifySubsystemTableClaim(finding, index); ok {
+		return verified, true
+	}
+	if verified, ok := pendingSingleSidedCrossFinding(finding, index); ok {
+		return verified, true
+	}
 	if rule == "business_description" &&
 		(finding.Field == interconnectionConsistencyField || claimsInterconnectionConflict(finding.Text) ||
 			finding.Field == filingInterconnectionField && containsOne(finding.Text, []string{"报告", "R03-05", "拓扑"})) {
@@ -23,6 +32,15 @@ func scopedFilingFinding(rule string, finding reviewFinding, index map[string]pr
 		return verified, true
 	}
 	switch rule {
+	case "assets":
+		switch finding.Field {
+		case cloudAdoptionField, bigDataAdoptionField:
+			if finding.Kind == "cross_defect" || finding.Kind == "compare" || finding.Code == "R02" {
+				return finding, false
+			}
+			return verifyFilingCertificateFact(finding, index)
+		}
+		return finding, false
 	case "filing_certificate":
 		return verifyFilingCertificateFact(finding, index)
 	case filingObjectField:
@@ -150,18 +168,25 @@ func filingTechnologyChoice(index map[string]preparedSource, technology string, 
 		if !sameFilingEvidenceDocument(identity, source.Ref) || len(source.OriginalText) == 0 {
 			continue
 		}
-		doc := Document{Kind: form, AttachmentID: identity.AttachmentID,
+		doc := Document{Kind: form, AttachmentID: identity.AttachmentID, proof: source.proof,
 			FileName: identity.FileName, ScopeID: identity.ScopeID, Lines: source.OriginalText}
-		fields, anchored := anchoredTechnologyFields(doc, technology)
-		if !anchored {
-			fields = collect([]Document{doc})[form][technology]
-		}
-		choices, evidence := valuesFor(fields, technologyChoice)
+		choices, evidence := recordedFilingTechnology(doc, technology)
 		if len(choices) == 1 && len(evidence) != 0 {
 			return evidence, choices[0]
 		}
 	}
 	return nil, ""
+}
+
+// recordedFilingTechnology 用途 从实际备案表原文读取同一技术的明确采用状态。
+// 参数 doc、technology 为备案表及云计算或大数据类型。
+// 返回值 实际选择及其出处，两处选择冲突时如实保留。
+func recordedFilingTechnology(doc Document, technology string) ([]string, []Evidence) {
+	fields, anchored := anchoredTechnologyFields(doc, technology)
+	if !anchored {
+		fields = collectedFields(doc)[form][technology]
+	}
+	return valuesFor(fields, technologyChoice)
 }
 
 // hasReadableCertificate 用途 区分实际证明观察、可信对应的独立证明及仅有的附图位置。
@@ -221,14 +246,20 @@ func guardFilingCertificateStatus(result Result, index map[string]preparedSource
 		for _, technology := range []string{"cloud", "bigdata"} {
 			refs := filingCertificateImages(index, technology, result.Evidence)
 			choices, choice := filingTechnologyChoice(index, technology, result.Evidence)
-			if choice == "no" || hasReadableCertificate(index, technology, result.Evidence) {
+			if choice == "no" {
+				continue
+			}
+			label := certificateTechnologyLabel(technology)
+			if choice == "" {
+				pending = append(pending, "请核对表四"+label+"的实际选择及备案证明适用条件。")
+			}
+			if hasReadableCertificate(index, technology, result.Evidence) {
 				continue
 			}
 			if len(refs) != 0 {
 				pending = append(pending, certificateImageReviewMessage(technology))
 				result.Evidence = mergeProvenIssues(result, Result{Evidence: refs}).Evidence
 			} else if choice == "yes" {
-				label := certificateTechnologyLabel(technology)
 				pending = append(pending, "请核对表四所选"+label+"备案证明是否提供及其原件内容。")
 				result.Evidence = mergeProvenIssues(result, Result{Evidence: choices}).Evidence
 			}
@@ -334,6 +365,11 @@ func cloudImageClaim(text string) string {
 // 参数 rule、field、text 为审核项、字段及意见文字。
 // 返回值 仅涉及大数据专属分支时为真。
 func isUnusedBigDataIssue(rule, field, text string) bool {
+	if rule == "assets" && (field == bigDataAdoptionField ||
+		field == "" && strings.Contains(text, "大数据") && auditFactOwner("", text) == "assets") {
+		// 表四明确选否仍需核对采用状态与 R02 是否矛盾，只有专属后续字段跳过。
+		return false
+	}
 	switch rule {
 	case "filing_certificate", "assets", "carried_data":
 		if strings.HasPrefix(field, "bigdata_") {
@@ -366,11 +402,14 @@ func guardUnusedBigData(result Result, index map[string]preparedSource) Result {
 		cloud, cloudChoice := filingTechnologyChoice(index, "cloud", result.Evidence)
 		if cloudChoice == "no" {
 			return Result{RuleID: result.RuleID, Status: "not_applicable", Evidence: slices.Concat(cloud, bigdata),
-				Message: "备案表表四明确未采用云计算和大数据，备案证明不适用。"}
+				Message: "备案表表四明确未采用云计算和大数据，备案证明不适用。",
+				findings: slices.DeleteFunc(slices.Clone(result.findings), func(finding reviewFinding) bool {
+					return finding.ForRule == ""
+				})}
 		}
 	}
 	result.findings = slices.DeleteFunc(slices.Clone(result.findings), func(finding reviewFinding) bool {
-		return isUnusedBigDataIssue(result.RuleID, finding.Field, finding.Text)
+		return finding.ForRule == "" && isUnusedBigDataIssue(result.RuleID, finding.Field, finding.Text)
 	})
 	lines := protectionMessageLines(result.Message)
 	retained := slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
@@ -389,7 +428,7 @@ func guardUnusedBigData(result Result, index map[string]preparedSource) Result {
 	}
 	result.Message = strings.Join(retained, "\n")
 	if result.Status == "fail" && !slices.ContainsFunc(result.findings, func(finding reviewFinding) bool {
-		return finding.Kind == "defect" || finding.Kind == "cross_defect"
+		return finding.ForRule == "" && (finding.Kind == "defect" || finding.Kind == "cross_defect")
 	}) && !slices.ContainsFunc(retained, func(line string) bool {
 		text := strings.TrimSpace(issueNumber.ReplaceAllString(line, ""))
 		return !skipIssueLine(text) && !protectionPendingLine(text) &&
@@ -410,4 +449,187 @@ func legacyCertificateAbsenceTechnology(text string) string {
 		return ""
 	}
 	return standaloneCertificateTechnology(text)
+}
+
+// guardCertificateAdoptionConflicts 用途 让证明适用性复用最终已证实且与本表同对象的技术采用冲突。
+// 参数 results 为已合并的逐规则结论，index 为本案已经定位的原件来源。
+// 返回值 无，受影响的证明分支保留待核和实际采用原文。
+func guardCertificateAdoptionConflicts(results []Result, index map[string]preparedSource) {
+	cert := slices.IndexFunc(results, func(result Result) bool { return result.RuleID == "filing_certificate" })
+	assets := slices.IndexFunc(results, func(result Result) bool { return result.RuleID == "assets" && result.Status == "fail" })
+	if cert < 0 || assets < 0 {
+		return
+	}
+	proof := &results[cert]
+	formRef, identified := uniqueCertificateDocument(index, proof.Evidence)
+	if !identified {
+		return
+	}
+	for _, technology := range []string{"cloud", "bigdata"} {
+		refs := certificateAdoptionConflict(results[assets], index, formRef, technology)
+		if len(refs) == 0 {
+			continue
+		}
+		*proof = pendingCertificateApplicability(*proof, technology, refs)
+	}
+}
+
+// pendingCertificateApplicability 用途 将冲突技术的证明结论改为待核并保留独立检查。
+// 参数 proof、technology、refs 为已有证明结论、技术类别及采用冲突的双方原文。
+// 返回值 当前技术适用性待核，其他技术的独立问题继续保留。
+func pendingCertificateApplicability(proof Result, technology string, refs []Evidence) Result {
+	finding := reviewFinding{Kind: "pending", Field: technology + "_certificate_applicability",
+		Source: "local_rules", Evidence: refs,
+		Text: certificateTechnologyLabel(technology) + "备案证明适用性待核。请复核与本对象对应的技术采用状态。"}
+	var changes []filingAdjustment
+	proof.findings = slices.DeleteFunc(slices.Clone(proof.findings), func(item reviewFinding) bool {
+		affected := item.ForRule == "" && strings.HasPrefix(item.Field, technology+"_certificate_")
+		if affected {
+			finding.Evidence = mergeProvenIssues(Result{Evidence: finding.Evidence}, Result{Evidence: item.Evidence}).Evidence
+			changes = append(changes, filingAdjustment{original: item.Text})
+		}
+		return affected
+	})
+	if proof.Status == "not_applicable" {
+		proof.Message = ""
+		proof.Status = "manual"
+	}
+	for _, line := range protectionMessageLines(proof.Message) {
+		if standaloneCertificateTechnology(line) == technology && strings.Contains(line, "证明") {
+			changes = append(changes, filingAdjustment{original: line})
+		}
+	}
+	for i := range changes {
+		changes[i].finding = finding
+	}
+	changes = append(changes, filingAdjustment{finding: finding})
+	proof = reconcileFilingResult(proof, changes)
+	if proof.Status == "manual" {
+		proof.CrossMaterial = false
+	}
+	proof.findings = mergeReviewFindings(proof.findings, []reviewFinding{finding})
+	return proof
+}
+
+// certificateAdoptionConflict 用途 从资产结论选出当前备案表和其对应报告的已核实采用冲突。
+// 参数 assets、index 为资产规则结论和本轮出处，formRef、technology 为本证明依附的备案表和技术。
+// 返回值 可直接定位同对象采用冲突的证据，无已核事实时为空。
+func certificateAdoptionConflict(assets Result, index map[string]preparedSource, formRef Evidence,
+	technology string,
+) []Evidence {
+	field := cloudAdoptionField
+	if technology == "bigdata" {
+		field = bigDataAdoptionField
+	}
+	for _, finding := range assets.findings {
+		if finding.ForRule != "" || finding.Field != field ||
+			finding.Kind != "defect" && finding.Kind != "cross_defect" {
+			continue
+		}
+		if confirmsCertificateAdoptionPair(finding.Evidence, index, formRef, technology) {
+			return finding.Evidence
+		}
+	}
+	lines := protectionMessageLines(assets.Message)
+	for _, line := range lines {
+		if protectionPendingLine(line) || skipIssueLine(line) || standaloneCertificateTechnology(line) != technology ||
+			auditFactOwner("", line) != "assets" ||
+			!containsOne(comparable(line), []string{"不同", "冲突", "不一致", "矛盾", "不符"}) {
+			continue
+		}
+		refs := issueEvidence(assets.Evidence, line, len(lines) == 1)
+		if confirmsCertificateAdoptionPair(refs, index, formRef, technology) {
+			return refs
+		}
+	}
+	return nil
+}
+
+// confirmsCertificateAdoptionPair 用途 核实当前表四及同一对象 R02 对同一技术给出相反的采用值。
+// 参数 refs、index 为已核引文及本轮来源，formRef、technology 为证明对应的备案表与技术。
+// 返回值 可定位实际采用栏且双方采用事实明确互斥时为真。
+func confirmsCertificateAdoptionPair(refs []Evidence, index map[string]preparedSource,
+	formRef Evidence, technology string,
+) bool {
+	formDoc, reportDoc := uniqueFilingReportPair(citedFilingDocuments(index, refs))
+	if formDoc == nil || reportDoc == nil || formDoc.materialKey() != formRef.materialKey() ||
+		!sameDateComparisonObject(*formDoc, *reportDoc) {
+		return false
+	}
+	choices, formEvidence := recordedFilingTechnology(*formDoc, technology)
+	if len(choices) != 1 || !slices.ContainsFunc(refs, func(ref Evidence) bool {
+		return slices.ContainsFunc(formEvidence, func(original Evidence) bool {
+			return original.materialKey() == ref.materialKey() && original.Location == ref.Location &&
+				(strings.Contains(original.Quote, ref.Quote) || strings.Contains(ref.Quote, original.Quote))
+		})
+	}) {
+		return false
+	}
+	reportChoice := reportCertificateAdoption(*reportDoc, refs, technology)
+	return reportChoice != "" && reportChoice != choices[0]
+}
+
+// reportCertificateAdoption 用途 从实际引用的报告 R02 原文读取具体技术采用状态。
+// 参数 doc、refs、technology 为报告、双边原文和对应技术。
+// 返回值 同一报告中的明确采用值，无法定位、含混或有多种值时为空。
+func reportCertificateAdoption(doc Document, refs []Evidence, technology string) string {
+	sections := proofSectionsFor(doc)
+	var choice string
+	for i, line := range doc.Lines {
+		if sections[i] != "02" && !strings.HasPrefix(comparable(line.Text), "r02") {
+			continue
+		}
+		for _, ref := range refs {
+			if ref.materialKey() != doc.materialKey() || ref.Location != line.Location {
+				continue
+			}
+			actual := reportTechnologyChoice(ref.Quote, technology)
+			if actual == "" {
+				continue
+			}
+			if choice != "" && choice != actual {
+				return ""
+			}
+			choice = actual
+		}
+	}
+	return choice
+}
+
+// reportTechnologyChoice 用途 从报告的实际技术描述识别明确的采用或未采用。
+// 参数 text、technology 为 R02 实际引文和待核技术。
+// 返回值 明示 yes 或 no，描述仅涉及平台、计划或假设时为空。
+func reportTechnologyChoice(text, technology string) string {
+	var choice string
+	label := "云计算"
+	if technology == "bigdata" {
+		label = "大数据"
+	}
+	for _, part := range auditFactClauses(text) {
+		plain := comparable(part)
+		if containsOne(plain, []string{"计划", "拟采用", "是否采用", "如采用", "可能", "待确定", "考虑采用"}) {
+			continue
+		}
+		actual := ""
+		left, right, explicit := labeledCitation(part)
+		if explicit && strings.HasPrefix(comparable(left), label) {
+			actual = technologyChoice(right)
+		}
+		if actual == "" && containsOne(plain, []string{"未采用" + label, "不采用" + label,
+			"未使用" + label, "不使用" + label, "未涉及" + label, "不涉及" + label}) {
+			actual = "no"
+		} else if actual == "" && containsOne(plain, []string{"采用" + label, "使用" + label}) {
+			actual = "yes"
+		} else if actual == "" && technology == "cloud" && containsOne(plain,
+			[]string{"部署在公有云", "部署于公有云", "部署在政务云", "部署于政务云", "部署在私有云", "部署于私有云"}) {
+			actual = "yes"
+		}
+		if choice != "" && actual != "" && choice != actual {
+			return ""
+		}
+		if actual != "" {
+			choice = actual
+		}
+	}
+	return choice
 }

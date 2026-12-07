@@ -130,15 +130,17 @@ func shouldSeparateSummaryAssetsData(input summaryInput, outputBudget int) bool 
 
 	// 使用出处编号而非消息长度计算密度，重复引用和仅定位图像不增加该计数。
 	refsByRule := map[string]map[string]bool{"assets": {}, "carried_data": {}}
-	sourceRules := make(map[string]string, len(input.Sources))
+	sources := make(map[string]promptSource, len(input.Sources))
 	for _, source := range input.Sources {
 		if source.ID == "" || source.Location == "" || strings.TrimSpace(source.Text) == "" ||
 			source.Kind == "image_location" {
 			continue
 		}
-		sourceRules[source.ID] = source.RuleID
-		if refs := refsByRule[source.RuleID]; refs != nil {
-			refs[source.ID] = true
+		sources[source.ID] = source
+		for rule, refs := range refsByRule {
+			if source.supportsRule(rule) {
+				refs[source.ID] = true
+			}
 		}
 	}
 	hasPending := false
@@ -153,7 +155,8 @@ func shouldSeparateSummaryAssetsData(input summaryInput, outputBudget int) bool 
 				hasPending = true
 			}
 			for _, citation := range check.Evidence {
-				if rule, known := sourceRules[citation.SourceID]; known && (rule == "" || rule == check.RuleID) {
+				source, known := sources[citation.SourceID]
+				if known && (source.RuleID == "" || source.supportsRule(check.RuleID)) {
 					refs[citation.SourceID] = true
 				}
 			}
@@ -175,19 +178,66 @@ func shouldSeparateSummaryAssetsData(input summaryInput, outputBudget int) bool 
 }
 
 type summaryInput struct {
-	Group             string            `json:"ruleGroup,omitempty"`
-	Rules             []Rule            `json:"rules"`
-	Unit              Unit              `json:"unit"`
-	Files             []summaryFile     `json:"fileReviews"`
-	Sources           []promptSource    `json:"sources"`
-	ConfirmedFindings map[string]string `json:"confirmedFindings,omitempty"`
+	Group             string                  `json:"ruleGroup,omitempty"`
+	Rules             []Rule                  `json:"rules"`
+	Unit              Unit                    `json:"unit"`
+	Files             []summaryFile           `json:"fileReviews"`
+	Sources           []promptSource          `json:"sources"`
+	ConfirmedFindings map[string]string       `json:"confirmedFindings,omitempty"`
+	LocalChecks       []localAuditPromptCheck `json:"localChecks,omitempty"`
+	PendingChecks     []ModelPendingCheck     `json:"pendingChecks"`
 }
 
-// validateSummaryItems 用途 用终审逐条核验的发现替代同一规则的模型概述。
-// 参数 raw、sources、rules 为真实模型回包、可校验原文和本轮审核范围。
-// 返回值 可继续复用的规则结论及回包结构错误。
+// validateSummaryItems 用途 在原有引文格式下验证终审结论。
+// 参数 raw、sources、rules 为模型回包、本轮原文和待审正式规则。
+// 返回值 已核验的规则结论或回包校验错误。
 func validateSummaryItems(raw []byte, sources []preparedSource, rules []Rule) ([]Result, error) {
-	items, err := validateScopedItems(raw, sources, rules)
+	return validateSummaryItemProtocol(raw, sources, rules, nil)
+}
+
+// validateTerminalSummaryItems 用途 用当前终审响应协议还原来源并执行原有结果校验。
+// 参数 raw、sources、rules 为模型回包、本轮原文和待审正式规则。
+// 返回值 已核验的规则结论或回包校验错误。
+func (d *DeepSeek) validateTerminalSummaryItems(raw []byte, sources []preparedSource, rules []Rule) ([]Result, error) {
+	if !d.config.OptimizeTerminalSummary && !d.config.RequireTerminalObligationReceipts {
+		return validateSummaryItems(raw, sources, rules)
+	}
+	structured := make(map[string]bool, len(rules))
+	items, err := validateSummaryItemProtocol(raw, sources, rules,
+		func(item *aiItem, index map[string]preparedSource) error {
+			structured[item.RuleID] = len(item.Findings) != 0
+			return d.normalizeTerminalSummaryResponse(item, index)
+		})
+	if !d.config.OptimizeTerminalSummary {
+		return items, err
+	}
+	verified := slices.DeleteFunc(items, func(item Result) bool {
+		return structured[item.RuleID] && item.Message != invalidEvidenceMessage &&
+			!terminalSummaryStatusMatchesFindings(item)
+	})
+	if len(verified) != len(items) {
+		err = errors.Join(err, modelInvalid)
+	}
+	return verified, err
+}
+
+// terminalSummaryStatusMatchesFindings 用途 判断规则状态是否与原件复核后的独立发现一致。
+// 参数 item 为已通过该规则实际证据和业务校验的终审结论。
+// 返回值 已证实缺陷使用失败，已降级的发现不会仅凭概述被判失败时为真。
+func terminalSummaryStatusMatchesFindings(item Result) bool {
+	hasDefect := slices.ContainsFunc(item.findings, func(finding reviewFinding) bool {
+		return finding.Kind == "defect" || finding.Kind == "cross_defect"
+	})
+	return (item.Status == "fail") == hasDefect
+}
+
+// validateSummaryItemProtocol 用途 用终审逐条核验的发现替代同一规则的模型概述。
+// 参数 raw、sources、rules 为模型回包、可校验原文和本轮审核范围，normalize 为可选的引文还原。
+// 返回值 可继续复用的规则结论及回包结构错误。
+func validateSummaryItemProtocol(raw []byte, sources []preparedSource, rules []Rule,
+	normalize func(*aiItem, map[string]preparedSource) error,
+) ([]Result, error) {
+	items, err := validatePendingScopedItemProtocol(raw, sources, rules, nil, normalize)
 	for i := range items {
 		item := &items[i]
 		if item.Message == invalidEvidenceMessage || item.Status != "fail" && item.Status != "manual" {
@@ -196,6 +246,9 @@ func validateSummaryItems(raw []byte, sources []preparedSource, rules []Rule) ([
 		var details []string
 		var hasDefect, hasPending bool
 		for _, finding := range item.findings {
+			if finding.ForRule != "" {
+				continue
+			}
 			switch finding.Kind {
 			case "defect", "cross_defect":
 				hasDefect = true
@@ -275,7 +328,8 @@ func newSummaryInput(group string, rules []Rule, unit Unit, reviews []summaryFil
 			}
 		}
 	}
-	return summaryInput{group, rules, maskedUnit(unit), files, sourcePrompts(sources), findings}
+	return summaryInput{Group: group, Rules: rules, Unit: maskedUnit(unit), Files: files,
+		Sources: sourcePrompts(sources), ConfirmedFindings: findings}
 }
 
 // confirmedSummaryFindings 用途为提前收集可复用的矛盾和原件复算结果。
@@ -301,42 +355,6 @@ func confirmedSummaryFindings(files []reviewedDocument) map[string]Result {
 		}
 	}
 	return confirmed
-}
-
-// canReusePersonConflict 用途为判断主管人员规则是否已由一对明确的主材料完成判断。
-// 参数 files 为实际归批的材料，finding 为已核验的双边冲突。
-// 返回值 仅在主材料各一份且指向同一单对象、备案表人员项已审核且无专家意见时为真。
-func canReusePersonConflict(files []reviewedDocument, finding Result) bool {
-	if !finding.CrossMaterial || finding.Status != "fail" {
-		return false
-	}
-	var formDoc, reportDoc *reviewedDocument
-	for _, file := range files {
-		switch file.doc.Kind {
-		case form:
-			if formDoc != nil {
-				return false
-			}
-			formDoc = &file
-		case report:
-			if reportDoc != nil {
-				return false
-			}
-			reportDoc = &file
-		case ExpertOpinion:
-			return false
-		}
-	}
-	if formDoc == nil || reportDoc == nil || !slices.ContainsFunc(formDoc.checks, func(check Result) bool {
-		return check.RuleID == "responsible_person" && check.Status == "pass" && len(check.Evidence) != 0
-	}) {
-		return false
-	}
-	fields := collect([]Document{formDoc.doc, reportDoc.doc})
-	counts, _ := valuesFor(fields[form]["current_count"], objectCountValue)
-	formNames, _ := valuesFor(fields[form]["system"], comparable)
-	reportNames, _ := valuesFor(fields[report]["system"], comparable)
-	return len(counts) == 1 && counts[0] == "1" && len(formNames) == 1 && slices.Equal(formNames, reportNames)
 }
 
 // resolvedSummaryDates 仅在单对象主材料日期齐全时复用程序的日期核对。
@@ -393,4 +411,40 @@ func resolvedSummaryDates(files []reviewedDocument) (Result, bool) {
 	}
 	result.Message = strings.Join(outcome.Failed, "。\n") + "。"
 	return result, true
+}
+
+// summaryCloudRoleText 用途 识别报告服务原文中与云角色相关的明确上下文。
+// 参数 text 为实际报告原文的一段脱敏摘录。
+// 返回值 正文明确提到云平台、云服务或云部署类型时为真。
+func summaryCloudRoleText(text string) bool {
+	return containsOne(text, []string{"云平台", "云服务", "政务云", "公有云", "私有云", "混合云", "专有云"})
+}
+
+// markSummaryAssetContext 用途 标记资产云角色审核可引用的报告 R10 实际原文。
+// 参数 sources、rules 为本轮来源与终审目标规则。
+// 返回值 仅在资产规则适用时标记相关云部署正文。
+func markSummaryAssetContext(sources []preparedSource, rules []Rule) []preparedSource {
+	if !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "assets" }) {
+		return sources
+	}
+	sources = slices.Clone(sources)
+	for i := range sources {
+		source := &sources[i].Prompt
+		source.AssetContext = source.Category == report && source.BusinessSection == systemService &&
+			source.Kind == "" && (source.RuleID == "" || source.RuleID == "business_description") &&
+			summaryCloudRoleText(source.Text)
+	}
+	return sources
+}
+
+// summaryAssetContextPrompt 用途 说明本次保留的云角色原文可支持资产规则核对。
+// 参数 sources、rules 为本次实际发送的终审来源和审核范围。
+// 返回值 存在适用来源时给出模型需遵守的提示，否则返回空。
+func summaryAssetContextPrompt(sources []preparedSource, rules []Rule) string {
+	if !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "assets" }) ||
+		!slices.ContainsFunc(sources, func(source preparedSource) bool { return source.Prompt.AssetContext }) {
+		return ""
+	}
+	return "\nassetContext 表示定级报告 R10 的实际服务描述。资产规则可引用该原文核对云角色，" +
+		"部署范围、平台与业务系统归属仍须与其他同对象原文交叉核对。"
 }

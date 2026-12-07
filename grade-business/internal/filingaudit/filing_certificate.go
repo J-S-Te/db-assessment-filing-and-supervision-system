@@ -42,10 +42,17 @@ func certificateImageEvidence(doc Document, technology string) []Evidence {
 		return nil
 	}
 	var refs []Evidence
-	for _, line := range doc.Lines {
+	var sections []string
+	for i, line := range doc.Lines {
 		tech := line.CertificateTechnology
 		if (tech != "cloud" && tech != "bigdata") || (technology != "" && tech != technology) ||
 			line.Location == "" || line.CertificateSlot == "" {
+			continue
+		}
+		if sections == nil {
+			sections = proofSectionsFor(doc)
+		}
+		if filingCertificateSlotNotApplicable(doc, sections, i) {
 			continue
 		}
 		label := "云平台的备案证明"
@@ -56,23 +63,7 @@ func certificateImageEvidence(doc Document, technology string) []Evidence {
 		ref.Kind = certificateImageKind + tech
 		refs = append(refs, ref)
 	}
-	if slices.ContainsFunc(refs, func(ref Evidence) bool {
-		return ref.Kind == certificateImageKind+"bigdata"
-	}) && hasFilingTechnologyChoice(doc, "bigdata", "no") {
-		refs = slices.DeleteFunc(refs, func(ref Evidence) bool { return ref.Kind == certificateImageKind+"bigdata" })
-	}
 	return refs
-}
-
-// hasFilingTechnologyChoice 用途 按实际采用栏确认同份备案表是否选择给定选项。
-// 参数 doc、technology、choice 为备案表、技术类别及 yes 或 no。
-// 返回值 实际选项唯一且一致时为真。
-func hasFilingTechnologyChoice(doc Document, technology, choice string) bool {
-	if doc.Kind != form {
-		return false
-	}
-	options, _ := valuesFor(collect([]Document{doc})[form][technology], technologyChoice)
-	return slices.Equal(options, []string{choice})
 }
 
 // FilingCertificateImageLocation 用途 关联已批准媒体名和表四实际包含该图的备案证明栏。

@@ -82,7 +82,8 @@ func TestParallelComparisonPreservesVerifiedSibling(t *testing.T) {
 	rules := slices.DeleteFunc(Rules(), func(rule Rule) bool {
 		return rule.ID != "protection_level" && rule.ID != "assets"
 	})
-	checks, err := assessGroups(ctx, nil, "独立双组", ComparingMaterials, rules, nil,
+	model := &DeepSeek{}
+	checks, err := model.assessGroups(ctx, nil, "独立双组", ComparingMaterials, rules, nil,
 		func(groupCtx context.Context, _ ruleGroup, requested []Rule) ([]Result, error) {
 			id := requested[0].ID
 			if arrived.Add(1) == 2 {

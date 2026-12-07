@@ -2,6 +2,7 @@ package filingaudit
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -9,19 +10,18 @@ import (
 	"testing"
 )
 
-// TestSummaryReusesVerifiedFindings 验证终审只补查待核规则，并保留已有缺陷及其定位。
+// TestSummaryReusesVerifiedFindings 验证终审保留已证实缺陷，同时核对同规则的独立职责。
 // 参数 t 为本地 HTTP 模型替身、两份已核验材料及可选专家意见的测试上下文。
 // 返回值 无。
 func TestSummaryReusesVerifiedFindings(t *testing.T) {
 	for _, scenario := range []struct {
-		name    string
-		expert  bool
-		multi   bool
-		needsAI bool
+		name   string
+		expert bool
+		multi  bool
 	}{
-		{name: "直接复用已证实的主管人员冲突"},
-		{name: "暂停的专家意见不触发主管人员补审", expert: true},
-		{name: "单份备案表包含多个对象时继续核对", multi: true, needsAI: true},
+		{name: "复用姓名差异并继续审核独立职责"},
+		{name: "暂停的专家意见不影响报告职责审核", expert: true},
+		{name: "单份备案表包含多个对象时继续核对", multi: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			files := summaryFindingFixtures()
@@ -52,12 +52,16 @@ func TestSummaryReusesVerifiedFindings(t *testing.T) {
 					return
 				}
 				person := slices.ContainsFunc(input.Rules, func(rule Rule) bool { return rule.ID == "responsible_person" })
-				if person != scenario.needsAI || !strings.Contains(input.ConfirmedFindings["classification_date"], "不一致") {
+				if !person || !strings.Contains(input.ConfirmedFindings["classification_date"], "不一致") ||
+					!strings.Contains(input.ConfirmedFindings["responsible_person"], "不一致") {
 					t.Errorf("终审范围或已确认日期不正确，主管人员 %v，已确认 %v", person, input.ConfirmedFindings)
 				}
 				items := make([]aiItem, 0, len(input.Rules))
 				for _, rule := range input.Rules {
 					item := aiItem{RuleID: rule.ID, Status: "manual", Message: "请核实两份材料的实际投入运行时间"}
+					if rule.ID == "responsible_person" {
+						item.Message = "报告 R05 应急巡检职责仍待核实"
+					}
 					if rule.ID == "business_description" {
 						for _, source := range input.Sources {
 							if source.Text == "系统提供工单受理服务" {
@@ -87,6 +91,7 @@ func TestSummaryReusesVerifiedFindings(t *testing.T) {
 			}
 			person, dates, business := byRule["responsible_person"], byRule["classification_date"], byRule["business_description"]
 			if err != nil || len(got) != len(Rules()) || person.Status != "fail" || len(person.Evidence) != 2 ||
+				!strings.Contains(person.Message, "应急巡检职责") ||
 				dates.Status != "fail" || len(dates.Evidence) != 2 || !strings.Contains(dates.Message, "投入运行时间") ||
 				business.Status != "pass" || len(business.Evidence) == 0 ||
 				business.Evidence[0].Quote != "系统提供工单受理服务" {
@@ -117,5 +122,34 @@ func summaryFindingFixtures() []reviewedDocument {
 				Message: "报告 R05 主管人员乙某与备案表表一 08 联系人甲某不一致", Evidence: []Evidence{reportRef, formRef}},
 			{RuleID: "business_description", Status: "manual", Message: "已有服务描述", Evidence: []Evidence{businessRef}},
 		}},
+	}
+}
+
+// TestUnavailableSummaryKeepsVerifiedEvidence 用途 终审服务不可用时继续发布已证实问题及覆盖缺口。
+// 参数 t 为前序结果含真实双边缺陷及模拟终审服务故障的测试上下文。
+// 返回值 无。
+func TestUnavailableSummaryKeepsVerifiedEvidence(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	model.endpoint = server.URL
+
+	results, err := model.summarizeReviews(t.Context(), summaryFindingFixtures(), Unit{}, nil)
+	if !errors.Is(err, ErrSummaryIncomplete) || !errors.Is(err, modelUnavailable) ||
+		len(results) != len(Rules()) {
+		t.Fatalf("终审不可用时应同时保留故障原因及规则范围：%+v，%v", results, err)
+	}
+	if !slices.ContainsFunc(results, func(result Result) bool {
+		return result.RuleID == "responsible_person" && result.Status == "fail" &&
+			len(result.Evidence) == 2
+	}) {
+		t.Fatalf("已证实的姓名差异应随部分结果发布：%+v", results)
+	}
+	if !slices.ContainsFunc(ruleExecutions(Rules(), results), func(item RuleExecution) bool {
+		return item.RuleID == "filing_certificate" && item.Status == "execution_failed"
+	}) {
+		t.Fatalf("尚未执行的备案证明应保留可识别的覆盖缺口：%+v", results)
 	}
 }

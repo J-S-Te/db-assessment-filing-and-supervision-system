@@ -66,7 +66,7 @@ func TestWorkerShutdownResumesSummaryCheckpoint(t *testing.T) {
 	first := New(pool, source, content)
 	probe := &summaryRestartProbe{entered: make(chan struct{})}
 	first.WithAssessor(probe)
-	job, err := first.Start(t.Context(), filing)
+	job, err := startAuthorized(t, first, filing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestWorkerShutdownResumesSummaryCheckpoint(t *testing.T) {
 	second := New(pool, source, content)
 	recovered := &summaryRestartProbe{entered: make(chan struct{})}
 	second.WithAssessor(recovered)
-	if _, err := second.start(t.Context(), filing, true); !errors.Is(err, errPrecheckInProgress) {
+	if _, err := second.startWithAuthorization(t.Context(), filing, true, "test-actor"); !errors.Is(err, errPrecheckInProgress) {
 		t.Fatalf("等待续审时须保留普通预审批次：%v", err)
 	}
 	if err := second.runOne(t.Context(), filing); err != nil {
@@ -160,7 +160,7 @@ func TestExpiredWorkerKeepsObservedSummaryDuration(t *testing.T) {
 	}, nil)
 	const stage = filingaudit.SummarizingReview
 	for _, attempt := range []int{1, maxPrecheckAttempts} {
-		job, err := service.Start(t.Context(), filing)
+		job, err := startAuthorized(t, service, filing)
 		if err != nil {
 			t.Fatal(err)
 		}

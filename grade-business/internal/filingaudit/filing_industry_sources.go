@@ -9,7 +9,8 @@ import (
 var industryFieldHeading = regexp.MustCompile(`^\s*(?:13\s*[.．、]?\s*)?行业(?:类别|类型)(?:$|[：:\s☑☒✓✔√□☐])`)
 var industryFieldEnd = regexp.MustCompile(`^\s*(?:1[45]\s*[.．、]?\s*(?:本次备案|已备案|累计|定级对象)|(?:本次备案|已备案|累计)(?:的)?定级对象|表[二三四五六七八九十])`)
 var nextFilingTable = regexp.MustCompile(`^表[二三四五六七八九十]`)
-var otherIndustryOption = regexp.MustCompile(`([☑☒✓✔√□☐]\s*|^|[：: \t　]+)99\s*其他`)
+var selectedOtherIndustry = regexp.MustCompile(`[☑☒✓✔√]\s*0?99\s*其他$`)
+var otherIndustryOption = regexp.MustCompile(`([☑☒✓✔√□☐]\s*|^|[：: \t　]+)0?99\s*其他`)
 
 type industryFieldRange struct {
 	start, end int
@@ -80,7 +81,7 @@ func flatIndustryFieldRanges(doc Document) []industryFieldRange {
 	return fields
 }
 
-// industryOtherInField 用途 定位末尾 99 其他选项与后面的独立说明。
+// industryOtherInField 用途 定位末尾 099 或 99 其他选项与后面的独立说明。
 // 参数 doc、field 为备案表和已经定位的行业字段范围。
 // 返回值 原文行与选项结束位置，以及能否确认出现该选项。
 func industryOtherInField(doc Document, field industryFieldRange) (industryOtherLocation, bool) {
@@ -105,7 +106,7 @@ func suppressIndustryRemarksForModel(docs []Document) []Document {
 	return sanitized
 }
 
-// suppressIndustryRemarkForModel 用途 同步隐藏正文及物理单元格中 99 其他的说明。
+// suppressIndustryRemarkForModel 用途 同步隐藏正文及物理单元格中“其他”的说明。
 // 参数 doc 为待核对的单份材料，内容不会被修改。
 // 返回值 保留勾选和原件坐标的核对副本。无说明时复用原件。
 func suppressIndustryRemarkForModel(doc Document) Document {

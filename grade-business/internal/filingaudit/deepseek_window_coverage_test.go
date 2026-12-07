@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -124,6 +125,89 @@ func TestDocumentWindowCoverageCheckpointJSON(t *testing.T) {
 	}
 	if pending := uncoveredWindowRules(stored.WindowCoverage, sources, rules); len(pending) != 1 {
 		t.Fatalf("旧检查点无位置记录，应保守补审：%v", pending)
+	}
+}
+
+// TestWindowDoesNotReuseUnverifiedSameText 用途 防止相同内容的不同原文位置被同一引文当作均已核验。
+// 参数 t 为具有两个独立原文位置的分段覆盖测试上下文。
+// 返回值 无。
+func TestWindowDoesNotReuseUnverifiedSameText(t *testing.T) {
+	const text = "业务范围为档案查询"
+	doc := Document{AttachmentID: "report-a", FileName: "合成报告.docx", Kind: report,
+		Lines: []Line{{Location: "第 1 段", Text: text}, {Location: "第 2 段", Text: text}}}
+	sources, _ := prepareAISources(doc)
+	coverage := make(documentWindowCoverage)
+	coverage.record(sources, []Result{{RuleID: "business_description", Status: "pass", Evidence: []Evidence{
+		doc.evidenceAt("第 1 段", text),
+	}}})
+	rules := slices.DeleteFunc(Rules(), func(rule Rule) bool { return rule.ID != "business_description" })
+	first := slices.DeleteFunc(slices.Clone(sources), func(source preparedSource) bool {
+		return source.Ref.Location != "第 1 段"
+	})
+	second := slices.DeleteFunc(slices.Clone(sources), func(source preparedSource) bool {
+		return source.Ref.Location != "第 2 段"
+	})
+	if len(first) != 1 || len(second) != 1 {
+		t.Fatalf("合成原件必须包含两个可引用的独立位置：%+v", sources)
+	}
+	if len(uncoveredWindowRules(coverage, first, rules)) != 0 || len(uncoveredWindowRules(coverage, second, rules)) != 1 {
+		t.Fatal("仅实际获得验证的原文位置可从后续任务中移除")
+	}
+}
+
+// TestExactWindowCheckpointBindsUnsentOriginalContext 用途 验证窗口摘要也包含实际用于校验的其他原文。
+// 参数 t 为同一窗口文本、不同完整原件及真实回环请求的测试上下文。
+// 返回值 无。
+func TestExactWindowCheckpointBindsUnsentOriginalContext(t *testing.T) {
+	doc := Document{AttachmentID: "snapshot-report", FileName: "合成报告.docx", Kind: report,
+		Lines: []Line{{Location: "第 1 段", Text: "承载业务：电子档案管理"},
+			{Location: "第 2 段", Text: "对象补充口径：仅本次系统"}}}
+	meta := reviewWindow{Number: 1, Total: 2, First: "第 1 段", Last: "第 1 段"}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var request struct {
+			Messages []struct{ Content json.RawMessage }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Messages) != 2 {
+			t.Errorf("无法读取准确窗口：%v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		payload := readWindowCoverageFixture(t, request.Messages[1].Content)
+		if payload.Window == nil || len(payload.Sources) == 0 ||
+			slices.ContainsFunc(payload.Sources, func(source promptSource) bool { return strings.Contains(source.Text, "补充口径") }) {
+			t.Errorf("窗口只需发送自己的原文：%+v", payload)
+		}
+		writeWindowCoverageFixture(w, payload)
+	}))
+	defer server.Close()
+	config := defaultDeepSeekConfig()
+	config.ReuseExactWindowWork = true
+	model := newDeepSeek(config, "fixture-key")
+	model.endpoint = server.URL
+	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
+	run := func(doc Document) {
+		result, incomplete, err := model.assessDocumentWindow(t.Context(), doc, doc.Lines[:1],
+			meta, Unit{}, store, make(documentWindowCoverage))
+		verified := slices.ContainsFunc(result.Checks, func(check Result) bool {
+			return check.RuleID == "business_description" && check.Status == "pass" &&
+				len(check.Evidence) != 0 && check.Evidence[0].Location == "第 1 段"
+		})
+		if err != nil || incomplete || !verified {
+			t.Fatalf("窗口回执和业务原文应完整：%+v，%t，%v", result.Checks, incomplete, err)
+		}
+	}
+	run(doc)
+	initial := calls.Load()
+	run(doc)
+	if initial == 0 || calls.Load() != initial {
+		t.Fatal("相同原件、相同窗口应直接恢复有效检查点")
+	}
+	doc.Lines[1].Text = "对象补充口径：另一个对象"
+	run(doc)
+	if calls.Load() <= initial {
+		t.Fatal("修改了窗口外用于核验的上下文，应重新执行审核")
 	}
 }
 

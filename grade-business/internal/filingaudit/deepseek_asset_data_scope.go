@@ -2,13 +2,12 @@ package filingaudit
 
 import "slices"
 
-// 部署和承载数据都需要同一存储范围的出处，例如云上主库与本地备份。
-var assetDataStorageKeywords = []string{
-	"存储", "数据库", "主库", "备份", "容灾", "机房", "托管", "云平台", "政务云", "行业云",
-	"公有云", "私有云", "混合云", "本地落地", "物理位置", "境内", "境外",
+// 部署与数据存储各自使用实际机房或平台的出处。
+var sharedSiteKeywords = []string{
+	"机房", "托管", "云平台", "政务云", "行业云", "公有云", "私有云", "混合云", "物理位置",
 }
 
-var assetFollowupKeywords = slices.Concat(assetDataStorageKeywords, []string{
+var assetFollowupKeywords = slices.Concat(sharedSiteKeywords, []string{
 	"资产", "设备", "拓扑", "部署", "网络", "边界", "互联", "内外网", "内网", "外网", "专网", "局域网",
 	"接入", "互通", "定级边界", "纳入定级", "定级对象构成", "物理环境", "安全措施", "安全防护",
 	"交换机", "防火墙", "路由器", "堡垒机", "网关", "网闸", "服务模式", "运维方", "运维地点",
@@ -16,7 +15,8 @@ var assetFollowupKeywords = slices.Concat(assetDataStorageKeywords, []string{
 	"新技术", "新应用", "移动互联", "物联网", "工业控制", "大数据", "数据摆渡",
 })
 
-var carriedDataFollowupKeywords = slices.Concat(assetDataStorageKeywords, []string{
+var carriedDataFollowupKeywords = slices.Concat(sharedSiteKeywords, []string{
+	"存储", "数据库", "主库", "备份", "容灾", "本地落地", "境内", "境外",
 	"承载数据", "承载系统", "业务信息", "系统范围", "数据名称", "数据类别", "数据类型", "数据分类",
 	"数据种类", "业务数据", "数据资源", "数据目录", "个人信息", "数据级别", "数据分级", "重要数据",
 	"核心数据", "一般数据", "数据量", "数据总量", "数据规模", "数据容量", "数据条数", "数据数量",

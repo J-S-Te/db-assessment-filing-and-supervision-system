@@ -3,7 +3,6 @@ package filingaudit
 import (
 	"crypto/sha256"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -11,17 +10,25 @@ import (
 
 // Issue 是可逐条定位、确认或驳回的一项审核记录。
 type Issue struct {
-	ID       string     `json:"issueId"`
-	RuleID   string     `json:"ruleId,omitempty"`
-	Code     string     `json:"code,omitempty"`
-	Field    string     `json:"field,omitempty"`
-	Subject  string     `json:"subject,omitempty"`
-	Place    string     `json:"place,omitempty"`
-	Kind     string     `json:"kind"`
-	Status   string     `json:"status"`
-	Message  string     `json:"message"`
-	Source   string     `json:"source"`
-	Evidence []Evidence `json:"evidence,omitempty"`
+	CheckKey        string                `json:"checkKey,omitempty"`
+	FindingType     string                `json:"findingType,omitempty"`
+	Expected        string                `json:"expected,omitempty"`
+	Actual          string                `json:"actual,omitempty"`
+	Wrong           string                `json:"wrong,omitempty"`
+	Correct         string                `json:"correct,omitempty"`
+	TerminalFinding bool                  `json:"terminalFinding,omitempty"`
+	ID              string                `json:"issueId"`
+	RuleID          string                `json:"ruleId,omitempty"`
+	Code            string                `json:"code,omitempty"`
+	Field           string                `json:"field,omitempty"`
+	Subject         string                `json:"subject,omitempty"`
+	Place           string                `json:"place,omitempty"`
+	Kind            string                `json:"kind"`
+	Status          string                `json:"status"`
+	Message         string                `json:"message"`
+	Source          string                `json:"source"`
+	Evidence        []Evidence            `json:"evidence,omitempty"`
+	ReviewLocations []IssueReviewLocation `json:"reviewLocations,omitempty"`
 }
 
 var issueNumber = regexp.MustCompile(`^(?:[0-9]+[、.)．]|[（(][0-9]+[）)])\s*`)
@@ -47,14 +54,39 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 	issues := make([]Issue, 0)
 	seen := make(map[string]Issue)
 	appendIssue := func(issue Issue) {
-		issue = IdentifyIssue(issue)
+		if unitSelectionNeedsProof(issue) {
+			issue.Kind, issue.Status = "pending", "pending"
+		}
+		switch {
+		case validIssueIdentifier(issue.ID):
+			// 已持久化的问题快照保留原标识，避免复核时因脱敏或措辞变化换 ID。
+		case issue.TerminalFinding:
+			issue.ID, _ = fingerprint(issue.ID, issue.Kind, issue.Status)
+		default:
+			issue = IdentifyIssue(issue)
+		}
 		for prior, exists := seen[issue.ID]; exists; prior, exists = seen[issue.ID] {
-			if !sameIssueEvidenceLocations(prior.Evidence, issue.Evidence) {
+			switch {
+			case !sameIssueEvidenceLocations(prior.Evidence, issue.Evidence):
 				issue.ID = versionedIssueID(issue)
-			} else if sameTypedIssueEvidence(prior.Evidence, issue.Evidence) {
-				return
-			} else {
+			case !sameTypedIssueEvidence(prior.Evidence, issue.Evidence, false):
 				issue.ID = typedEvidenceIssueID(issue)
+			case !sameTypedIssueEvidence(prior.Evidence, issue.Evidence, true):
+				issue.ID = wordAnchorIssueID(issue)
+			default:
+				// 有精确格位的重复发现应补齐旧引用，避免粗略位置继续吸收其他格位。
+				evidence := mergeAuditIssueCitations(prior.Evidence, issue.Evidence, false)
+				locations := mergeIssueReviewLocations(prior.ReviewLocations, issue.ReviewLocations)
+				if !slices.Equal(evidence, prior.Evidence) || !slices.Equal(locations, prior.ReviewLocations) {
+					prior.Evidence, prior.ReviewLocations = evidence, locations
+					seen[prior.ID] = prior
+					if position := slices.IndexFunc(issues, func(item Issue) bool {
+						return item.ID == prior.ID
+					}); position >= 0 {
+						issues[position] = RedactIssue(prior)
+					}
+				}
+				return
 			}
 		}
 		seen[issue.ID] = issue
@@ -62,11 +94,13 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 	}
 	for _, check := range checks {
 		for _, issue := range issuesForCheck(check) {
-			appendIssue(issue)
+			// 归属约定先于标识生成，避免改挂后历史复核对不上。
+			appendIssue(NormalizeIssueAttribution(issue))
 		}
 	}
 	issues = coalesceConfirmedTopologyIssues(issues, seen)
 	issues = preferConfirmedIssues(issues, seen)
+	issues = coalesceInterconnectionIssues(issues, coverage)
 	if coverage != nil {
 		for _, gap := range coverage.Gaps {
 			if topologyGapRepresented(gap, coverage.Gaps, issues) {
@@ -80,7 +114,38 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 			appendIssue(issue)
 		}
 	}
-	return issues
+	return consolidateAuditIssues(issues, nil, true)
+}
+
+// validIssueIdentifier 用途 判断问题标识是否为已发布的 64 位十六进制摘要。
+// 参数 id 为待检查的问题标识。
+// 返回值 长度和小写十六进制字符均符合时为真。
+func validIssueIdentifier(id string) bool {
+	if len(id) != 64 {
+		return false
+	}
+	for _, ch := range id {
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// AttachIssueSnapshots 用途 把已发布的规则级问题写入结果快照，供历史批次直接复核。
+// 参数 checks 为规则结果，issues 为已归并、已脱敏的发布问题。
+// 返回值 无；覆盖缺口等无规则归属的问题不进入快照。
+func AttachIssueSnapshots(checks []Result, issues []Issue) {
+	byRule := make(map[string][]Issue)
+	for _, issue := range issues {
+		if issue.RuleID == "" || !validIssueIdentifier(issue.ID) {
+			continue
+		}
+		byRule[issue.RuleID] = append(byRule[issue.RuleID], RedactIssue(issue))
+	}
+	for index := range checks {
+		checks[index].Issues = byRule[checks[index].RuleID]
+	}
 }
 
 type topologyIssueOccurrence struct {
@@ -103,7 +168,7 @@ func coalesceConfirmedTopologyIssues(issues []Issue, originals map[string]Issue)
 		}
 		priorPositions := positions[key]
 		match := slices.IndexFunc(priorPositions, func(position int) bool {
-			return sameTypedIssueEvidence(originals[merged[position].ID].Evidence, issue.Evidence)
+			return sameTypedIssueEvidence(originals[merged[position].ID].Evidence, issue.Evidence, true)
 		})
 		if match < 0 {
 			positions[key] = append(priorPositions, len(merged))
@@ -123,7 +188,7 @@ func coalesceConfirmedTopologyIssues(issues []Issue, originals map[string]Issue)
 // 参数 issue 为未经脱敏且已核验的结构化问题。
 // 返回值 用于匹配重复发生的业务键，以及是否具备明确归属。
 func topologyIssueOccurrenceOf(issue Issue) (topologyIssueOccurrence, bool) {
-	if issue.RuleID != "assets" || issue.Code != "R02" || issue.Status != "confirmed" ||
+	if issue.TerminalFinding || issue.RuleID != "assets" || issue.Code != "R02" || issue.Status != "confirmed" ||
 		len(issue.Evidence) < 2 {
 		return topologyIssueOccurrence{}, false
 	}
@@ -185,49 +250,47 @@ func preferConfirmedIssues(issues []Issue, originals map[string]Issue) []Issue {
 		}
 		confirmed := issues[j]
 		replaced[confirmed.ID] = true
-		confirmed.ID = issues[i].ID
-		issues[i] = confirmed
+		issues[i] = mergeTerminalIssue(issues[i], confirmed, true)
 	}
 	return slices.DeleteFunc(issues, func(issue Issue) bool { return replaced[issue.ID] })
 }
 
 // sameLocatedIssue 用途 判断待核与确认记录是否指向同一明确的原件问题。
 // 参数 pending、confirmed 为未脱敏的待核及已确认记录。
-// 返回值 规则、字段、对象、问题位置及原件依据均能对应时为真。
+// 返回值 规则、检查点、字段、对象和原件实际坐标相容时为真。
 func sameLocatedIssue(pending, confirmed Issue) bool {
 	subject := normalizeIssuePosition(pending.Subject)
 	place := normalizeIssuePosition(pending.Place)
-	if pending.RuleID == "" || pending.RuleID != confirmed.RuleID || pending.Code != confirmed.Code ||
+	if pending.TerminalFinding || confirmed.TerminalFinding || pending.RuleID == "" ||
+		pending.RuleID != confirmed.RuleID || pending.Code != confirmed.Code ||
+		!compatibleIssueLabel(pending.CheckKey, confirmed.CheckKey) ||
 		pending.Field == "" || pending.Field != confirmed.Field || subject == "" ||
 		subject != normalizeIssuePosition(confirmed.Subject) || place == "" ||
 		place != normalizeIssuePosition(confirmed.Place) || len(pending.Evidence) == 0 {
 		return false
 	}
 	// 确认跨材料差异可能比旧待核记录多一侧引文，已有的位置和证据类型都须一致。
-	for _, ref := range pending.Evidence {
-		anchor := typedIssueAnchor(ref)
-		if ref.AttachmentID == "" || anchor.location == "" ||
-			!slices.ContainsFunc(confirmed.Evidence, func(proof Evidence) bool {
-				return anchor == typedIssueAnchor(proof)
-			}) {
-			return false
-		}
-	}
-	return true
+	return issueEvidenceMatches(pending.Evidence, confirmed.Evidence, false)
 }
 
-// sameTypedIssueEvidence 用途 判断两组引文是否对应相同位置和证据类型。
-// 参数 first、second 为候选问题各自的引文。
-// 返回值 两组引文对应的原件范围、位置和类型一致时为真。
-func sameTypedIssueEvidence(first, second []Evidence) bool {
-	anchors := func(evidence []Evidence) map[issueEvidenceAnchor]bool {
-		found := make(map[issueEvidenceAnchor]bool, len(evidence))
-		for _, ref := range evidence {
-			found[typedIssueAnchor(ref)] = true
+// sameTypedIssueEvidence 用途 判断两组引文是否对应相同原件位置和证据类型。
+// 参数 first、second 为候选引文，matchWord 表示两侧已知的 Word 坐标也须吻合。
+// 返回值 两侧各处证据都有对应引用时为真。
+func sameTypedIssueEvidence(first, second []Evidence, matchWord bool) bool {
+	allMatched := func(refs, candidates []Evidence) bool {
+		for _, ref := range refs {
+			anchor := typedIssueAnchor(ref)
+			matched := slices.ContainsFunc(candidates, func(candidate Evidence) bool {
+				return typedIssueAnchor(candidate) == anchor &&
+					(!matchWord || compatibleIssueWordAnchor(ref.WordAnchor, candidate.WordAnchor))
+			})
+			if !matched {
+				return false
+			}
 		}
-		return found
+		return true
 	}
-	return maps.Equal(anchors(first), anchors(second))
+	return allMatched(first, second) && allMatched(second, first)
 }
 
 type issueEvidenceAnchor struct {
@@ -253,6 +316,21 @@ func typedEvidenceIssueID(issue Issue) string {
 		parts = append(parts, ref.Kind)
 	}
 	return usageDigest([]byte(strings.Join(parts, "\x00")))
+}
+
+// wordAnchorIssueID 用途 为同一旧标识下实际 Word 位置不同的问题生成独立标识。
+// 参数 issue 为具有旧标识和实际 Word 引文坐标的后续问题。
+// 返回值 固定原件和坐标组合下可重复生成的独立摘要。
+func wordAnchorIssueID(issue Issue) string {
+	proofs := make([]string, 0, len(issue.Evidence))
+	for _, ref := range issue.Evidence {
+		proof, _ := fingerprint(ref.AttachmentID, ref.FileName, ref.ScopeID, ref.Location,
+			ref.Kind, ref.VisualRegionID, ref.WordAnchor)
+		proofs = append(proofs, proof)
+	}
+	slices.Sort(proofs)
+	id, _ := fingerprint(issue.ID, "word_anchor", slices.Compact(proofs))
+	return id
 }
 
 // normalizeIssuePosition 用途 统一描述中的空白并保留有定位含义的标点。
@@ -344,14 +422,56 @@ func sameTopologyGapLocation(gap CoverageGap, ref Evidence) bool {
 		gap.ScopeID == ref.ScopeID && gap.Location == ref.Location
 }
 
+// bilateralCrossProof 用途 确认跨材料确定性缺陷至少有两侧可核对的原件引文。
+// 参数 evidence 为问题或规则结论的全部出处。
+// 返回值 存在两条来自不同材料且可直接核对的引文时为真。
+func bilateralCrossProof(evidence []Evidence) bool {
+	for first := range evidence {
+		if !evidence[first].HasDirectQuote() {
+			continue
+		}
+		for second := first + 1; second < len(evidence); second++ {
+			if evidence[second].HasDirectQuote() && separateMaterialSources(evidence[first], evidence[second]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// requireBilateralCrossIssue 用途 把缺少另一侧原件的跨材料缺陷降为业务待核，避免单边确证。
+// 参数 issue 为待发布问题。
+// 返回值 两证齐全的跨材料缺陷原样保留；否则改为待核并说明缺少的内容。
+func requireBilateralCrossIssue(issue Issue) Issue {
+	if issue.Kind != "cross_defect" || issue.Status != "confirmed" || bilateralCrossProof(issue.Evidence) {
+		return issue
+	}
+	issue.Kind, issue.Status = "pending", "pending"
+	message := strings.TrimSpace(strings.TrimRight(issue.Message, "。"))
+	const missing = "缺少另一侧材料的可核对原件依据，需补齐双方证据后确认"
+	if message == "" {
+		issue.Message = missing + "。"
+	} else {
+		issue.Message = message + "；" + missing + "。"
+	}
+	return issue
+}
+
 // issuesForCheck 用途 按主线的逐条结论格式展开失败与待复核事项。
 // 参数 check 为已通过当前规则证据门禁的公开结果。
 // 返回值 该规则下的独立待办，无法独立核实的分项保留为待复核。
 func issuesForCheck(check Result) []Issue {
+	if len(check.Issues) != 0 {
+		return slices.Clone(check.Issues)
+	}
+	// 单件阶段的 manual 只表示还缺另一类材料，不能当成材料缺失问题发布。
+	if check.SingleMaterial && check.Status == "manual" {
+		return nil
+	}
 	lines := protectionMessageLines(check.Message)
 	issues := make([]Issue, 0, len(lines)+len(check.findings))
 	for _, finding := range check.findings {
-		if finding.Kind == "checked" {
+		if finding.Kind == "checked" || finding.ForRule != "" {
 			continue
 		}
 		kind, status := finding.Kind, "pending"
@@ -366,9 +486,16 @@ func issuesForCheck(check Result) []Issue {
 		if source == "" {
 			source = "deepseek"
 		}
-		issues = append(issues, Issue{RuleID: check.RuleID, Code: finding.Code, Field: finding.Field,
+		issue := Issue{RuleID: check.RuleID, Code: finding.Code, Field: finding.Field,
+			CheckKey: finding.CheckKey, FindingType: finding.FindingType, Expected: finding.Expected,
+			Actual: finding.Actual, Wrong: finding.Wrong, Correct: finding.Correct,
 			Subject: finding.Subject, Place: finding.Place, Kind: kind, Status: status, Message: finding.Text,
-			Source: source, Evidence: finding.Evidence})
+			Source: source, Evidence: finding.Evidence}
+		if finding.TerminalIdentity != "" {
+			issue.ID = finding.TerminalIdentity
+			issue.TerminalFinding = true
+		}
+		issues = append(issues, requireBilateralCrossIssue(issue))
 	}
 	if check.Status != "fail" && check.Status != "manual" {
 		return issues
@@ -377,9 +504,11 @@ func issuesForCheck(check Result) []Issue {
 	for _, line := range lines {
 		line = strings.TrimSpace(issueNumber.ReplaceAllString(line, ""))
 		key := auditIssueTextKey(line)
-		if line == "" || skipIssueLine(line) || slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
-			return strings.Contains(line, finding.Text) || key == auditIssueTextKey(finding.Text)
-		}) || seen[key] {
+		if line == "" || skipIssueLine(line) || settledFilingCountLine(check.RuleID, line) ||
+			slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
+				original := strings.TrimSuffix(finding.Text, "；"+crossObjectReviewNote)
+				return strings.Contains(line, original) || key == auditIssueTextKey(original)
+			}) || seen[key] {
 			continue
 		}
 		seen[key] = true
@@ -397,10 +526,34 @@ func issuesForCheck(check Result) []Issue {
 				kind = "cross_defect"
 			}
 		}
-		issues = append(issues, Issue{RuleID: check.RuleID, Code: issueCode.FindString(line),
-			Kind: kind, Status: status, Message: line, Source: "summary", Evidence: refs})
+		issues = append(issues, requireBilateralCrossIssue(Issue{RuleID: check.RuleID, Code: issueCode.FindString(line),
+			Kind: kind, Status: status, Message: line, Source: "summary", Evidence: refs}))
+	}
+	if check.RuleID == "classification_date" {
+		return filterDateSummaryIssues(issues)
 	}
 	return issues
+}
+
+var settledFilingCountStatements = []*regexp.Regexp{
+	regexp.MustCompile(`^(?:备案表)?表一14本次(第[一二三四五1-5]级)定级对象数为1与(?:定级)?报告r14最终(?:安全保护等级为)?(第[一二三四五1-5]级)一致$`),
+	regexp.MustCompile(`^(?:备案表)?表一14中实填1的级别为(第[一二三四五1-5]级)定级报告r14最终安全保护等级为(第[一二三四五1-5]级)两者一致$`),
+}
+
+// settledFilingCountLine 用途 识别表一 14 与报告最终等级已经一致的旧版汇总陈述。
+// 参数 ruleID 为规则标识，line 为单条原始结论。
+// 返回值 本条仅陈述已结清的等级比对时为真。
+func settledFilingCountLine(ruleID, line string) bool {
+	if ruleID != "object_number" {
+		return false
+	}
+	text := comparable(issueStatusPrefix.ReplaceAllString(line, ""))
+	for _, statement := range settledFilingCountStatements {
+		if grades := statement.FindStringSubmatch(text); len(grades) == 3 {
+			return levelValue(grades[1]) == levelValue(grades[2])
+		}
+	}
+	return false
 }
 
 // issueEvidence 用途 把公用审核证据关联到实际引用的单条意见。
@@ -424,13 +577,29 @@ func issueEvidence(evidence []Evidence, line string, single bool) []Evidence {
 // 参数 line 为移除编号后的原始结论行。
 // 返回值 该行不应成为独立问题时为真。
 func skipIssueLine(line string) bool {
-	return IsIncompleteRuleMessage(line) || strings.HasPrefix(line, "怎么处理") ||
+	return IsIncompleteRuleMessage(line) || strings.TrimRight(line, "。") == strings.TrimRight(routedAuditPendingMessage, "。") ||
+		strings.HasPrefix(line, "怎么处理") ||
 		strings.HasPrefix(line, "【建议") || strings.HasPrefix(line, "【已核对】") ||
 		strings.HasPrefix(line, "建议：") || strings.HasPrefix(line, "已在本机识别拓扑图中的文字标签") ||
-		strings.HasPrefix(line, topologyLocalReadSummary) || topologyStatusLine(line)
+		strings.HasPrefix(line, topologyLocalReadSummary) || topologyStatusLine(line) || passIssueLine(line)
+}
+
+// passIssueLine 用途 识别“通过/一致/已明确”等核对结论，避免把通过项发布成问题。
+// 参数 line 为移除编号后的原始结论行。
+// 返回值 属于通过或一致陈述时为真。
+func passIssueLine(line string) bool {
+	line = strings.TrimSpace(line)
+	if strings.HasPrefix(line, "【已核对】") || strings.HasPrefix(line, "通过：") || strings.HasPrefix(line, "通过:") {
+		return true
+	}
+	if containsOne(line, []string{"不一致", "不符", "缺失", "缺少", "未见", "无法", "待核", "需核", "缺陷", "问题", "填错", "错误", "有误", "多填", "少填", "漏填", "矛盾", "冲突"}) {
+		return false
+	}
+	return containsOne(line, []string{"一致", "符合要求", "已明确", "均已", "无缺陷", "无需补正", "已核对"})
 }
 
 const incompleteSummaryMessage = "该项汇总终审未完成，需人工复核。"
+const incompleteReviewMessage = "该项 AI 审核未完成，需人工复核。"
 
 // IsIncompleteRuleMessage 用途 识别新旧批次中表示规则未出结论的占位说明。
 // 参数 message 为规则结果或该规则拆出的独立说明。
@@ -439,14 +608,15 @@ func IsIncompleteRuleMessage(message string) bool {
 	line, _, _ := strings.Cut(strings.TrimSpace(message), "\n")
 	line = strings.TrimRight(line, "。")
 	return line == strings.TrimRight(invalidEvidenceMessage, "。") ||
-		line == strings.TrimRight(incompleteSummaryMessage, "。")
+		line == strings.TrimRight(incompleteSummaryMessage, "。") ||
+		line == strings.TrimRight(incompleteReviewMessage, "。")
 }
 
 // IdentifyIssue 用途 用规范字段和原件位置生成稳定的问题标识。
 // 参数 issue 为待持久化的缺陷或复核事项。
 // 返回值 已设置 ID 的问题，说明与出处不受影响。
 func IdentifyIssue(issue Issue) Issue {
-	parts := []string{issue.RuleID, issue.Code, issue.Field, issue.Subject, issue.Place, issue.Kind, issue.Message}
+	parts := []string{issue.RuleID, issue.CheckKey, issue.Code, issue.Field, issue.Subject, issue.Place, issue.Kind, issue.Message}
 	for _, evidence := range issue.Evidence {
 		parts = append(parts, evidence.AttachmentID, evidence.FileName, evidence.Location, evidence.Quote)
 		if evidence.ScopeID != "" {

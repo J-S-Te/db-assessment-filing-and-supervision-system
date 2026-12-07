@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"grade-business/internal/filingaudit"
 )
 
@@ -23,16 +25,19 @@ func (run *aiExecution) reserveModelBudget(ctx context.Context, limits filingaud
 	if tag.RowsAffected() == 1 {
 		return nil
 	}
-	var current bool
-	err = run.service.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM filing_prechecks `+currentPrecheckClaim+`)`,
-		run.job, run.claim).Scan(&current)
+	var usedCalls int64
+	err = run.service.pool.QueryRow(ctx, `SELECT ai_budget_calls FROM filing_prechecks `+currentPrecheckClaim,
+		run.job, run.claim).Scan(&usedCalls)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errors.Join(filingaudit.ErrReviewCheckpoint, errAILeaseLost)
+	}
 	if err != nil {
 		return errors.Join(filingaudit.ErrReviewCheckpoint, err)
 	}
-	if !current {
-		return errors.Join(filingaudit.ErrReviewCheckpoint, errAILeaseLost)
+	if limits.Calls > 0 && usedCalls >= limits.Calls {
+		return filingaudit.ErrModelCallBudget
 	}
-	return filingaudit.ErrModelBatchBudget
+	return filingaudit.ErrModelTokenBudget
 }
 
 // modelBudgetDelta 用途 计算可信回执与预留的差额，供写入用量的事务一起结算。

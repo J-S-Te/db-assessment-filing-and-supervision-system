@@ -28,14 +28,18 @@ type aiExecution struct {
 	revision, policy          int64
 	unit                      filingaudit.Unit
 	unitKey                   string
+	findings                  []Finding
 	force                     bool
 	lease                     time.Duration
 	summaryElapsed            time.Duration
 	checkpointRules           map[string]checkpointProgress
 	savedRuleProgress         bool
 	aiTimeoutsWithoutProgress int
-	modelStoreTimings         *[modelStoreOperationCount]modelStoreTiming
-	err                       error
+	attempt                   int
+	// authorized 表示本批次已在发起时确认过外部模型处理。
+	authorized        bool
+	modelStoreTimings *[modelStoreOperationCount]modelStoreTiming
+	err               error
 }
 
 type checkpointProgress struct {
@@ -106,7 +110,7 @@ func (run *aiExecution) Save(ctx context.Context, key string, result filingaudit
 			run.aiTimeoutsWithoutProgress = 0
 		}
 		slog.Info("备案预审保存进度", "jobId", run.job,
-			"checkpoint", key, "rules", len(result.Checks))
+			"checkpoint", key, "rules", len(result.Checks), "committedUnixMs", time.Now().UnixMilli())
 	} else {
 		slog.Warn("备案预审进度保存失败", "jobId", run.job, "checkpoint", key)
 	}
@@ -208,6 +212,16 @@ func (run *aiExecution) renewRequestLease(ctx context.Context) error {
 	return nil
 }
 
+// withModelObservations 用途 给同一领取中的请求关联模型用量和客户端名额观测。
+// 参数 ctx 为当前审核执行上下文。
+// 返回值 将实际归还的名额事件与本批物理调用关联的上下文。
+func (run *aiExecution) withModelObservations(ctx context.Context) context.Context {
+	ctx = filingaudit.WithUsageObserver(ctx, run.recordUsage)
+	return filingaudit.WithModelAdmissionObserver(ctx, func(event filingaudit.ModelAdmissionEvent) {
+		slog.Info("备案预审共享模型名额", "jobId", run.job, "attempt", run.attempt, "admission", event)
+	})
+}
+
 // recordUsage 用途 独立保存本次模型请求的计量结果，包括模型未返回用量的调用。
 // 参数 ctx 为请求上下文，usage 为供应商返回的计数及已归类的请求结果。
 // 返回值 无，写入失败记录运营日志。
@@ -226,8 +240,8 @@ func (run *aiExecution) saveProviderUsage(ctx context.Context, usage filingaudit
 		INSERT INTO filing_precheck_ai_usage
 		(filing_id,job_id,claim_token,stage,model,provider_request_id,outcome,usage_reported,cache_reported,
 		 prompt_tokens,prompt_cache_hit_tokens,prompt_cache_miss_tokens,completion_tokens,reasoning_tokens,
-		 duration_ms,http_status,finish_reason,validation_status,reasoning_effort,call_trace)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULLIF($16,0),$17,$18,$19,COALESCE($20::jsonb,'{}'::jsonb))
+		 duration_ms,http_status,finish_reason,validation_status,reasoning_effort,call_trace,call_content)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULLIF($16,0),$17,$18,$19,COALESCE($20::jsonb,'{}'::jsonb),$22)
 		RETURNING job_id)
 		UPDATE filing_prechecks SET ai_budget_tokens=ai_budget_tokens+$21
 		WHERE id=$2 AND $21::bigint<>0 AND EXISTS (SELECT 1 FROM recorded)`,
@@ -235,7 +249,7 @@ func (run *aiExecution) saveProviderUsage(ctx context.Context, usage filingaudit
 		usage.Reported, usage.CacheReported, usage.PromptTokens, usage.CacheHitTokens,
 		usage.CacheMissTokens, usage.CompletionTokens, usage.ReasoningTokens,
 		usage.DurationMS, usage.HTTPStatus, usage.FinishReason, usage.Validation,
-		usage.ReasoningEffort, usage.Trace, budgetDelta)
+		usage.ReasoningEffort, usage.Trace, budgetDelta, usage.Content)
 	run.noteModelStoreTime(modelUsageWrite, started)
 	if err != nil {
 		slog.Warn("备案预审模型用量暂时无法写入", "jobId", run.job,

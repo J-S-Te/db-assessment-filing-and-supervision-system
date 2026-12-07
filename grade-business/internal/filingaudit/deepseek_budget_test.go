@@ -116,7 +116,7 @@ func TestNarrowComparisonOutputBudget(t *testing.T) {
 			config.ReportMaxTokens = fixture.reportCap
 			model := newDeepSeek(config, "fixture-only")
 			file := reviewedDocument{doc: Document{Kind: report, FileName: "合成报告.docx"}}
-			wire, err := model.followupWire(file, scope, group.selectedRules(), Unit{}, nil, false,
+			wire, err := model.followupWire(t.Context(), file, scope, group.selectedRules(), Unit{}, nil, false,
 				[]byte(body), ComparingMaterials)
 			if err != nil {
 				t.Fatal(err)

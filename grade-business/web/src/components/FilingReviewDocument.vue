@@ -39,6 +39,8 @@ const layoutChoices = computed(() => documents.value.filter(document => document
   /\.docx?$/i.test(document.fileName)))
 const originalURL = computed(() => attachmentId.value ? attachmentURL(props.path, attachmentId.value) : '')
 const isPDF = computed(() => /\.pdf$/i.test(props.attachment?.fileName ?? ''))
+const evidencePage = computed(() => isPDF.value && props.target?.attachment.id === attachmentId.value
+  ? props.target.page : undefined)
 const layoutURL = computed(() => {
   const attachment = props.attachment
   if (!attachment) return ''
@@ -152,6 +154,8 @@ async function revealAnchor() {
     const offset = anchor.getBoundingClientRect().top - viewport.getBoundingClientRect().top
     viewport.scrollTop += offset - viewport.clientHeight / 3
     if (matchMedia('(max-width: 860px)').matches) anchor.scrollIntoView({ block: 'nearest' })
+  } else if (viewport && props.target?.reviewRange && !props.target.paragraph && !props.target.page) {
+    viewport.scrollTop = 0
   }
   emit('geometry')
 }
@@ -177,6 +181,11 @@ watch(layoutURL, () => {
   pageCount.value = 0
   layoutFailure.value = false
 })
+watch([layoutURL, () => props.target], () => {
+  const requestedPage = evidencePage.value
+  if (requestedPage && (!pageCount.value || requestedPage <= pageCount.value)) page.value = requestedPage
+  else if (isPDF.value && props.target?.reviewRange && !requestedPage) page.value = 1
+}, { immediate: true })
 watch(textURL, () => void read(), { immediate: true })
 watch(activeWordLayout, keepWordLayout, { immediate: true })
 watch([() => props.target, documents, showLayout], () => void revealAnchor(), { flush: 'post' })
@@ -222,6 +231,9 @@ onBeforeUnmount(() => {
     </div>
     <div ref="paper" class="word-review-scroll" :class="{ 'word-review-scroll-docx': showLayout && !isPDF }"
       data-review-scroll data-review-preview tabindex="0" aria-label="材料预览">
+      <p v-if="target?.reviewRange && !target.paragraph && !target.page" class="muted" role="status">
+        已打开待核原件，具体位置请结合材料确认。
+      </p>
       <div v-if="member" class="member-path muted">
         <span>归档成员 · {{ member }}</span>
         <button type="button" class="text-action" @click="emit('selectAttachment', attachmentId)">查看整个材料包</button>
@@ -232,12 +244,18 @@ onBeforeUnmount(() => {
           <span aria-live="polite">第 {{ page }} / {{ pageCount }} 页</span>
           <button type="button" class="button neutral small" :disabled="page >= pageCount" @click="page++">下一页</button>
         </div>
+        <p v-if="evidencePage && pageCount" class="muted" role="status">
+          {{ evidencePage > pageCount ? '依据所指页码超出当前原件范围，请核对原件。'
+            : target?.reviewRange ? `复核范围位于第 ${evidencePage} 页。`
+              : `依据位于第 ${evidencePage} 页，可结合右侧摘录核对。` }}
+        </p>
         <PdfPageCanvasViewer :key="layoutURL" :url="layoutURL" :page="page" :zoom="0" :rotation="0"
           @update:page="page = $event" @update:total="pageCount = $event" @failed="layoutFailure = true" />
       </template>
       <div v-for="url in wordLayouts" v-show="url === activeWordLayout" :key="url">
         <FilingWordOriginal :url="url" :active="url === activeWordLayout"
           :citation="url === activeWordLayout ? layoutCitation : undefined"
+          :review-at-start="Boolean(target?.reviewRange && !target.paragraph)"
           @located="onWordLocated" @geometry="emit('geometry')" @failed="onWordFailed(url)" />
       </div>
       <p v-if="layoutFailure && format === 'layout'" class="muted" role="status">

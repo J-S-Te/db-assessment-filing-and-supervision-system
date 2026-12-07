@@ -23,23 +23,32 @@ func newWordEvidenceIndex(docs []Document) wordEvidenceIndex {
 		}
 		locations := make(map[string]WordEvidenceAnchor, len(doc.Lines))
 		for _, line := range doc.Lines {
-			match := originalWordParagraph.FindStringSubmatch(line.Location)
-			if match == nil {
-				continue
+			if anchor := originalWordAnchor(line); anchor.Paragraph > 0 {
+				locations[line.Location] = anchor
 			}
-			paragraph, err := strconv.Atoi(match[1])
-			if err != nil {
-				continue
-			}
-			anchor := WordEvidenceAnchor{Paragraph: paragraph}
-			if cell := line.Structure; cell != nil {
-				anchor.Table, anchor.Row, anchor.Column = cell.Table, cell.Row, cell.Column
-			}
-			locations[line.Location] = anchor
 		}
 		index[doc.materialKey()] = locations
 	}
 	return index
+}
+
+// originalWordAnchor 用途 从真实 Word 段落生成复核向导所用的原件坐标。
+// 参数 line 为从本件 Word 原件读取的段落及可用表格结构。
+// 返回值 实际段落与单元格坐标，无有效段号时为空。
+func originalWordAnchor(line Line) WordEvidenceAnchor {
+	match := originalWordParagraph.FindStringSubmatch(line.Location)
+	if match == nil {
+		return WordEvidenceAnchor{}
+	}
+	paragraph, err := strconv.Atoi(match[1])
+	if err != nil {
+		return WordEvidenceAnchor{}
+	}
+	anchor := WordEvidenceAnchor{Paragraph: paragraph}
+	if cell := line.Structure; cell != nil {
+		anchor.Table, anchor.Row, anchor.Column = cell.Table, cell.Row, cell.Column
+	}
+	return anchor
 }
 
 // anchor 用途 为发布的真实依据绑定结构坐标，保留原定位和裁切摘要。
@@ -64,6 +73,7 @@ func (index wordEvidenceIndex) anchor(refs []Evidence) []Evidence {
 // 返回值 无。模型请求、续审检查点和人工使用的问题身份不依赖展示坐标。
 func AttachWordEvidenceAnchors(docs []Document, checks []Result, coverage *Coverage, issues []Issue) {
 	index := newWordEvidenceIndex(docs)
+	AttachIssueReviewLocations(docs, issues, nil)
 	for i := range checks {
 		check := &checks[i]
 		check.Evidence = index.anchor(check.Evidence)
@@ -80,6 +90,11 @@ func AttachWordEvidenceAnchors(docs []Document, checks []Result, coverage *Cover
 	}
 	for i := range issues {
 		issues[i].Evidence = index.anchor(issues[i].Evidence)
+		issue := &issues[i]
+		for j := range issue.ReviewLocations {
+			ref := &issue.ReviewLocations[j].Evidence
+			*ref = index.anchor([]Evidence{*ref})[0]
+		}
 	}
 	if coverage != nil {
 		for i := range coverage.Subchecks {

@@ -2,6 +2,7 @@ package filingaudit
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -102,14 +103,20 @@ func TestInvalidTopologyResponseFallsBackToApprovedOCR(t *testing.T) {
 			store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
 			progress := func(string) error { return nil }
 			observations, state, err := model.observeImages(t.Context(), doc, []Image{image}, store, progress)
-			if err != nil || ocrCalls.Load() != 1 {
+			if ocrCalls.Load() != 1 {
 				t.Fatalf("两次图像格式错误后应补读原图一次，OCR %d，错误 %v", ocrCalls.Load(), err)
 			}
 			if scenario.labels == "" {
-				if state != topologyFailed || len(observations) != 0 || attempts.Load() != 2 || len(store.results) != 0 {
-					t.Fatalf("补读无文字时应保留失败，不发起定焦或保存图像结论：%s，%+v", state, observations)
+				var gaps *imageObservationGaps
+				if state != topologyFailed || len(observations) != 0 || attempts.Load() != 2 ||
+					len(store.results) != 0 || !errors.As(err, &gaps) || len(gaps.failures) != 1 ||
+					!errors.Is(gaps.failures[0].reason, modelInvalid) || gaps.failures[0].location != image.Location {
+					t.Fatalf("补读无文字时保留该图的技术缺项：%s，%+v，%v", state, observations, err)
 				}
 				return
+			}
+			if err != nil {
+				t.Fatalf("保留了可复查的 OCR 线索，应按局部可读处理：%v", err)
 			}
 			if attempts.Load() != 3 || len(store.results) != 1 {
 				t.Fatalf("有 OCR 线索后只补一次视觉并保存人工线索：视觉 %d，缓存 %d", attempts.Load(), len(store.results))
@@ -129,5 +136,48 @@ func TestInvalidTopologyResponseFallsBackToApprovedOCR(t *testing.T) {
 				t.Fatalf("再次领取应复用待核线索，保持人工，且不重发模型：%s，%+v，%v", resumeState, resumed, err)
 			}
 		})
+	}
+}
+
+// TestUnreadableVisualReceiptIsReused 用途 验证有效的不可读回执与响应失败分开，且跨续审复用原图观察。
+// 参数 t 提供回环模型和合成图像。
+// 返回值 无。
+func TestUnreadableVisualReceiptIsReused(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch calls.Load() {
+		case 1:
+			_, _ = fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`,
+				`{"status":"unreadable","value":""}`)
+		case 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			_, _ = fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`,
+				`{"status":"observed","value":"可见系统图例"}`)
+		}
+	}))
+	t.Cleanup(server.Close)
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	model.endpoint = server.URL
+	doc := Document{Kind: report, AttachmentID: "approved-report", FileName: "合成报告.docx"}
+	images := []Image{
+		{Approved: true, RuleID: "assets", Location: "第 2 段 · 合成图一", MIME: "image/png", Data: []byte("first")},
+		{Approved: true, RuleID: "assets", Location: "第 3 段 · 合成图二", MIME: "image/png", Data: []byte("second")},
+	}
+	store := memoryReviewCheckpoints{results: map[string]BatchResult{}}
+	progress := func(string) error { return nil }
+
+	first, _, err := model.observeImages(t.Context(), doc, images, store, progress)
+	batch := BatchResult{}
+	cause := recordImageObservationGaps(&batch, doc, err)
+	if len(first) != 0 || cause != nil || !IsRetryableReviewGap(batch.RecoverableReviewGap()) ||
+		batch.Coverage == nil || len(batch.Coverage.Gaps) != 1 ||
+		batch.Coverage.Gaps[0].Location != images[1].Location {
+		t.Fatalf("仅第二张图的服务故障应进入补审：%+v，%+v，%v", first, batch, err)
+	}
+	second, _, err := model.observeImages(t.Context(), doc, images, store, progress)
+	if err != nil || calls.Load() != 3 || len(second) != 1 || second[0].Ref.Location != images[1].Location {
+		t.Fatalf("续审应复用第一张的不可读回执，仅请求第二张：调用 %d，%+v，%v", calls.Load(), second, err)
 	}
 }

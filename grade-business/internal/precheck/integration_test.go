@@ -29,7 +29,7 @@ func TestResumeProgressKeepsMaterialScope(t *testing.T) {
 	service := New(pool, func(context.Context, string) (Snapshot, error) {
 		return Snapshot{Revision: 1}, nil
 	})
-	job, err := service.Start(ctx, filing)
+	job, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,11 +74,11 @@ func TestStoredJobRevision(t *testing.T) {
 		}
 		return Snapshot{Revision: revision}, nil
 	})
-	first, err := service.Start(t.Context(), filing)
+	first, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
 	}
-	repeated, err := service.Start(t.Context(), filing)
+	repeated, err := startAuthorized(t, service, filing)
 	if err != nil || repeated.ID != first.ID || repeated.Status != "queued" {
 		t.Fatalf("unexpected duplicate %+v %v", repeated, err)
 	}
@@ -99,7 +99,7 @@ func TestStoredJobRevision(t *testing.T) {
 	if err != nil || !previous.Stale {
 		t.Fatalf("policy update did not expire the old job: %+v %v", previous, err)
 	}
-	updated, err := service.Start(t.Context(), filing)
+	updated, err := startAuthorized(t, service, filing)
 	if err != nil || updated.ID == first.ID || updated.Stale {
 		t.Fatalf("policy update did not create a new job: %+v %v", updated, err)
 	}
@@ -134,7 +134,7 @@ func TestPrecheckSkipsDisabledPolicyRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := service.Start(t.Context(), filing)
+	first, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestPrecheckSkipsDisabledPolicyRule(t *testing.T) {
 	if err != nil || !previous.Stale || len(previous.Findings) != 3 {
 		t.Fatalf("历史结果未保留原规则快照：%+v，%v", previous, err)
 	}
-	updated, err := service.Start(t.Context(), filing)
+	updated, err := startAuthorized(t, service, filing)
 	if err != nil || updated.ID == first.ID {
 		t.Fatalf("关闭规则后未创建新任务：%+v，%v", updated, err)
 	}
@@ -171,7 +171,7 @@ func TestRecommendationReadsStoredAndArchivedIssues(t *testing.T) {
 	service := New(pool, func(context.Context, string) (Snapshot, error) {
 		return Snapshot{Revision: 1}, nil
 	})
-	first, err := service.Start(t.Context(), filing)
+	first, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestRecommendationReadsStoredAndArchivedIssues(t *testing.T) {
 			t.Fatalf("%s批次未保留原逐条问题标识：%+v", stage, recommendation)
 		}
 		if stage == "当前" {
-			next, err := service.Start(t.Context(), filing)
+			next, err := startAuthorized(t, service, filing)
 			if err != nil || next.ID == first.ID {
 				t.Fatalf("未创建新批次并归档旧批次：%+v，%v", next, err)
 			}
@@ -243,7 +243,7 @@ func TestRecommendationDistinguishesLegacyAndEmptyIssueSnapshots(t *testing.T) {
 	service := New(pool, func(context.Context, string) (Snapshot, error) {
 		return Snapshot{Revision: 1}, nil
 	})
-	job, err := service.Start(t.Context(), filing)
+	job, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
 	}

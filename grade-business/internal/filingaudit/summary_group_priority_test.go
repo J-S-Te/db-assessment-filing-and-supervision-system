@@ -29,7 +29,7 @@ func TestGroupedSummaryStartsMaxProtectionInFirstPair(t *testing.T) {
 		Text: "采用公有云服务，已填写服务商名称。"},
 		Ref: Evidence{AttachmentID: "form", Location: "第 21 段"}}
 	sources := []preparedSource{grade, certificate}
-	first := make(chan string, maxConcurrentModelRequests)
+	first := make(chan string, maxConcurrentSummaryGroups)
 	release := make(chan struct{})
 	var unblock sync.Once
 	resume := func() { unblock.Do(func() { close(release) }) }
@@ -57,8 +57,8 @@ func TestGroupedSummaryStartsMaxProtectionInFirstPair(t *testing.T) {
 		completed <- outcome{checks, err}
 	}()
 
-	early := make([]string, 0, maxConcurrentModelRequests)
-	for range maxConcurrentModelRequests {
+	early := make([]string, 0, maxConcurrentSummaryGroups)
+	for range maxConcurrentSummaryGroups {
 		select {
 		case group := <-first:
 			early = append(early, group)
@@ -103,7 +103,7 @@ func servePrioritizedSummaryFixture(t *testing.T, w http.ResponseWriter, r *http
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if calls.Add(1) <= maxConcurrentModelRequests {
+	if calls.Add(1) <= maxConcurrentSummaryGroups {
 		first <- input.Group
 		select {
 		case <-release:

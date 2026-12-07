@@ -130,7 +130,10 @@ func readFilingEvidence(ctx context.Context, docs []filingaudit.Document, origin
 				return filingaudit.Image{}, false
 			}
 			return readFilingApprovedRegion(ctx, source, size, region, docs[target.index], &target)
-		}, func(_ filingaudit.VisionRegion, image filingaudit.Image, ok bool) {
+		}, func(region filingaudit.VisionRegion, image filingaudit.Image, ok bool) {
+			if !ok && target.reason == "" && region.OCROriginalImage && region.Crop == (filingaudit.VisionRect{}) {
+				target.reason = "批准用于 OCR 的原图无法核实为当前报告的可用拓扑图"
+			}
 			recordFilingApprovedRegion(docs, target, image, ok)
 		})
 }

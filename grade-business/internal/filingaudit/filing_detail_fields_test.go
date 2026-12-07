@@ -21,8 +21,8 @@ func TestFilingDetailFieldsKeepMarkedAndFilledValues(t *testing.T) {
 	markup.WriteString(`</w:tbl><w:p><w:r><w:t>表六（1/1）数据摸底调查表</w:t></w:r></w:p><w:tbl>`)
 	writeObjectFieldRows(&markup, [][]string{
 		{"04数据安全责任部门", "合成信息中心", "05数据安全负责人", "合成负责人"},
-		{"10单位间数据流转情况", "数据来源单位1____外部单位：合成来源机构___ 数据来源单位2 ____"},
-		{"", "数据流出单位1__合成接收机构（本单位以外）__ 数据流出单位2___（可根据实际情况添加）"},
+		{"10单位间数据流转情况", "数据来源单位1____本单位内部部门：合成来源机构___ 数据来源单位2 ____"},
+		{"", "数据流出单位1__合成接收机构（本单位内部）__ 数据流出单位2___（可根据实际情况添加）"},
 		{"11与其他数据处理者的交互情况", "□1对外提供给___ □2委托___处理 □3与___共同处理 ☑4无交互"},
 	})
 	markup.WriteString(`</w:tbl></w:body></w:document>`)
@@ -31,7 +31,7 @@ func TestFilingDetailFieldsKeepMarkedAndFilledValues(t *testing.T) {
 	facts := filingDetailFacts(doc)
 	for field, want := range map[string][]string{
 		filingInterconnectionField:     {"☑3与本单位其他系统连接（合成系统）"},
-		filingInternalFlowField:        {"数据来源单位 外部单位：合成来源机构", "数据流出单位 合成接收机构（本单位以外）"},
+		filingInternalFlowField:        {"数据来源单位 本单位内部部门：合成来源机构", "数据流出单位 合成接收机构（本单位内部）"},
 		filingExternalInteractionField: {"☑4无交互"},
 		filingDataDepartmentField:      {"合成信息中心"}, filingDataOfficerField: {"合成负责人"},
 	} {

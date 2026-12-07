@@ -35,7 +35,7 @@ func (s *Service) materialsInScope(ctx context.Context, kind, id, institution st
 		return MaterialSnapshot{}, ErrNotFound
 	}
 	rows, err := s.db.Query(ctx, `
-		SELECT c.material_revision,a.id::text,a.kind,a.file_name,a.size_bytes,a.uploaded_at,
+		SELECT c.material_revision,a.id::text,a.kind,a.file_name,a.size_bytes,a.uploaded_at,a.upload_digest,
 		  c.operator_origin AND a.id IS NOT NULL AND `+currentFilingDocumentSQL+`
 		FROM business_cases c LEFT JOIN business_cases f ON f.id=c.filing_id
 		LEFT JOIN case_attachments a ON c.id=a.case_id AND a.superseded_at IS NULL
@@ -60,17 +60,17 @@ func readMaterials(rows pgx.Rows, kind string) (MaterialSnapshot, error) {
 	out := MaterialSnapshot{Attachments: []Attachment{}}
 	found, directDocument := false, false
 	for rows.Next() {
-		var id, materialKind, name *string
+		var id, materialKind, name, digest *string
 		var size *int64
 		var uploaded *time.Time
 		var currentDocument bool
-		if err := rows.Scan(&out.Revision, &id, &materialKind, &name, &size, &uploaded, &currentDocument); err != nil {
+		if err := rows.Scan(&out.Revision, &id, &materialKind, &name, &size, &uploaded, &digest, &currentDocument); err != nil {
 			return MaterialSnapshot{}, err
 		}
 		found = true
 		directDocument = directDocument || currentDocument
 		if id != nil {
-			item := Attachment{ID: *id, Kind: *materialKind, FileName: *name, Size: *size, UploadedAt: *uploaded}
+			item := Attachment{ID: *id, Kind: *materialKind, FileName: *name, Size: *size, UploadedAt: *uploaded, Digest: digestValue(digest)}
 			item.CoversKinds = packageCoverage(item.Kind)
 			out.Attachments = append(out.Attachments, item)
 		}
@@ -87,6 +87,16 @@ func readMaterials(rows pgx.Rows, kind string) (MaterialSnapshot, error) {
 		out.RequiredMaterials = filingpolicy.InitialKinds()
 	}
 	return out, nil
+}
+
+// digestValue 用途 把可空的上传摘要转成空字符串，避免上层区分 nil 与空值。
+// 参数 digest 为附件行的 upload_digest 列。
+// 返回值 摘要文本；列为空时返回空字符串。
+func digestValue(digest *string) string {
+	if digest == nil {
+		return ""
+	}
+	return *digest
 }
 
 // insertAttachment 用途为登记已校验的材料并原子替换同类申报端备案附件。

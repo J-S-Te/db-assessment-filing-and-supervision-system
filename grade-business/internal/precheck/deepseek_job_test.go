@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -60,7 +61,7 @@ func TestPrecheckReportsRunningProgress(t *testing.T) {
 		profile: "deepseek-high",
 		observe: func() { assertProgressStage(t, service, id, "running", "deepseek") },
 	})
-	if _, err := service.Start(t.Context(), id); err != nil {
+	if _, err := startAuthorized(t, service, id); err != nil {
 		t.Fatal(err)
 	}
 	assertProgressStage(t, service, id, "queued", "")
@@ -95,7 +96,7 @@ func assertProgressStage(t *testing.T, service *Service, id, status, stage strin
 	}
 }
 
-// TestDeepSeekJobProfileAndRetry 核对失败回退、独立重审和历史结果保留。
+// TestDeepSeekJobProfileAndRetry 用途 核对模型失败时登记缺项、独立重审和历史结果保留。
 // 参数 t 提供显式隔离的 PostgreSQL 和任务上下文。
 // 返回值 无。
 func TestDeepSeekJobProfileAndRetry(t *testing.T) {
@@ -115,9 +116,15 @@ func TestDeepSeekJobProfileAndRetry(t *testing.T) {
 	if err != nil || !previous.Stale {
 		t.Fatalf("启用 DeepSeek 后仍复用了原本地结果: %v", err)
 	}
-	fallback := assertQueuedResult(t, service, id, "local_rules")
-	if fallback.Failure != "" || fallback.Fallback == "" || fallback.ID == local.ID || model.count != 1 {
-		t.Fatal("模型网络失败后未在新批次完成规则审核并保留原因")
+	fallback := assertQueuedResult(t, service, id, "deepseek")
+	if fallback.Failure != "" || fallback.Fallback == "" || fallback.ID == local.ID ||
+		model.count != 1 || fallback.Coverage == nil ||
+		!slices.ContainsFunc(fallback.Coverage.RuleExecutions, func(receipt filingaudit.RuleExecution) bool {
+			return receipt.RuleID == "seals" && receipt.Status == "execution_failed"
+		}) || slices.ContainsFunc(fallback.Checks, func(check filingaudit.Result) bool {
+		return check.RuleID == "seals" && check.Status == "fail"
+	}) || fallback.StageDurationsMS["fallback"] != 0 {
+		t.Fatalf("模型失败应登记签章规则技术缺项，不运行本地缺陷兜底：%+v", fallback)
 	}
 	model.fail = false
 	finished := assertQueuedResult(t, service, id, "deepseek")
@@ -126,7 +133,7 @@ func TestDeepSeekJobProfileAndRetry(t *testing.T) {
 		t.Fatalf("最新批次未保留独立的模型结果: %v", err)
 	}
 	history, err := service.Get(t.Context(), id, fallback.ID)
-	if err != nil || history.Fallback != fallback.Fallback || history.Source != "local_rules" {
+	if err != nil || history.Fallback != fallback.Fallback || history.Source != "deepseek" {
 		t.Fatalf("新审核覆盖了失败回退批次: %v", err)
 	}
 	model.profile = "deepseek-max"
@@ -141,7 +148,7 @@ func TestDeepSeekJobProfileAndRetry(t *testing.T) {
 // 返回值 已持久化的完成任务。
 func assertQueuedResult(t *testing.T, service *Service, id, source string) Job {
 	t.Helper()
-	job, err := service.Start(t.Context(), id)
+	job, err := startAuthorized(t, service, id)
 	if err != nil || job.Status != "queued" {
 		t.Fatalf("应排队处理得到 %s，错误 %v", job.Status, err)
 	}

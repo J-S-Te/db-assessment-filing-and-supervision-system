@@ -43,6 +43,10 @@ func reconcileFilingResult(result Result, adjustments []filingAdjustment) Result
 		case "pending", "compare":
 			pending = true
 			label = "【待核实】"
+			if result.RuleID == carriedDataRuleID && isCarriedDataPairField(finding.Field) &&
+				len(finding.Evidence) != 0 {
+				result.findings = mergeReviewFindings(result.findings, []reviewFinding{finding})
+			}
 		}
 		corrected = append(corrected, label+finding.Text)
 		if finding.Field == filingObjectField || finding.Field == reportConclusionNameField {
@@ -93,21 +97,23 @@ func deduplicateAuditLines(lines []string) []string {
 // 参数 results、sources 为已合并的审核结论及本备案的可定位证据。
 // 返回值 无，确认的缺陷和各自出处随核对结果保留。
 func finalizeFilingResults(results []Result, sources []preparedSource) {
-	index := make(map[string]preparedSource, len(sources))
-	for _, source := range sources {
-		index[source.Prompt.ID] = source
-	}
+	index := indexPreparedSources(sources)
 	for i, result := range results {
 		var changes []filingAdjustment
 		var findings []reviewFinding
 		for _, finding := range result.findings {
+			if finding.ForRule != "" {
+				findings = append(findings, finding)
+				continue
+			}
 			if finding.Source != "local_rules" {
 				if verified, ok := scopedFilingFinding(result.RuleID, finding, index); ok {
 					changes = append(changes, filingAdjustment{finding.Text, verified})
 					finding = verified
 				}
 			}
-			if finding.Kind != "checked" || result.RuleID == "assets" && topologyCheckedFinding(finding) ||
+			if finding.Kind != "checked" || finding.Source == subsystemRowReviewSource ||
+				result.RuleID == "assets" && topologyCheckedFinding(finding) ||
 				result.RuleID == "classification_date" && verifiedCrossDateFinding(finding) {
 				findings = append(findings, finding)
 			}
@@ -121,6 +127,8 @@ func finalizeFilingResults(results []Result, sources []preparedSource) {
 		result.Message = strings.Join(deduplicateAuditLines(protectionMessageLines(result.Message)), "\n")
 		results[i] = guardFilingCertificateStatus(guardUnusedBigData(result, index), index)
 	}
+	PublishRoutedAuditFacts(results)
+	guardCertificateAdoptionConflicts(results, index)
 }
 
 // filingAdjustmentMatches 用途 确定旧式结论行与格式化字段判断是否属于同一问题。
@@ -147,8 +155,20 @@ func unstructuredFilingAdjustments(result Result, index map[string]preparedSourc
 		if outdatedAuditReviewClaim(result.RuleID, "", line, false) {
 			continue
 		}
+		if result.RuleID == carriedDataRuleID {
+			if adjustment, handled := unstructuredCarriedDataPair(result, line, index); handled {
+				if adjustment.finding.Kind != "" {
+					changes = append(changes, adjustment)
+				}
+				continue
+			}
+		}
 		field := reviewFilingField(result.RuleID, line)
-		alwaysVerify := field == filingCoverDatesField || field == "district_code" ||
+		materialField := materialChecklistField(line)
+		if materialField != "" && result.Status == "fail" {
+			field = materialField
+		}
+		alwaysVerify := materialField != "" || field == filingCoverDatesField || field == "district_code" ||
 			field == filingDataCaptionField || field == "cloud_certificate_content" || result.RuleID == filingObjectField ||
 			field == reportConclusionNameField || field == interconnectionConsistencyField ||
 			len(filingDetailReviewFields(result.RuleID, line)) > 0

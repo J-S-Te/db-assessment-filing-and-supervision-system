@@ -2,6 +2,7 @@ package filingaudit
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -58,17 +59,33 @@ func TestCombinedMaterialCoverageTracksBothScopes(t *testing.T) {
 		checks = append(checks, Result{RuleID: rule.ID, Status: "manual", Message: "字段缺少原件依据"})
 	}
 	got := AuditCoverage(docs, batch, checks, true)
-	if got.Status != "partial" || len(got.Gaps) != 1 || got.Gaps[0].Reason != "定级报告审核失败" ||
-		got.Gaps[0].ScopeID != report {
-		t.Fatalf("应准确记录失败的报告范围，实际为 %+v", got)
+	var formGaps, reportGaps []CoverageGap
+	for _, gap := range got.Gaps {
+		switch gap.ScopeID {
+		case form:
+			formGaps = append(formGaps, gap)
+		case report:
+			reportGaps = append(reportGaps, gap)
+		default:
+			t.Fatalf("合订材料缺口应有明确归属，实际为 %+v", gap)
+		}
+	}
+	if got.Status != "partial" || len(formGaps) != 6 || len(reportGaps) != 1 ||
+		reportGaps[0].Reason != "定级报告审核失败" {
+		t.Fatalf("应分别记录缺少原格的备案表和执行失败的报告，实际为 %+v", got)
 	}
 	issues := AuditIssues(nil, got)
-	if len(issues) != 1 || len(issues[0].Evidence) != 1 || issues[0].Evidence[0].ScopeID != report {
-		t.Fatalf("逐条复核应保留同一覆盖缺口的原件范围，实际为 %+v", issues)
+	reportIssues := slices.DeleteFunc(issues, func(issue Issue) bool {
+		return len(issue.Evidence) != 1 || issue.Evidence[0].ScopeID != report
+	})
+	if len(reportIssues) != 1 {
+		t.Fatalf("逐条复核应保留报告覆盖缺口的原件范围，实际为 %+v", issues)
 	}
 	docs[1].UnreadableReason = "另有一段正文待识别"
 	got = AuditCoverage(docs, batch, checks, true)
-	if len(got.Gaps) != 2 || got.Gaps[1].Reason != "定级报告审核失败" {
+	if len(got.Gaps) != 8 || !slices.ContainsFunc(got.Gaps, func(gap CoverageGap) bool {
+		return gap.ScopeID == report && gap.Reason == "定级报告审核失败"
+	}) {
 		t.Fatalf("归属不明与已确认范围执行失败应各自记录，实际为 %+v", got)
 	}
 }

@@ -29,7 +29,7 @@ func filingDetailReviewFields(rule, line string) []string {
 			fields = append(fields, filingInterconnectionField)
 		}
 	case "carried_data":
-		if containsOne(text, []string{"单位间数据流转", "外部单位数据流转", "表六10"}) {
+		if containsOne(text, []string{"单位间数据流转", "本单位内部数据流转", "表六10"}) {
 			fields = append(fields, filingInternalFlowField)
 		}
 		if containsOne(text, []string{"其他数据处理者", "外部数据处理者", "外部单位栏", "表六11"}) {
@@ -37,6 +37,9 @@ func filingDetailReviewFields(rule, line string) []string {
 		}
 		if containsOne(text, []string{"数据管理责任", "数据安全责任部门", "数据安全负责人", "表六04", "表六05"}) {
 			fields = append(fields, filingDataDepartmentField, filingDataOfficerField)
+		}
+		if containsOne(text, []string{"个人信息涉及", "个人信息勾选", "表六06"}) {
+			fields = append(fields, filingPersonalInfoField)
 		}
 	}
 	return fields
@@ -88,6 +91,12 @@ func verifyFilingDetailFact(rule string, finding reviewFinding, index map[string
 	facts := filingDetailFacts(doc)
 	var notes, missing []string
 	var outcome evaluation
+	if slices.Contains(fields, filingPersonalInfoField) {
+		for _, item := range filingPersonalInfoSelection(doc, table) {
+			outcome.addEvidence(item.source)
+			notes = append(notes, "表六 06 个人信息涉及情况实填为「"+item.text+"」")
+		}
+	}
 	for _, spec := range filingDetailLabels {
 		if !slices.Contains(fields, spec.field) {
 			continue

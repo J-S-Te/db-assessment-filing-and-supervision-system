@@ -77,7 +77,7 @@ func assertAssetDataFollowupScope(t *testing.T, id, stage string, want, omit []s
 	}))
 	defer server.Close()
 	model := &DeepSeek{endpoint: server.URL, config: DeepSeekConfig{Model: "fixture", MaxTokens: 16384},
-		client: server.Client(), slots: make(chan struct{}, 1)}
+		client: server.Client()}
 	rules := slices.DeleteFunc(Rules(), func(rule Rule) bool { return rule.ID != id })
 	var forms []reviewedDocument
 	if stage == ComparingMaterials {

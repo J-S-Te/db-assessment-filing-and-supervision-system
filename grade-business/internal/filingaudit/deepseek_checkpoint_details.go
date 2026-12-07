@@ -8,13 +8,14 @@ type checkpointBatch struct {
 	checkpointPublicBatch
 	Details       map[string][]reviewFinding `json:"details,omitempty"`
 	VisualRefocus topologyRefocusState       `json:"visualRefocus,omitempty"`
+	OCRText       string                     `json:"ocrText,omitempty"`
 }
 
 // MarshalJSON 用途 将审核摘要、逐条发现和单图定焦进度写入检查点。
 // 参数 无。
 // 返回值 可恢复发现的内部 JSON 及编码错误。
 func (batch BatchResult) MarshalJSON() ([]byte, error) {
-	stored := checkpointBatch{checkpointPublicBatch: checkpointPublicBatch(batch)}
+	stored := checkpointBatch{checkpointPublicBatch: checkpointPublicBatch(batch), OCRText: batch.ocrText}
 	if len(batch.Checks) == 1 {
 		stored.VisualRefocus = batch.Checks[0].visualRefocus
 	}
@@ -39,6 +40,7 @@ func (batch *BatchResult) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*batch = BatchResult(stored.checkpointPublicBatch)
+	batch.ocrText = stored.OCRText
 	if len(batch.Checks) == 1 {
 		batch.Checks[0].visualRefocus = stored.VisualRefocus
 	}

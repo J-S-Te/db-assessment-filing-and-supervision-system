@@ -29,10 +29,10 @@ func (review *passingReview) Assess(context.Context, []filingaudit.Document, fil
 	return result, nil
 }
 
-// TestLocalRulesOnlyFillUnverifiedModelChecks 用途 验证本地名录检查只补缺项，保留有据的模型结论。
+// TestModelGapsKeepVerifiedResultsWithoutLocalFallback 用途 验证模型缺项保留独立回执和已有结论，不触发整项本地正文兜底。
 // 参数 t 为测试上下文，材料、名录、模型结论均为合成数据。
 // 返回值 无。
-func TestLocalRulesOnlyFillUnverifiedModelChecks(t *testing.T) {
+func TestModelGapsKeepVerifiedResultsWithoutLocalFallback(t *testing.T) {
 	const credit = "统一社会信用代码：91330000000000000A"
 	const location = "第 1 段"
 	proof := filingaudit.Evidence{AttachmentID: "form", Location: location, Quote: credit}
@@ -43,10 +43,10 @@ func TestLocalRulesOnlyFillUnverifiedModelChecks(t *testing.T) {
 		pending      bool
 		wantStatus   string
 	}{
-		{name: "全量有证据时跳过本地检查", wantStatus: "pass"},
-		{name: "只补其他缺项时保留模型判断", missingRule: "classification_date", wantStatus: "pass"},
-		{name: "名录规则缺项时执行本地检查", missingRule: filingaudit.UnitInformationRuleID, wantStatus: "fail"},
-		{name: "只有图像位置不构成结论", missingRule: filingaudit.UnitInformationRuleID, locationOnly: true, wantStatus: "fail"},
+		{name: "全量有证据时保留原结论", wantStatus: "pass"},
+		{name: "独立缺项保留已有模型判断", missingRule: "classification_date", wantStatus: "pass"},
+		{name: "名录缺项保留技术待核", missingRule: filingaudit.UnitInformationRuleID, wantStatus: "manual"},
+		{name: "只有图像位置不构成结论", missingRule: filingaudit.UnitInformationRuleID, locationOnly: true, wantStatus: "manual"},
 		{name: "明确待核原因是有效模型结论", pending: true, wantStatus: "manual"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -90,12 +90,13 @@ func TestLocalRulesOnlyFillUnverifiedModelChecks(t *testing.T) {
 			}
 			wantedStages := []string{filingaudit.ReviewingMaterials}
 			if test.missingRule != "" {
-				wantedStages = append(wantedStages, "fallback")
 				if result.coverage == nil || result.coverage.Status != "partial" ||
 					!slices.ContainsFunc(result.coverage.Gaps, func(gap filingaudit.CoverageGap) bool {
 						return strings.HasPrefix(gap.Reason, "AI 未完成规则核验：")
-					}) {
-					t.Fatalf("本地补审后仍需记录未完成的 AI 规则：%+v", result.coverage)
+					}) || !slices.ContainsFunc(result.coverage.RuleExecutions, func(rule filingaudit.RuleExecution) bool {
+					return rule.RuleID == test.missingRule && rule.Status == "execution_failed"
+				}) {
+					t.Fatalf("应单独记录模型缺项及执行状态：%+v", result.coverage)
 				}
 			}
 			if !slices.Equal(stages, wantedStages) {
@@ -105,14 +106,14 @@ func TestLocalRulesOnlyFillUnverifiedModelChecks(t *testing.T) {
 	}
 }
 
-// TestUnverifiedModelPassTriggersLocalDirectoryCheck 用途 检查无证据的模型通过触发本地名录检查。
+// TestModelGapsPreserveIndependentDirectoryDefect 用途 验证代码独立发现的名录差异与 AI 技术缺项可以同时发布。
 // 参数 t 为合成备案材料和服务入口的测试上下文。
 // 返回值 无。
-func TestUnverifiedModelPassTriggersLocalDirectoryCheck(t *testing.T) {
+func TestModelGapsPreserveIndependentDirectoryDefect(t *testing.T) {
 	service := New(nil, func(context.Context, string) (Snapshot, error) {
 		return Snapshot{Revision: 1}, nil
 	}, func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
-		return []filingaudit.Document{{AttachmentID: "form", Kind: "filing_form",
+		return []filingaudit.Document{{AttachmentID: "form", FileName: "合成备案表.docx", Kind: "filing_form",
 				Lines: []filingaudit.Line{{Location: "第 1 段", Text: "统一社会信用代码：91330000000000000A"}}}},
 			filingaudit.Unit{Code: "91330000000000000B"}, nil
 	})
@@ -126,8 +127,13 @@ func TestUnverifiedModelPassTriggersLocalDirectoryCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.source != "local_rules" || !slices.Equal(stages, []string{filingaudit.ReviewingMaterials, "fallback"}) {
-		t.Fatalf("整批缺少有效模型结论时应走本地兜底：%s，%v", result.source, stages)
+	if result.source != "deepseek" || !slices.Equal(stages, []string{filingaudit.ReviewingMaterials}) {
+		t.Fatalf("模型结论无效仍应保留 AI 流程记录：%s，%v", result.source, stages)
+	}
+	if result.coverage == nil || !slices.ContainsFunc(result.coverage.RuleExecutions, func(rule filingaudit.RuleExecution) bool {
+		return rule.RuleID == filingaudit.UnitInformationRuleID && rule.Status == "execution_failed"
+	}) {
+		t.Fatalf("确定性缺陷不能提升 AI 执行完成度：%+v", result.coverage)
 	}
 	for _, check := range result.checks {
 		if check.RuleID != filingaudit.UnitInformationRuleID {
@@ -176,10 +182,19 @@ func TestModelPassCannotCoverLocalDateMismatch(t *testing.T) {
 	if err != nil || result.coverage == nil {
 		t.Fatalf("预审未发布核验结果：%+v，%v", result, err)
 	}
-	if len(result.coverage.Subchecks) != 4 {
-		t.Fatalf("预期三个日期和一个拓扑核验项：%+v", result.coverage.Subchecks)
+	var original []filingaudit.AuditSubcheck
+	var tableCount int
+	for _, check := range result.coverage.Subchecks {
+		if strings.HasPrefix(check.Key, "filing_table_") && strings.HasSuffix(check.Key, "_count") {
+			tableCount++
+		} else {
+			original = append(original, check)
+		}
 	}
-	table, classification, commission := result.coverage.Subchecks[0], result.coverage.Subchecks[1], result.coverage.Subchecks[2]
+	if len(original) != 4 || tableCount != 6 {
+		t.Fatalf("预期三项日期、一项拓扑和六项整表回执：%+v", result.coverage.Subchecks)
+	}
+	table, classification, commission := original[0], original[1], original[2]
 	if table.Status != "checked" || classification.Status != "issue_found" || commission.Status != "checked" {
 		t.Fatalf("三个日期口径应有各自的核验状态：%+v", result.coverage.Subchecks)
 	}

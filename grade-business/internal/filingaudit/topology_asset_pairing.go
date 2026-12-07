@@ -11,9 +11,9 @@ const topologyAssetComparisonPrompt = `
 【定级报告拓扑资产图文对照】
 ` + topologyAssetReviewRule + `
 在 items.assets.findings 按实际资产或图例明确标注的资产组逐项填写。code 用 R02，subject 填可辨的资产名称或双方共有的稳定编号，place 仅作图中位置。
-field 只使用 topology_asset_identity 和 topology_asset_count。报告引用限同一份报告的网络拓扑相关描述。
+资产名称、数量和位置分别用 topology_asset_identity、topology_asset_count 和 topology_asset_location。网络结构、互联和边界按结构化字段分别提交，各自引用同一份报告的原图观察及其网络拓扑相关描述。
 比对名称时，分别记录图和正文实填资产名。名称有差异时须引用双方共有的资产编号，并额外返回 diagramAssetName 和 descriptionAssetName，分别填写图和正文原文中的名称。
-数量逐项引用该资产名称或编号以及实际数量。写清图中与正文各多少。分区仅在需要辨别是否为同一设备组时用作上下文。
+数量逐项引用该资产名称或编号以及实际数量。写清图中与正文各多少。按已确认范围核对资产位置及分区，子项独立提交。
 双方同口径内容一致写 checked，有明确且可定位的差异写 defect。证据不足时逐项写 pending，并保留已核项目。
 `
 
@@ -26,15 +26,39 @@ func isTopologyAssetComparisonField(field string) bool {
 	return field == topologyAssetIdentityField || field == topologyAssetCountField
 }
 
-// topologyAssetTextSources 用途 为同一报告的图文核对保留可定位的 R02 设备描述。
+const topologyAssetPromptTextLimit = 6
+
+type topologyAssetParagraph struct {
+	location string
+	text     string
+}
+
+// topologyAssetTextSources 用途 为同一报告的图文核对准备有界的 R02 请求摘录。
 // 参数 doc 为来源报告，ordinal 为新证据编号的起点。
-// 返回值 分配独立编号的脱敏原文证据，优先保留明确的网络拓扑描述。
+// 返回值 最多六条优先引用的脱敏文本，完整原件核对另用报告段落索引。
 func topologyAssetTextSources(doc Document, ordinal int) []preparedSource {
+	paragraphs := topologyAssetParagraphs(doc)
+	var sources []preparedSource
+	for i, paragraph := range paragraphs[:min(len(paragraphs), topologyAssetPromptTextLimit)] {
+		source := aiSource(0, doc, paragraph.location)
+		source.Prompt.ID = "TS" + strconv.Itoa(ordinal+i+1)
+		source.Prompt.RuleID = "assets"
+		source.Prompt.Text = findingText(paragraph.text, 360)
+		source.Ref.Quote = source.Prompt.Text
+		sources = append(sources, source)
+	}
+	return sources
+}
+
+// topologyAssetParagraphs 用途 从完整报告识别可核实的 R02 拓扑设备正文。
+// 参数 doc 为带原文位置的定级报告。
+// 返回值 先列明确拓扑段落，再列其他 R02 资产段落，不受送审条数限制。
+func topologyAssetParagraphs(doc Document) []topologyAssetParagraph {
 	if doc.Kind != report {
 		return nil
 	}
-	sections := proofSourceSections(doc)
-	var specific, r02 []preparedSource
+	sections := proofSectionsFor(doc)
+	var specific, r02 []topologyAssetParagraph
 	inTopology := false
 	for i, text := range maskedLineTexts(doc.Lines) {
 		line := doc.Lines[i]
@@ -51,22 +75,14 @@ func topologyAssetTextSources(doc Document, ordinal int) []preparedSource {
 		if line.Location == "" || (!explicit && sections[i] != "02") || !topologyAssetNarrative(text) {
 			continue
 		}
-		// 续审和终审只需实际设备出处，避免重送整个报告。
-		source := aiSource(0, doc, line.Location)
-		source.Prompt.RuleID = "assets"
-		source.Prompt.Text = findingText(text, 360)
-		source.Ref.Quote = source.Prompt.Text
-		if explicit && len(specific) < 6 {
-			specific = append(specific, source)
-		} else if !explicit && len(r02) < 6 {
-			r02 = append(r02, source)
+		paragraph := topologyAssetParagraph{location: line.Location, text: text}
+		if explicit {
+			specific = append(specific, paragraph)
+		} else {
+			r02 = append(r02, paragraph)
 		}
 	}
-	sources := slices.Concat(specific, r02[:min(len(r02), 6-len(specific))])
-	for i := range sources {
-		sources[i].Prompt.ID = "TS" + strconv.Itoa(ordinal+i+1)
-	}
-	return sources
+	return slices.Concat(specific, r02)
 }
 
 var topologyAssetModel = regexp.MustCompile(
@@ -137,17 +153,38 @@ func pairedTopologyAssetEvidence(evidence []Evidence, subject string) []Evidence
 		}
 		return !topologyImageObservation(ref)
 	})
-	return topologyComparisonEvidence(refs)
+	paired := topologyComparisonEvidence(refs)
+	if !oneTopologyDiagram(paired) {
+		return nil
+	}
+	return paired
 }
 
-// guardTopologyAssetResult 用途 核对资产名称和数量引文，并忽略不属于本轮拓扑范围的判断。
+// oneTopologyDiagram 用途 限定单项资产对照引用同一份报告中的同一图源。
+// 参数 refs 为图文预配对的真实原件引用。
+// 返回值 只有一个明确拓扑图位置与区域时为真，重复的同图摘录可同时保留。
+func oneTopologyDiagram(refs []Evidence) bool {
+	var image Evidence
+	for _, ref := range refs {
+		if ref.Kind != "image" {
+			continue
+		}
+		if image.Location != "" && typedIssueAnchor(image) != typedIssueAnchor(ref) {
+			return false
+		}
+		image = ref
+	}
+	return image.Location != ""
+}
+
+// guardTopologyAssetResult 用途 核对资产名称、数量和本地规则要求的其他 R02 事项的原件引文。
 // 参数 item 为通用门禁验证过的规则结论和逐项引用。
 // 返回值 只发布证据可复核的图文结论和本规则的其他独立结论。
 func guardTopologyAssetResult(item Result) Result {
 	if item.RuleID != "assets" {
 		return item
 	}
-	item = restrictTopologyAssetScope(item)
+	item = verifyTopologyScopeFindings(item)
 	var adjustments []filingAdjustment
 	for i, finding := range item.findings {
 		if !isTopologyAssetComparisonField(finding.Field) ||
@@ -215,55 +252,97 @@ func verifyTopologyAssetName(finding reviewFinding, refs []Evidence) reviewFindi
 	return finding
 }
 
-// restrictTopologyAssetScope 用途 过滤模型沿用旧 R02-02 至 R02-07 范围的判断。
-// 参数 item 为待合并的被测对象资产规则结论。
-// 返回值 其余独立资产结论及其原有证据。
-func restrictTopologyAssetScope(item Result) Result {
-	previous := len(item.findings)
-	item.findings = slices.DeleteFunc(slices.Clone(item.findings), func(finding reviewFinding) bool {
-		if isTopologyAssetComparisonField(finding.Field) || finding.Code == "R02-08" {
-			return false
+// verifyTopologyScopeFindings 用途 核实本地规则要求的拓扑范围和报告正文发现。
+// 参数 item 为通用引文校验后的资产结论。
+// 返回值 保留有原文支持的结论，缺少必要依据时转为具体待核。
+func verifyTopologyScopeFindings(item Result) Result {
+	var adjustments []filingAdjustment
+	item.findings = slices.Clone(item.findings)
+	for i, finding := range item.findings {
+		if isTopologyAssetComparisonField(finding.Field) {
+			continue
 		}
-		if strings.HasPrefix(finding.Field, "topology_asset_") {
-			return true
+		valid, applies := topologyScopeEvidence(finding)
+		if !applies {
+			continue
 		}
-		return topologyScopeOutsideNamesAndCounts(finding.Text)
-	})
-	var retained []string
-	var removed bool
-	for _, line := range protectionMessageLines(item.Message) {
-		if topologyScopeOutsideNamesAndCounts(line) {
-			removed = true
-		} else {
-			retained = append(retained, line)
+		original := finding.Text
+		if !valid && finding.Kind != "pending" && finding.Kind != "compare" {
+			finding.Kind = "pending"
+			finding.Text = "图文或报告原文缺少本项可定位依据，待核：" + original
+			item.findings[i] = finding
 		}
+		adjustments = append(adjustments, filingAdjustment{original, finding})
 	}
-	if removed || previous != len(item.findings) {
-		item.Message = strings.Join(retained, "\n")
-		if item.Status == "fail" && !slices.ContainsFunc(item.findings, func(finding reviewFinding) bool {
-			return finding.Kind == "defect" || finding.Kind == "cross_defect"
-		}) && !slices.ContainsFunc(retained, func(line string) bool {
-			return containsOne(line, []string{"不一致", "不符", "缺少", "缺失", "有误", "矛盾"})
-		}) {
-			item.Status = "manual"
-		}
-		if item.Message == "" {
-			item.Message = "请核对拓扑图与网络拓扑描述中的资产名称和数量。"
-		}
-	}
-	return item
+	return reconcileFilingResult(item, adjustments)
 }
 
-// topologyScopeOutsideNamesAndCounts 用途 识别旧版资产规则额外要求的模型意见。
-// 参数 text 为单条模型说明。
-// 返回值 文本只涉及已移除的物理环境、网络结构、边界或安全措施范围时为真。
-func topologyScopeOutsideNamesAndCounts(text string) bool {
-	if containsOne(text, []string{"资产名称", "设备名称", "数量", "台数", "型号", "新技术"}) {
-		return false
+// topologyScopeEvidence 用途 判断 R02 新旧子项是否具备对应的报告正文或图文双证。
+// 参数 finding 为原件引用已经逐字校验的单条发现。
+// 返回值 证据是否完整，以及字段是否属于此处新增的 R02 核验范围。
+func topologyScopeEvidence(finding reviewFinding) (valid, applies bool) {
+	if finding.Code != "R02" {
+		return false, false
 	}
-	return containsOne(text, []string{"物理环境", "部署位置", "部署地点", "资产位置", "设备位置", "网络结构",
-		"网络性质", "网络边界", "定级范围", "安全措施", "防护措施", "网络分区", "区域归属", "所属区域",
-		"边界", "连线", "链路", "互联", "存储位置", "云部署"})
+	switch finding.Field {
+	case "topology_asset_location", "topology_network_structure", "topology_network_interconnection", "topology_network_boundary":
+		paired := pairedTopologyAssetEvidence(finding.Evidence, finding.Subject)
+		if finding.Kind == "defect" || finding.Kind == "cross_defect" {
+			return hasDistinctTopologyFacts(paired), true
+		}
+		return len(paired) > 0, true
+	case "report_physical_environment", "report_network_structure", "report_network_boundary",
+		"report_security_measures", "report_equipment_deployment":
+		return slices.ContainsFunc(finding.Evidence, func(ref Evidence) bool {
+			return ref.Kind == "" && ref.AttachmentID != "" &&
+				ref.Location != "" && strings.TrimSpace(ref.Quote) != ""
+		}), true
+	default:
+		return false, false
+	}
+}
+
+// hasDistinctTopologyFacts 用途 确认明确图文差异至少需要双方有不同实填叙述。
+// 参数 paired 为同一报告同一实际设备或区域的图文证据。
+// 返回值 任一侧缺失或双侧实际引文归一后相同均返回假。
+func hasDistinctTopologyFacts(paired []Evidence) bool {
+	for _, image := range paired {
+		if image.Kind != "image" {
+			continue
+		}
+		for _, written := range paired {
+			if written.Kind == "" && image.materialKey() == written.materialKey() &&
+				comparable(image.Quote) != comparable(written.Quote) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// topologyReportReferences 用途 排除备案表和其他类别原件对 R02 图文或正文的替代。
+// 参数 refs、citations、index 为已核对的引用、本项使用的模型引用与当前来源。
+// 返回值 仅保留可追溯到当前请求中定级报告的引用。
+func topologyReportReferences(refs []Evidence, citations []aiCitation, index map[string]preparedSource) []Evidence {
+	return slices.DeleteFunc(slices.Clone(refs), func(ref Evidence) bool {
+		return !slices.ContainsFunc(citations, func(citation aiCitation) bool {
+			source, ok := index[citation.SourceID]
+			return ok && source.Prompt.Category == report && source.Ref.materialKey() == ref.materialKey() &&
+				source.Ref.Location == ref.Location
+		})
+	})
+}
+
+// topologyScopedStatement 用途 区分已结构化的图文事项与无具体字段的整体结论。
+// 参数 findings、line 为已核对的发现和相关案语。
+// 返回值 案语对应已处理的 R02 事项时为真。
+func topologyScopedStatement(findings []reviewFinding, line string) bool {
+	return slices.ContainsFunc(findings, func(finding reviewFinding) bool {
+		_, applies := topologyScopeEvidence(finding)
+		return applies &&
+			(strings.Contains(line, strings.TrimRight(finding.Text, "。")) ||
+				strings.Contains(finding.Text, strings.TrimRight(line, "。")))
+	})
 }
 
 // reconcileTopologyAssetClaims 用途 用逐项图文证据代替未核验的设备比对概述。
@@ -277,7 +356,7 @@ func reconcileTopologyAssetClaims(item Result, adjustments []filingAdjustment) R
 			claimedCount = true
 			continue
 		}
-		if !protectionPendingLine(line) && strings.Contains(line, "拓扑") &&
+		if !protectionPendingLine(line) && !topologyScopedStatement(item.findings, line) && strings.Contains(line, "拓扑") &&
 			containsOne(line, []string{"正文", "图文", "描述"}) {
 			switch {
 			case containsOne(line, []string{"不一致", "不匹配", "不符", "冲突", "存在差异"}):

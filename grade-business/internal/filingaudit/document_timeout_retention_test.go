@@ -35,7 +35,7 @@ func TestDocumentDeadlineRetainsVerifiedGroup(t *testing.T) {
 		}
 		request, _ := readGroupFixture(t, raw)
 		switch request.RuleGroup {
-		case "identity":
+		case "identity", "assets_data", "filing_materials":
 			writeScopedFixture(w, request.Rules, false)
 		case "business":
 			writeDeadlineBusinessFixture(t, w, request, quote)

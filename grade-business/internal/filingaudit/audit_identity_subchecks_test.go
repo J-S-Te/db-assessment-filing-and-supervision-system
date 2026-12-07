@@ -96,6 +96,35 @@ func TestIdentityFieldPlanChecksDirectoryAndCheckboxes(t *testing.T) {
 	}
 }
 
+// TestLegacyAffiliationReadsOptionParagraphs 用途 验证旧版备案表跨段勾选的核验与原文定位。
+// 参数 t 为合成备案表与选项结果的测试上下文。
+// 返回值 无。
+func TestLegacyAffiliationReadsOptionParagraphs(t *testing.T) {
+	for _, sample := range []struct {
+		name, first, second, status string
+	}{
+		{"单选", "□1中央 □2省 √3地", "□4县 □9其他", "checked"},
+		{"漏选", "□1中央 □2省 □3地", "□4县 □9其他", "issue_found"},
+		{"多选", "□1中央 □2省 √3地", "✓4县 □9其他", "issue_found"},
+		{"标记不清", "□1中央 □2省 √3地", "4县 □9其他", "insufficient_evidence"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			doc := Document{Kind: form, AttachmentID: "synthetic-form", FileName: "合成备案表.doc",
+				Lines: wordLines([]string{"表一 单位基本情况", "11 隶属关系", sample.first,
+					sample.second, "12 单位类型", "√2政府机关 √4县"})}
+			plan := PlanAuditSubchecks([]Document{doc}, Unit{})
+			check := identityReceipt(t, plan, "filing_affiliation", sample.status)
+			want := []Evidence{
+				doc.evidenceAt("第 3 段", sample.first),
+				doc.evidenceAt("第 4 段", sample.second),
+			}
+			if !slices.Equal(check.Evidence, want) {
+				t.Fatalf("勾选核验应分别定位到选项原文：%+v", check.Evidence)
+			}
+		})
+	}
+}
+
 // TestIdentityNameReceiptUsesBothActualCells 用途 验证名称对照只从实际的表二与结论表取证。
 // 参数 t 为含同名、真实冲突和空结论格的测试上下文。
 // 返回值 无。
@@ -107,6 +136,8 @@ func TestIdentityNameReceiptUsesBothActualCells(t *testing.T) {
 	} {
 		formDoc := identityWordFixture(t, [][]string{{"01", "单位名称", "合成单位"}}, "合成系统")
 		reportDoc, _, cell := reportConclusionNameFixture(t, scenario.reportName)
+		reportDoc.Lines = append(reportDoc.Lines,
+			Line{Location: "第 100 段", Text: "定级对象编号：260001"})
 		docs := []Document{formDoc, reportDoc}
 		receipts := planIdentitySubchecks(docs, Unit{})
 		coverage := &Coverage{Subchecks: receipts}

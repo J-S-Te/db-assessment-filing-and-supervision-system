@@ -43,7 +43,7 @@ func TestWallClockSettlesAcrossReclaims(t *testing.T) {
 	service := New(pool, func(context.Context, string) (Snapshot, error) {
 		return Snapshot{Revision: 1}, nil
 	})
-	job, err := service.Start(ctx, filing)
+	job, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestWallClockSettlesAcrossReclaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstQueue := run.durations["queued"]
-	if err := service.scheduleTimedOutReview(ctx, &run.run, run.durations, false); err != nil {
+	if err := service.scheduleReviewContinuation(ctx, &run.run, run.durations, errResumeTimedOutReview); err != nil {
 		t.Fatal(err)
 	}
 	waiting, err := service.Get(ctx, filing, job.ID)
@@ -106,7 +106,7 @@ func TestWallClockSettlesAcrossReclaims(t *testing.T) {
 		finished.CreatedAt == nil || clock.FinishedAt.Sub(*finished.CreatedAt).Milliseconds() < *clock.ResumeWaitDuration {
 		t.Fatalf("终态应冻结并累计两次独立等待：%+v，状态=%s", clock, finished.Status)
 	}
-	if _, err := service.Start(ctx, filing); err != nil {
+	if _, err := startAuthorized(t, service, filing); err != nil {
 		t.Fatal(err)
 	}
 	history, err := service.Get(ctx, filing, job.ID)
@@ -131,7 +131,7 @@ func TestWallClockTerminalPaths(t *testing.T) {
 		return Snapshot{Revision: 1}, nil
 	})
 	for _, state := range []string{"cancelled", "failed", "expired", "legacy"} {
-		job, err := service.Start(ctx, filing)
+		job, err := startAuthorized(t, service, filing)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -141,7 +141,7 @@ func TestWallClockTerminalPaths(t *testing.T) {
 		}
 		switch state {
 		case "cancelled":
-			if err := service.scheduleTimedOutReview(ctx, &run.run, run.durations, false); err != nil {
+			if err := service.scheduleReviewContinuation(ctx, &run.run, run.durations, errResumeTimedOutReview); err != nil {
 				t.Fatal(err)
 			}
 			_, err = pool.Exec(ctx, `UPDATE filing_prechecks SET

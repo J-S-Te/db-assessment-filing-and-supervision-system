@@ -23,6 +23,13 @@ jobs:
           export GOPROXY=https://goproxy.cn,direct
           export GOTOOLCHAIN=auto
           go build -trimpath -o "$work/artifacts/grade-business" ./cmd/manager
+          runtime_revision=$(go version -m "$work/artifacts/grade-business" |
+            awk -F '=' '/vcs\.revision=/ { print $2 }')
+          if [[ "$runtime_revision" != "$GITHUB_SHA" ]]; then
+            echo '后端构建产物未携带本次发布的提交版本' >&2
+            exit 1
+          fi
+          printf '已校验后端构建产物提交版本 %s\n' "$runtime_revision"
 
           export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
           if ! command -v node >/dev/null || ! command -v corepack >/dev/null ||

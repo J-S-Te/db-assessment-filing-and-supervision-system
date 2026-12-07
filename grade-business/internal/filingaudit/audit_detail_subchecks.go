@@ -45,6 +45,17 @@ func planFilingDetailSubchecks(docs []Document) []AuditSubcheck {
 		}
 		for _, group := range tables {
 			plan = append(plan, planDetailTableSubchecks(doc, group, texts)...)
+			if group.table.number == 2 {
+				plan = append(plan, planNetworkFilingConditions(doc, group)...)
+			} else {
+				plan = append(plan, planDataFilingConditions(doc, group)...)
+			}
+		}
+		var captions evaluation
+		captions.Evidence = checkFilingDataCaptions(doc, &captions)
+		if len(captions.Evidence) != 0 {
+			plan = append(plan, plannedFieldSubcheck(doc, "carried_data", filingDataCaptionField,
+				"表六标题编号", captions))
 		}
 	}
 	return plan
@@ -98,7 +109,7 @@ func filingSubcheckTables(doc Document, numbers ...int) []filingSubcheckRows {
 // 参数 doc 为原件，group 为当前物理表，texts 为同原件的逐段脱敏文字。
 // 返回值 当前表中应核对的各字段回执。
 func planDetailTableSubchecks(doc Document, group filingSubcheckRows, texts map[string]string) []AuditSubcheck {
-	facts := filingDetailFactsFromRows(doc, group.rows)
+	facts, unresolvedFlow := filingDetailFactsFromRows(doc, group.rows)
 	rule := "business_description"
 	if group.table.number == 6 {
 		rule = "carried_data"
@@ -112,10 +123,19 @@ func planDetailTableSubchecks(doc Document, group filingSubcheckRows, texts map[
 		switch spec.field {
 		case filingServiceScopeField, filingServiceAudienceField:
 			outcome = filingServicePresenceOutcome(doc, group.rows, spec.field)
+		case filingExternalInteractionField:
+			outcome = filingExternalInteractionOutcome(doc, group, facts[spec.field], texts)
+		case filingInternalFlowField:
+			outcome = detailFieldOutcome(spec.field, facts[spec.field], texts)
+			if len(unresolvedFlow) != 0 {
+				outcome.addEvidence(unresolvedFlow...)
+				outcome.Manual = append(outcome.Manual, "已定位表六 10 的流转填报，请核对来源或流出单位的内部归属")
+			}
 		default:
 			outcome = detailFieldOutcome(spec.field, facts[spec.field], texts)
 		}
 		check := plannedFieldSubcheck(doc, rule, spec.field, spec.name+"实填核对", outcome)
+		check.Message = detailCheckedMessage(check)
 		check.ScopeKey = fieldSubcheckScope(doc, group.first)
 		location := detailSubcheckLocation(doc, group, spec.labels)
 		check.target = doc.evidenceAt(location, "")
@@ -124,12 +144,22 @@ func planDetailTableSubchecks(doc Document, group filingSubcheckRows, texts map[
 	return checks
 }
 
+// detailCheckedMessage 用途 为已核对实填但规则没有附加说明的回执补充实际原文。
+// 参数 check 为已经按本地规则生成的字段回执。
+// 返回值 已核且说明为空时引用首条依据的说明，其余情况保留原说明。
+func detailCheckedMessage(check AuditSubcheck) string {
+	if check.Status != "checked" || check.Message != "" || len(check.Evidence) == 0 {
+		return check.Message
+	}
+	return "已核对实填「" + check.Evidence[0].Quote + "」"
+}
+
 // detailFieldOutcome 用途 从当前物理表的实际段落确认选项或填写内容。
 // 参数 field 为已登记字段，facts 为本表提取值，texts 为同原件脱敏段落。
 // 返回值 有直接引文的已核结果，或原文无法核对的说明。
 func detailFieldOutcome(field string, facts []value, texts map[string]string) evaluation {
 	var outcome evaluation
-	hasSource, hasDestination := false, false
+	hasSource, hasDestination, hasNoFlow := false, false, false
 	for _, item := range facts {
 		ref := item.source
 		source := evidenceQuote(texts[ref.Location])
@@ -145,13 +175,19 @@ func detailFieldOutcome(field string, facts []value, texts map[string]string) ev
 		}
 		hasSource = hasSource || strings.HasPrefix(item.text, "数据来源单位 ")
 		hasDestination = hasDestination || strings.HasPrefix(item.text, "数据流出单位 ")
+		hasNoFlow = hasNoFlow || item.text == noInternalFlow
 	}
-	if len(outcome.Evidence) > 0 && field == filingInternalFlowField && !(hasSource && hasDestination) {
+	if len(outcome.Evidence) == 0 || field != filingInternalFlowField {
+		return outcome
+	}
+	if hasNoFlow && (hasSource || hasDestination) {
+		outcome.Manual = append(outcome.Manual, "同一表六同时写明无内部流转和具体内部流向，请核对实际填报")
+	} else if !hasNoFlow && !(hasSource && hasDestination) {
 		direction := "数据流出单位"
 		if !hasSource {
 			direction = "数据来源单位"
 		}
-		outcome.Manual = append(outcome.Manual, "请核对同一表六的"+direction+"是否属于本单位以外的主体")
+		outcome.Manual = append(outcome.Manual, "请核对同一表六的"+direction+"是否为本单位内部的部门、机构或系统")
 	}
 	return outcome
 }

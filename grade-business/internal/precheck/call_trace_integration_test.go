@@ -24,7 +24,7 @@ func TestPrecheckCallTracePersistsStructuredRequest(t *testing.T) {
 	service := New(pool, func(context.Context, string) (Snapshot, error) {
 		return Snapshot{Revision: 1}, nil
 	})
-	job, err := service.Start(t.Context(), filing)
+	job, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
 	}

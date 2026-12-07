@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 )
@@ -23,28 +24,50 @@ type Usage struct {
 	CacheMissTokens, CompletionTokens int64
 	ReasoningTokens                   int64
 	Trace                             *ModelCallTrace
+	Content                           *ModelCallContent `json:"-"`
 }
 
 // ModelCallTrace 将审核范围、实际 HTTP 调用和重试关联起来，只保存元数据。
 type ModelCallTrace struct {
-	CallID              string   `json:"callId,omitempty"`
-	ScopeKey            string   `json:"scopeKey,omitempty"`
-	InputDigest         string   `json:"inputDigest,omitempty"`
-	RuleGroup           string   `json:"ruleGroup,omitempty"`
-	Window              int      `json:"window,omitempty"`
-	WindowCount         int      `json:"windowCount,omitempty"`
-	RuleIDs             []string `json:"ruleIds,omitempty"`
-	FocusField          string   `json:"focusField,omitempty"`
-	Attempt             int      `json:"attempt,omitempty"`
-	RetryReason         string   `json:"retryReason,omitempty"`
-	ValidationReason    string   `json:"validationReason,omitempty"`
-	MaxTokens           int      `json:"maxTokens,omitempty"`
-	SlotWaitMS          int64    `json:"slotWaitMs,omitempty"`
-	StartedUnixMS       int64    `json:"startedUnixMs,omitempty"`
-	TextInputBytes      *int     `json:"textInputBytes,omitempty"`
-	EvidenceSourceCount *int     `json:"evidenceSourceCount,omitempty"`
-	ImageCount          int      `json:"imageCount,omitempty"`
-	ReasoningReported   bool     `json:"reasoningReported,omitempty"`
+	CallID                string               `json:"callId,omitempty"`
+	ScopeKey              string               `json:"scopeKey,omitempty"`
+	InputDigest           string               `json:"inputDigest,omitempty"`
+	RuleGroup             string               `json:"ruleGroup,omitempty"`
+	Window                int                  `json:"window,omitempty"`
+	WindowCount           int                  `json:"windowCount,omitempty"`
+	RuleIDs               []string             `json:"ruleIds,omitempty"`
+	PendingChecks         []ModelPendingCheck  `json:"pendingChecks,omitempty"`
+	Returned              []ModelReviewReceipt `json:"returned,omitempty"`
+	DetailTruncated       bool                 `json:"detailTruncated,omitempty"`
+	SubcheckIDs           []string             `json:"subcheckIds,omitempty"`
+	FocusField            string               `json:"focusField,omitempty"`
+	Attempt               int                  `json:"attempt,omitempty"`
+	RetryReason           string               `json:"retryReason,omitempty"`
+	ValidationReason      string               `json:"validationReason,omitempty"`
+	MaxTokens             int                  `json:"maxTokens,omitempty"`
+	SlotWaitMS            int64                `json:"slotWaitMs,omitempty"`
+	StartedUnixMS         int64                `json:"startedUnixMs,omitempty"`
+	RequestSentUnixMS     int64                `json:"requestSentUnixMs,omitempty"`
+	TextInputBytes        *int                 `json:"textInputBytes,omitempty"`
+	EvidenceSourceCount   *int                 `json:"evidenceSourceCount,omitempty"`
+	ImageCount            int                  `json:"imageCount,omitempty"`
+	ReasoningReported     bool                 `json:"reasoningReported,omitempty"`
+	GradeDependency       string               `json:"gradeDependency,omitempty"`
+	DependencyDigest      string               `json:"dependencyDigest,omitempty"`
+	LogicalTaskID         string               `json:"logicalTaskId,omitempty"`
+	ReadContextDigest     string               `json:"readContextDigest,omitempty"`
+	ReadyUnixMS           int64                `json:"readyUnixMs,omitempty"`
+	SlotAcquiredUnixMS    int64                `json:"slotAcquiredUnixMs,omitempty"`
+	FirstBodyUnixMS       int64                `json:"firstBodyUnixMs,omitempty"`
+	ResponseEndedUnixMS   int64                `json:"responseEndedUnixMs,omitempty"`
+	ValidationEndedUnixMS int64                `json:"validationEndedUnixMs,omitempty"`
+	TerminalDateRoute     string               `json:"terminalDateRoute,omitempty"`
+	GlobalWaitMS          int64                `json:"globalWaitMs,omitempty"`
+	GlobalAdmissionID     string               `json:"globalAdmissionId,omitempty"`
+	GlobalSlotUnixMS      int64                `json:"globalSlotUnixMs,omitempty"`
+	MaterialDigest        string               `json:"materialDigest,omitempty"`
+	Dependencies          []string             `json:"dependencies,omitempty"`
+	EarlyComparison       bool                 `json:"earlyComparison,omitempty"`
 }
 
 // recordVisualValidationReason 用途 记录视觉回包的固定校验分类。
@@ -107,6 +130,33 @@ func withUsageScope(ctx context.Context, scope, reason string) context.Context {
 	return context.WithValue(ctx, usageTraceKey, trace)
 }
 
+// withGradeDependencyTrace 用途 在现有调用账本标记等级复用的判定，避免保存原文。
+// 参数 ctx、status、digest 为任务上下文、固定状态及双方证据摘要。
+// 返回值 附加依赖事件元数据的任务上下文。
+func withGradeDependencyTrace(ctx context.Context, status, digest string) context.Context {
+	trace, _ := ctx.Value(usageTraceKey).(ModelCallTrace)
+	trace.GradeDependency, trace.DependencyDigest = status, digest
+	return context.WithValue(ctx, usageTraceKey, trace)
+}
+
+// withUsageSlot 用途 分别记录请求进入等待及获得并发名额的客户端时间。
+// 参数 ctx、ready、acquired 为任务上下文和名额前后两个事件。
+// 返回值 带名额观测时间的任务上下文。
+func withUsageSlot(ctx context.Context, ready, acquired time.Time) context.Context {
+	trace, _ := ctx.Value(usageTraceKey).(ModelCallTrace)
+	trace.ReadyUnixMS, trace.SlotAcquiredUnixMS = ready.UnixMilli(), acquired.UnixMilli()
+	return context.WithValue(ctx, usageTraceKey, trace)
+}
+
+// withTerminalSummaryRoute 用途 记录终审日期职责由本地比较或语义复核承担的原因。
+// 参数 ctx、route 为本轮上下文和固定的职责路由标识。
+// 返回值 携带本次终审路由元数据的上下文。
+func withTerminalSummaryRoute(ctx context.Context, route string) context.Context {
+	trace, _ := ctx.Value(usageTraceKey).(ModelCallTrace)
+	trace.TerminalDateRoute = route
+	return context.WithValue(ctx, usageTraceKey, trace)
+}
+
 // withUsageImage 关联同一原图区域的视觉和 OCR 请求，不留下原图或位置明文。
 // 参数 ctx、image、group 为当前上下文、送检区域与请求类别。
 // 返回值 携带图像范围、规则及图像摘要的上下文。
@@ -149,6 +199,9 @@ func modelCallTrace(ctx context.Context, wire []byte, stage string, started time
 	if stage != ObservingImages {
 		readUsageRuleScope(wire, &trace)
 	}
+	trace.LogicalTaskID, _ = fingerprint(stage, trace.ScopeKey, trace.RuleGroup, trace.RuleIDs,
+		trace.SubcheckIDs, trace.Window, trace.FocusField, trace.DependencyDigest)
+	addAuditTraceDependencies(ctx, &trace)
 	return &trace
 }
 
@@ -166,40 +219,47 @@ func readUsageRuleScope(wire []byte, trace *ModelCallTrace) {
 		return
 	}
 	var textBytes int
-	var userInput string
-	for _, message := range request.Messages {
+	var scopeFound bool
+	for _, message := range slices.Backward(request.Messages) {
 		text, size := usageTextInput(message.Content)
 		textBytes += size
-		if message.Role == "user" {
-			userInput = text
+		if message.Role == "user" && !scopeFound {
+			scopeFound = readUsageEvidenceScope(text, trace)
 		}
 	}
 	trace.TextInputBytes = &textBytes
-	readUsageEvidenceScope(userInput, trace)
 }
 
-// readUsageEvidenceScope 取出当轮结构化证据清单的长度与规则元数据。
-// 参数 userInput 为实际送出的末条用户消息文字，trace 为计量记录。
-// 返回值 无，无法识别清单时证据来源数仍未知。
-func readUsageEvidenceScope(userInput string, trace *ModelCallTrace) {
+// readUsageEvidenceScope 用途 从实际发送的结构化审核消息登记原文和规则的计量元数据。
+// 参数 userInput、trace 为当前用户消息的文字及正在写入的计量记录。
+// 返回值 消息属于结构化审核时为真，纠错指令等纯文字继续查找上一条审核消息。
+func readUsageEvidenceScope(userInput string, trace *ModelCallTrace) bool {
 	var scope struct {
 		Group      string `json:"ruleGroup"`
 		FocusField string `json:"focusField"`
 		Window     struct {
-			Number int `json:"number"`
-			Total  int `json:"total"`
+			Number  int             `json:"number"`
+			Total   int             `json:"total"`
+			Context json.RawMessage `json:"tableContext"`
 		} `json:"window"`
 		Rules []struct {
 			ID string `json:"ruleId"`
 		} `json:"rules"`
-		Sources *[]struct{} `json:"sources"`
+		Sources          *[]json.RawMessage  `json:"sources"`
+		GradeFacts       []json.RawMessage   `json:"gradeFacts"`
+		GradeObligations []gradeObligation   `json:"gradeObligations"`
+		PendingChecks    []ModelPendingCheck `json:"pendingChecks"`
 	}
-	if json.Unmarshal([]byte(userInput), &scope) != nil {
-		return
+	if json.Unmarshal([]byte(userInput), &scope) != nil || scope.Sources == nil && len(scope.Rules) == 0 {
+		return false
+	}
+	if trace.GradeDependency == "reused" && len(scope.GradeFacts) == 0 {
+		trace.GradeDependency = "fallback"
 	}
 	if scope.Sources != nil {
 		count := len(*scope.Sources)
 		trace.EvidenceSourceCount = &count
+		trace.ReadContextDigest, _ = fingerprint(*scope.Sources, scope.Window.Context)
 	}
 	trace.RuleGroup = usageRequestID(scope.Group)
 	trace.Window, trace.WindowCount = scope.Window.Number, scope.Window.Total
@@ -208,11 +268,18 @@ func readUsageEvidenceScope(userInput string, trace *ModelCallTrace) {
 			trace.RuleIDs = append(trace.RuleIDs, rule.ID)
 		}
 	}
+	trace.readReviewChecklist(scope.PendingChecks, scope.Sources)
+	for _, obligation := range scope.GradeObligations {
+		if !obligation.ServerChecked && usageRequestID(obligation.ID) == obligation.ID && obligation.ID != "" {
+			trace.SubcheckIDs = append(trace.SubcheckIDs, obligation.ID)
+		}
+	}
 	if len(trace.RuleIDs) == 1 && scope.FocusField != "" {
 		if field, ok := matchAssetDataField(trace.RuleIDs[0], scope.FocusField); ok && field.id == scope.FocusField {
 			trace.FocusField = field.id
 		}
 	}
+	return true
 }
 
 // usageTextInput 对照正文输入使用的两种封装读取结构化请求。

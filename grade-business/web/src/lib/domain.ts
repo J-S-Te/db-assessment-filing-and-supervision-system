@@ -86,8 +86,37 @@ export const filingAuditScopeLabels = {
   classification_report: '定级报告',
 } satisfies Record<FilingAuditMaterialScope, string>
 
+export type FilingWindowObligation = {
+  ruleId: string
+  subcheckId?: string
+  scopeDigest?: string
+  planned: boolean
+  contextSent: boolean
+  parsed: boolean
+  verified: boolean
+  outcome?: string
+  legacyCheckpoint?: boolean
+}
+
+export type FilingWindowCoverage = {
+  windowId: string
+  windowNumber: number
+  materialDigest?: string
+  attachmentId?: string
+  fileName?: string
+  scopeId?: FilingAuditMaterialScope
+  first?: string
+  last?: string
+  obligations: FilingWindowObligation[]
+}
+
 export type FilingRuleExecutionStatus = 'checked' | 'issue_found' | 'insufficient_evidence' |
   'execution_failed' | 'not_applicable'
+
+export const filingRuleExecutionLabels: Record<FilingRuleExecutionStatus, string> = {
+  checked: '已检查', issue_found: '发现问题', insufficient_evidence: '证据不足',
+  execution_failed: '执行失败', not_applicable: '不适用',
+}
 
 export interface FilingAuditSubcheck {
   ruleId: string
@@ -99,6 +128,28 @@ export interface FilingAuditSubcheck {
   evidence?: FilingRuleEvidence[]
 }
 
+export interface FilingAuditCoverage {
+  status: 'complete' | 'partial' | 'unknown'
+  gaps?: {
+    attachmentId?: string
+    fileName?: string
+    scopeId?: FilingAuditMaterialScope
+    location?: string
+    reason: string
+    subcheckRuleId?: string
+    subcheckKey?: string
+    subcheckScopeKey?: string
+    visualRecheck?: 'topology' | 'unsupported'
+  }[]
+  ruleExecutions?: {
+    ruleId: string
+    title: string
+    status: FilingRuleExecutionStatus
+  }[]
+  subchecks?: FilingAuditSubcheck[]
+  windowLedger?: FilingWindowCoverage[]
+}
+
 export interface Precheck {
   id: string
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
@@ -107,27 +158,26 @@ export interface Precheck {
   checks?: FilingRuleCheck[]
   checkSource?: 'deepseek' | 'local_rules'
   industryType?: string
-  coverage?: {
-    status: 'complete' | 'partial' | 'unknown'
-    gaps?: {
-      attachmentId?: string
-      fileName?: string
-      scopeId?: FilingAuditMaterialScope
-      location?: string
-      reason: string
-      visualRecheck?: 'topology' | 'unsupported'
-    }[]
-    ruleExecutions?: {
-      ruleId: string
-      title: string
-      status: FilingRuleExecutionStatus
-    }[]
-    subchecks?: FilingAuditSubcheck[]
+  coverage?: FilingAuditCoverage
+  initialReview?: {
+    findings?: RuleFinding[]
+    coverage: FilingAuditCoverage & { status: 'partial' }
+    confirmedIssues?: FilingAuditIssue[]
   }
   fallbackReason?: string
   failure?: string
   progressStage?: 'materials' | 'deepseek' | 'deepseek_compare' | 'deepseek_vision' | 'deepseek_summary' | 'local_rules' | 'fallback'
   createdAt?: string
+  authorizedBy?: string
+  authorizedAt?: string
+  completedWithGaps?: boolean
+  gapCodes?: string[]
+  integrityProblems?: {
+    code: string
+    message: string
+    ruleId?: string
+    issueId?: string
+  }[]
   finishedAt?: string
   observedAt?: string
   resumeWaitStartedAt?: string
@@ -162,6 +212,59 @@ export interface Precheck {
   }
 }
 
+export type PrecheckTraceStage = keyof NonNullable<Precheck['stageDurationsMs']> | 'resume_wait'
+
+export interface PrecheckStageItem {
+  id: string
+  title: string
+  executor: 'code' | 'ai' | 'unknown'
+  ruleId?: string
+  field?: string
+  action?: string
+  status?: string
+  message?: string
+  requestCount?: number
+  callIds?: string[]
+}
+
+export interface PrecheckStageDetail {
+  stage: PrecheckTraceStage
+  requestCount: number
+  items: PrecheckStageItem[]
+  publishedResults?: PrecheckStageItem[]
+  requests: {
+    id: string
+    stage: string
+    contentAvailable?: boolean
+    ruleIds?: string[]
+    outcome: string
+    validation?: string
+    durationMs: number | null
+    attempt?: number
+    retryReason?: string
+    returned?: {
+      ruleId: string
+      field?: string
+      action?: string
+      status: string
+      kind?: string
+      findingCount?: number
+    }[]
+  }[]
+}
+
+export interface PrecheckCallContent {
+  content: {
+    request?: { role: string; text: string }[]
+    response?: string
+    imagesOmitted?: boolean
+    requestTruncated?: boolean
+    responseTruncated?: boolean
+  }
+  validation: string
+  validationReason?: string
+}
+
 export interface FilingRuleEvidence {
   attachmentId: string
   fileName: string
@@ -170,6 +273,7 @@ export interface FilingRuleEvidence {
   quote: string
   kind?: 'image' | 'image_location' | 'embedded_certificate_image_cloud' | 'embedded_certificate_image_bigdata'
   visualRegionId?: string
+  verificationStatus?: 'verified' | 'unverifiable' | 'not_checked'
   wordAnchor?: { paragraph: number; table?: number; row?: number; column?: number }
 }
 
@@ -200,6 +304,14 @@ export interface FilingRuleCheck {
 }
 
 export type FilingReviewStatus = 'pending' | 'pass' | 'fail'
+
+export const filingRuleCheckLabels = {
+  pass: '通过', fail: '不通过', manual: '待人工核实', not_applicable: '不适用',
+} satisfies Record<FilingRuleCheck['status'], string>
+
+export const filingRuleReviewLabels = {
+  pending: '未审核', pass: '通过', fail: '不通过',
+} satisfies Record<FilingReviewStatus, string>
 
 export interface FilingRuleReview {
   ruleId: string
@@ -235,8 +347,21 @@ export interface FilingAuditIssue {
   message: string
   source: 'local_rules' | 'deepseek' | 'summary' | 'coverage' | 'human'
   evidence?: FilingRuleEvidence[]
+  reviewLocations?: (FilingRuleEvidence & { label: string })[]
   review?: { decision: FilingIssueDecision; remark: string; version: number; reviewer: string; reviewedAt: string }
 }
+
+export const filingIssueDecisionLabels = {
+  confirmed: '已确认', dismissed: '未采纳', checked: '已核验范围',
+} satisfies Record<FilingIssueDecision, string>
+
+export const filingIssueSourceLabels = {
+  local_rules: '本地规则', deepseek: 'AI', summary: '预审摘要', coverage: '覆盖缺口', human: '人工补录',
+} satisfies Record<FilingAuditIssue['source'], string>
+
+export const filingIssueStatusLabels = {
+  confirmed: '发现明确缺陷', pending: '待核实',
+} satisfies Record<FilingAuditIssue['status'], string>
 
 export interface FilingAuditIssuePage {
   materialRevision: number

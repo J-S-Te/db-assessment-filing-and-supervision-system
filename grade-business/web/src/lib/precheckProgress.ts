@@ -1,4 +1,4 @@
-import type { FilingAuditSubcheck, Precheck } from './domain'
+import type { FilingAuditSubcheck, FilingWindowObligation, Precheck } from './domain'
 
 export type PrecheckCoverageGap = NonNullable<NonNullable<Precheck['coverage']>['gaps']>[number]
 
@@ -25,6 +25,23 @@ const checkingDetails = {
   fallback: '模型阶段未完整完成，正在使用可读原文执行本地规则。',
 }
 
+const flowStages = [
+  ['queued', '首次排队'],
+  ['materials', '读取材料'],
+  ['deepseek', '独立审核'],
+  ['deepseek_vision', '图像核验'],
+  ['deepseek_compare', '跨材料核对'],
+  ['deepseek_summary', '汇总终审'],
+  ['local_rules', '本地规则'],
+  ['fallback', '本地兜底'],
+] as const satisfies ReadonlyArray<readonly [keyof NonNullable<Precheck['stageDurationsMs']>, string]>
+
+const defaultFlow = new Set(['queued', 'materials', 'deepseek', 'deepseek_compare', 'deepseek_summary'])
+const visualFlow = new Set(['queued', 'materials', 'deepseek_vision'])
+
+type FlowStage = typeof flowStages[number][0] | 'resume_wait'
+type FlowNode = { stage: FlowStage, label: string, status: 'complete' | 'current' | 'pending', duration?: number }
+
 const secondsFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
 
 /**
@@ -46,20 +63,66 @@ export function visualRecheckTarget(
 
 /**
  * 用途 按规则、字段和材料范围统计可独立核验的字段进度。
- * 参数 subchecks 为已发布的子项，历史子项可能没有范围标识。
+ * 参数 subchecks 为已发布的子项，无范围标识的明细作为独立项统计。
  * 返回值 计划字段数、已核对数和待核对数，无计划字段时为空。
  */
 export function precheckFieldProgress(subchecks?: readonly FilingAuditSubcheck[]) {
-  const fields = new Map<string, boolean>()
-  for (const { ruleId, key, scopeKey, status } of subchecks ?? []) {
-    if (!scopeKey) continue
-    const identity = JSON.stringify([ruleId, key, scopeKey])
-    const checked = status === 'checked' || status === 'issue_found' || status === 'not_applicable'
-    fields.set(identity, checked && fields.get(identity) !== false)
+  const fields = new Map<string, 'done' | 'evidence' | 'execution'>()
+  for (const [index, { ruleId, key, scopeKey, status }] of (subchecks ?? []).entries()) {
+    const identity = JSON.stringify([ruleId, key, scopeKey || index])
+    const previous = fields.get(identity)
+    if (status === 'execution_failed' || previous === 'execution') fields.set(identity, 'execution')
+    else if (status === 'insufficient_evidence' || previous === 'evidence') fields.set(identity, 'evidence')
+    else fields.set(identity, 'done')
   }
   if (!fields.size) return
-  const checked = Array.from(fields.values()).filter(Boolean).length
-  return { total: fields.size, checked, remaining: fields.size - checked }
+  const statuses = Array.from(fields.values())
+  const checked = statuses.filter(status => status === 'done').length
+  const evidencePending = statuses.filter(status => status === 'evidence').length
+  const executionPending = statuses.filter(status => status === 'execution').length
+  return { total: fields.size, checked, remaining: fields.size - checked, evidencePending, executionPending }
+}
+
+/**
+ * 用途 汇总长文窗口中可观测的执行步骤和业务待核状态。
+ * 参数 obligations 为当前窗口或批次的实际义务回执。
+ * 返回值 计划和各阶段累计数量，以及执行缺项和已验证的证据待核数。
+ */
+export function precheckWindowProgress(obligations: readonly FilingWindowObligation[]) {
+  const result = { planned: 0, sent: 0, parsed: 0, verified: 0, evidencePending: 0, executionPending: 0, restored: 0 }
+  for (const item of obligations) {
+    if (!item.planned) continue
+    result.planned++
+    if (item.legacyCheckpoint && item.verified) {
+      result.restored++
+      continue
+    }
+    if (item.contextSent) result.sent++
+    if (item.contextSent && item.parsed) result.parsed++
+    if (!item.contextSent || !item.parsed || !item.verified) {
+      result.executionPending++
+      continue
+    }
+    result.verified++
+    if (item.outcome === 'business_pending') result.evidencePending++
+  }
+  return result
+}
+
+/**
+ * 用途 把窗口回执的最远可证明执行步骤显示在对应义务上。
+ * 参数 obligation 为该窗口已经登记的一项审核回执。
+ * 返回值 区分历史恢复、模型执行缺项、证据不足和确定结论的标签。
+ */
+export function precheckWindowObligationLabel(obligation: FilingWindowObligation) {
+  if (obligation.legacyCheckpoint && obligation.verified) return '历史检查点已核'
+  if (!obligation.contextSent) return '未完整送审'
+  if (!obligation.parsed) return '未取得完整回执'
+  if (!obligation.verified) return '回执未通过证据校验'
+  if (obligation.outcome === 'business_pending') return '证据不足'
+  if (obligation.outcome === 'issue_found') return '发现问题'
+  if (obligation.outcome === 'not_applicable') return '不适用'
+  return '已验证'
 }
 
 /**
@@ -127,42 +190,74 @@ function precheckTimeBetween(start?: string, end?: string, elapsed = 0) {
 }
 
 /**
- * 用途 根据预审状态和真实材料件数生成可展示的进度。
- * 参数 job 为当前批次，elapsedSinceObservation 为浏览器收到观测后经过的毫秒数。
- * 返回值 可见的状态、计数和进度值。未计量的阶段只提供当前状态。
+ * 用途 判断在途批次是否在等待后台续审。
+ * 参数 job 为当前预审批次。
+ * 返回值 仍在等待可用执行时为真，已结束的批次为假。
  */
-export function precheckProgress(job?: Precheck, elapsedSinceObservation = 0) {
+function waitingForPrecheckResume(job: Precheck) {
+  return job.status === 'running' && Boolean(job.resumeWaitStartedAt || !job.stageStartedAt && job.fallbackReason)
+}
+
+/**
+ * 用途 按已结算的阶段、当前阶段和在途可执行阶段展示流转节点。
+ * 参数 job 为当前批次，elapsedSinceObservation 为浏览器收到观测后经过的毫秒数。
+ * 返回值 按业务流程排列的节点及各自的已知毫秒数，过期无节点。
+ */
+export function precheckFlowNodes(job?: Precheck, elapsedSinceObservation = 0): FlowNode[] {
+  if (!job || job.stale) return []
+  const queued = job.status === 'queued'
+  const running = job.status === 'running'
+  const waiting = waitingForPrecheckResume(job)
+  const active = queued ? 'queued' : running && !waiting ? job.progressStage : undefined
+  const elapsed = active && precheckTimeBetween(queued ? job.createdAt : job.stageStartedAt,
+    job.observedAt, elapsedSinceObservation)
+  const local = active === 'local_rules' || active === 'fallback'
+  // 在途已有审核来源的是单处图像复核，普通批次在发布结论时才记录来源。
+  const anticipated = job.checkSource === 'deepseek' ? visualFlow : defaultFlow
+  const durations = job.stageDurationsMs ?? {}
+  const reached = flowStages.reduce((last, [stage], index) =>
+    stage === active || durations[stage] !== undefined ? index : last, -1)
+  const nodes = flowStages.flatMap(([stage, label], index): FlowNode[] => {
+    const settled = durations[stage]
+    if (stage === active) return [{ stage, label, status: 'current',
+      duration: elapsed === undefined ? settled : (settled ?? 0) + elapsed }]
+    if (settled !== undefined) return [{ stage, label, status: 'complete', duration: settled }]
+    if ((queued || running) && !local && index > reached && anticipated.has(stage)) {
+      return [{ stage, label, status: 'pending' }]
+    }
+    return []
+  })
+  const wait = precheckResumeWaitDuration(job, elapsedSinceObservation)
+  if (waiting || wait) {
+    nodes.push({ stage: 'resume_wait', label: '累计续审等待', status: waiting ? 'current' : 'complete', duration: wait })
+  }
+  return nodes
+}
+
+/**
+ * 用途 根据预审状态和真实材料件数生成面板说明。
+ * 参数 job 为当前预审批次。
+ * 返回值 适用的状态、说明和材料件数。
+ */
+export function precheckProgress(job?: Precheck) {
   if (!job || job.stale || job.status === 'failed' || job.status === 'cancelled') return
-  const elapsed = job.status === 'succeeded' ? undefined : precheckTimeBetween(
-    job.resumeWaitStartedAt ?? job.stageStartedAt, job.observedAt, elapsedSinceObservation)
-  const elapsedSeconds = elapsed === undefined ? undefined : Math.floor(elapsed / 1000)
   if (job.status === 'queued') {
-    return { message: '等待后台检查', detail: '预审请求已受理，正在等待后台领取。',
-      elapsedSeconds, max: 1, value: 0 }
+    return { message: '等待后台检查', detail: '预审请求已受理，正在等待后台领取。' }
   }
 
-  const waitingToResume = job.status === 'running' &&
-    Boolean(job.resumeWaitStartedAt || !job.stageStartedAt && job.fallbackReason)
+  const waitingToResume = waitingForPrecheckResume(job)
   const total = job.materialReviewTotal ?? 0
   const processed = job.materialReviews?.filter(material =>
     material.status === 'reviewed' || material.status === 'unreadable' ||
     (!waitingToResume && material.status === 'failed')).length ?? 0
   const count = total > 0 ? { total, processed: Math.min(processed, total) } : undefined
-  if (job.status === 'succeeded') {
-    return { ...completedPrecheck(job), count, max: 1, value: 1 }
-  }
+  if (job.status === 'succeeded') return { ...completedPrecheck(job), count }
   if (waitingToResume) {
-    return { message: '等待自动续审', detail: '后台将继续审核尚未完成的项目。',
-      elapsedSeconds, count, max: 1 }
+    return { message: '等待自动续审', detail: '后台将继续审核尚未完成的项目。', count }
   }
-
   const stage = job.progressStage
-  const message = stage ? checkingMessages[stage] : '正在检查'
-  const detail = stage ? checkingDetails[stage] : undefined
-  if (job.progressStage === 'deepseek' && count) {
-    return { message, detail, elapsedSeconds, count, max: count.total, value: count.processed }
-  }
-  return { message, detail, elapsedSeconds, count, max: 1 }
+  return { message: stage ? checkingMessages[stage] : '正在检查',
+    detail: stage ? checkingDetails[stage] : undefined, count }
 }
 
 /**
