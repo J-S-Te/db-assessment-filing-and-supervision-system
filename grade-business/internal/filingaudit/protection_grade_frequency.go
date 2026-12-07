@@ -33,7 +33,8 @@ func reportGradeFrequency(doc Document, facts reportProtection, field int) grade
 		if len(selected) == 1 {
 			index := selected[0]
 			cell := doc.Lines[index].Matrix
-			if grade := levelValue(cell.ActualText); cell.X <= 3 && cell.Y <= 3 && grade != "" {
+			if grade := levelValue(cell.ActualText); cell.X <= 3 && cell.Y <= 3 && grade != "" &&
+				(field != 0 || !matrixGradeBeforeDataFloor(doc, cell, facts)) {
 				positions = append(slices.Clone(positions), levelCriterion{int(grade[0] - '0'), index})
 			}
 		}
@@ -59,6 +60,21 @@ func reportGradeFrequency(doc Document, facts reportProtection, field int) grade
 	}
 	tally.conflict = distinct > 1
 	return tally
+}
+
+// matrixGradeBeforeDataFloor 用途 区分实际底纹交叉值与按数据分类下限形成的实填业务信息等级。
+// 参数 doc、cell、facts 为报告、实际选中格、业务信息论证及同范围核验出的下限。
+// 返回值 下限确实提高了与正文相符的模板交叉值时为真。
+func matrixGradeBeforeDataFloor(doc Document, cell *matrixCell, facts reportProtection) bool {
+	if facts.dataFloor.level == 0 {
+		return false
+	}
+	part := facts.parts[0]
+	subject, degree, subjectOK, degreeOK := protectionPartCriteria(doc, part)
+	grade, gradeOK := unambiguousCriterion(part.grade)
+	return subjectOK && degreeOK && gradeOK && grade.index == facts.dataFloor.level &&
+		cell.X == degree.index+1 && cell.Y == subject.index+1 &&
+		protectionMatrix[subject.index][degree.index] < grade.index
 }
 
 // primaryReportGrade 用途 用同一等级的唯一高频值处理明确的报告内冲突。

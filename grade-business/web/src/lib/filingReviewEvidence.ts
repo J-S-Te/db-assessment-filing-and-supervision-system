@@ -1,4 +1,4 @@
-import type { Attachment, FilingReviewItem, FilingRuleCheck, FilingRuleEvidence, FilingTopologyComparison } from './domain'
+import type { Attachment, FilingAuditIssue, FilingReviewItem, FilingRuleCheck, FilingRuleEvidence, FilingTopologyComparison } from './domain'
 import { filingDocumentKind } from './materialIssues.ts'
 
 export interface FilingTextDocument {
@@ -19,8 +19,10 @@ export interface WordEvidenceTarget {
   attachment: Attachment
   member?: string
   paragraph?: number
+  page?: number
   quote?: string
   pictureName?: string
+  reviewRange?: boolean
 }
 
 const rulesByMaterial = new Map<string, readonly string[]>([
@@ -33,26 +35,67 @@ const rulesByMaterial = new Map<string, readonly string[]>([
 ])
 
 /**
- * 用途 按附件和归档成员筛选批注，直传原件保留没有原文出处的审核项。
- * 参数 items、checks 为审核表及预审结论，attachment、member 为可选的当前原件与归档成员。
- * 返回值 按审核表顺序排列的条目及其原始出处索引，未选择附件时返回全部条目。
+ * 用途 按原件和规则归组审核事项，分离已有明确归属及供整条规则参考的引文。
+ * 参数 items、checks 为审核表及原结论，attachment、member 为当前附件范围，issues 为本批逐条事项。
+ * 返回值 每条规则的事项及剩余参考原文。每条跨材料事项保留自身完整引用。
  */
 export function reviewRows<T extends FilingReviewItem>(items: readonly T[],
   checks: ReadonlyMap<string, FilingRuleCheck>, attachment?: Attachment, member?: string,
+  issues: readonly FilingAuditIssue[] = [],
 ) {
   const applicable = attachment && !member ? rulesByMaterial.get(attachment.kind) : undefined
+  const byRule = new Map<string, FilingAuditIssue[]>()
+  for (const issue of issues) {
+    if (!issue.ruleId) continue
+    const grouped = byRule.get(issue.ruleId)
+    if (grouped) grouped.push(issue)
+    else byRule.set(issue.ruleId, [issue])
+  }
   return items.flatMap(item => {
     const check = checks.get(item.ruleId)
-    const citations = (check?.evidence ?? []).map((evidence, index) => ({ evidence, index }))
-    if (!attachment) return [{ item, check, citations }]
-    if (!citations.length) {
-      return attachment.kind === filingDocumentKind || applicable?.includes(item.ruleId)
-        ? [{ item, check, citations }] : []
-    }
-    const matches = citations.filter(({ evidence }) => evidence.attachmentId === attachment.id &&
-      (!member || evidence.fileName === `${attachment.fileName} / ${member}`))
-    return matches.length ? [{ item, check, citations: matches }] : []
+    const allCitations = (check?.evidence ?? []).map((evidence, index) => ({ evidence, index }))
+    const scopeCitations = allCitations.filter(({ evidence }) => evidenceInReviewScope(evidence, attachment, member))
+    const ruleIssues = byRule.get(item.ruleId) ?? []
+    const scopedIssues = ruleIssues.filter(issue => issueInReviewScope(issue, attachment, member))
+    const references = ruleIssues.flatMap(issue => issue.evidence ?? [])
+    const citations = scopeCitations.filter(({ evidence }) => !references.some(ref => sameCitation(ref, evidence)))
+    const appliesWithoutCitations = !allCitations.length &&
+      (attachment?.kind === filingDocumentKind || applicable?.includes(item.ruleId))
+    if (attachment && !scopedIssues.length && !scopeCitations.length && !appliesWithoutCitations) return []
+    return [{ item, check, citations, issues: scopedIssues, scopeCitations }]
   })
+}
+
+/**
+ * 用途 判断原文是否属于当前附件及可选归档成员，防止同名文件串用。
+ * 参数 evidence 为原文引用，attachment、member 为当前附件与成员范围。
+ * 返回值 未限制附件或原文在当前范围时为真。
+ */
+function evidenceInReviewScope(evidence: FilingRuleEvidence, attachment?: Attachment, member?: string) {
+  return !attachment || (evidence.attachmentId === attachment.id &&
+    (!member || evidence.fileName === `${attachment.fileName} / ${member}`))
+}
+
+/**
+ * 用途 选出当前附件关联的完整事项，保留跨材料事项的对照来源。
+ * 参数 issue 为该条复核记录，attachment、member 为可选原件范围。
+ * 返回值 未限制附件或至少一个确切引用属于当前附件时为真。
+ */
+export function issueInReviewScope(issue: FilingAuditIssue, attachment?: Attachment, member?: string) {
+  return !attachment || issueReviewCitations(issue).some(({ evidence }) => evidenceInReviewScope(evidence, attachment, member))
+}
+
+/**
+ * 用途 依次展示已验证引用和供人工查阅的原件范围，保留两者的来源区别。
+ * 参数 issue 为某项审核问题及可选导航位置。
+ * 返回值 可独立点击的原件引用与人工复核范围。
+ */
+export function issueReviewCitations(issue: FilingAuditIssue) {
+  const proof: { evidence: FilingRuleEvidence; label?: string; reviewRange: boolean }[] =
+    (issue.evidence ?? []).map(evidence => ({ evidence, reviewRange: false }))
+  return proof.concat((issue.reviewLocations ?? []).map(evidence => ({
+    evidence, label: evidence.label, reviewRange: true,
+  })))
 }
 
 type IndexedCitation = { evidence: FilingRuleEvidence; index: number }
@@ -104,22 +147,25 @@ export function canPreviewWord(attachment: Attachment, member?: string) {
 }
 
 /**
- * 用途 将已有审核依据映射到准确的附件、归档成员和原文段号。
- * 参数 evidence 为审核依据，attachments 为当前有权读取的附件列表。
+ * 用途 将已有审核依据映射到准确的附件、归档成员及原文段号或 PDF 页码。
+ * 参数 evidence、attachments 为审核依据与有权读取的附件，reviewRange 表示人工查阅线索。
  * 返回值 真实出处，缺少对应附件时为空。
  */
-export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: Attachment[]): WordEvidenceTarget | undefined {
+export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: Attachment[],
+  reviewRange = false,
+): WordEvidenceTarget | undefined {
   const attachment = attachments.find(item => item.id === evidence.attachmentId)
   if (!attachment) return
   const prefix = attachment.fileName + ' / '
   const member = attachment.kind === 'filing_package' && evidence.fileName.startsWith(prefix)
     ? evidence.fileName.slice(prefix.length) || undefined : undefined
-  const image = evidence.kind === 'image' || evidence.kind === 'image_location'
+  const imagePosition = /^第\s*([1-9]\d*)\s*段 · (?:内嵌图像 |旧版内嵌图像(?:$| · ))/u
+  const explicitImageRegion = !evidence.kind && Boolean(evidence.visualRegionId) &&
+    imagePosition.test(evidence.location) && / · [a-z_]+ 图像区域 \(\d+,\d+ [1-9]\d*×[1-9]\d*\)$/u.test(evidence.location)
+  const image = evidence.kind === 'image' || evidence.kind === 'image_location' || explicitImageRegion
   const embeddedProof = evidence.kind === 'embedded_certificate_image_cloud' ||
     evidence.kind === 'embedded_certificate_image_bigdata'
-  const position = image
-    ? /^第\s*([1-9]\d*)\s*段 · (?:内嵌图像 |旧版内嵌图像(?:$| · ))/
-    : /^第\s*([1-9]\d*)\s*段$/
+  const position = image ? imagePosition : /^第\s*([1-9]\d*)\s*段$/u
   const anchored = evidence.wordAnchor?.paragraph
   const found = anchored !== undefined && Number.isSafeInteger(anchored) && anchored > 0
     ? anchored : Number(position.exec(evidence.location)?.[1])
@@ -128,9 +174,13 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const pictureName = image && paragraph
     ? /^第\s*[1-9]\d*\s*段 · 内嵌图像 (.+)$/u.exec(evidence.location)?.[1]
       ?.replace(/ · [a-z_]+ 图像区域 \(\d+,\d+ \d+×\d+\)$/u, '') : undefined
+  const page = !member && /\.pdf$/i.test(attachment.fileName)
+    ? Number(/^第\s*([1-9]\d*)\s*页$/u.exec(evidence.location)?.[1]) : NaN
   return {
     attachment, member, paragraph, quote: paragraph && !image && !embeddedProof ? evidence.quote : undefined,
+    ...(Number.isSafeInteger(page) && page > 0 ? { page } : {}),
     ...(pictureName ? { pictureName } : {}),
+    ...(reviewRange ? { reviewRange: true } : {}),
   }
 }
 

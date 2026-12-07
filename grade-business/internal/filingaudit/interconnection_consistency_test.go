@@ -248,3 +248,51 @@ func assertInterconnectionIssue(t *testing.T, checks []Result, coverage *Coverag
 	}
 	t.Fatal("现有业务描述规则未登记证实的互联冲突")
 }
+
+// TestInterconnectionPendingKeepsPairedReportDatabaseEvidence 用途 验证已定位的报告对端可用于待核。
+// 参数 t 为同对象的两份材料分别使用不同对端名称的测试上下文。
+// 返回值 无。只保留当前报告实写的连接原文，未知同一性继续待核。
+func TestInterconnectionPendingKeepsPairedReportDatabaseEvidence(t *testing.T) {
+	formDoc := interconnectionTestForm(
+		"☑3与本单位其他系统连接（医院信息管理系统V4.0）", "表二 07 填写格", 1)
+	reportDoc := interconnectionTestReport("备案业务系统", "（三）承载业务")
+	reportDoc.Lines = append(reportDoc.Lines,
+		Line{Location: "第 14 段", Text: "该定级为独立业务系统，通过行业云内网络与基层智慧医疗系统数据库互联，实时调取业务数据。"},
+		Line{Location: "第 85 段", Text: "本系统通过卫生专网访问区级基层智慧医疗系统数据库。"},
+		Line{Location: "第 86 段", Text: "本系统拟通过专线访问规划系统数据库。"},
+	)
+	coverage := AuditCoverage([]Document{formDoc, reportDoc}, BatchResult{}, nil, true)
+	at := slices.IndexFunc(coverage.Subchecks, func(check AuditSubcheck) bool {
+		return check.Key == interconnectionConsistencyField
+	})
+	if at < 0 {
+		t.Fatal("应保留互联对端核验回执")
+	}
+	got := coverage.Subchecks[at]
+	if got.Status != "insufficient_evidence" || !strings.Contains(got.Message, "是否为同一对端") {
+		t.Fatalf("对端无法对应时继续待核：%+v", got)
+	}
+	want := []Evidence{
+		formDoc.evidenceAt("表二 07 填写格", "☑3与本单位其他系统连接（医院信息管理系统V4.0）"),
+		reportDoc.evidenceAt("第 14 段", "通过行业云内网络与基层智慧医疗系统数据库互联"),
+		reportDoc.evidenceAt("第 85 段", "本系统通过卫生专网访问区级基层智慧医疗系统数据库"),
+	}
+	if !slices.Equal(got.Evidence, want) {
+		t.Fatalf("应保留备案表和报告的实际引文，计划中的数据库不参与：%+v", got.Evidence)
+	}
+
+	reportDoc.Lines = append(reportDoc.Lines, Line{Location: "第 87 段", Text: "本系统与基层智慧医疗系统互联。"})
+	plan := PlanInterconnectionSubchecks([]Document{formDoc, reportDoc}, nil)
+	if len(plan) != 1 || plan[0].Status != "insufficient_evidence" || !slices.Contains(plan[0].Evidence, want[1]) {
+		t.Fatalf("报告另有明确互联陈述时，不应跳过表中具名对端的待核：%+v", plan)
+	}
+
+	reportDoc.Lines = append(reportDoc.Lines, Line{
+		Location: "第 88 段", Text: "本系统与医院信息管理系统互联。"})
+	withMatch := interconnectionTestForm(
+		"☑3与本单位其他系统连接（医院信息管理系统）", "表二 07 填写格", 1)
+	plan = PlanInterconnectionSubchecks([]Document{withMatch, reportDoc}, nil)
+	if len(plan) != 1 || plan[0].Status != "checked" {
+		t.Fatalf("报告已经明确记载表中同一对端时可结清：%+v", plan)
+	}
+}

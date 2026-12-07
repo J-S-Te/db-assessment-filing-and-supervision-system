@@ -6,6 +6,18 @@ import (
 	"grade-business/internal/filingaudit"
 )
 
+// TestHighModelCallBatch 验证单批模型调用次数阈值的边界。
+// 参数 t 为单元测试上下文。
+// 返回值 无。
+func TestHighModelCallBatch(t *testing.T) {
+	cases := map[int64]bool{0: false, 45: false, 50: false, 51: true, 96: true}
+	for calls, want := range cases {
+		if got := highModelCallBatch(calls); got != want {
+			t.Fatalf("highModelCallBatch(%d) = %v，期望 %v", calls, got, want)
+		}
+	}
+}
+
 // TestModelUsageSummarySeparatesUnknownTokens 用途 验证整案和各阶段分开计入有效回执与缺失值。
 // 参数 t 为只使用独立 PostgreSQL schema 和合成计量的测试上下文。
 // 返回值 无。

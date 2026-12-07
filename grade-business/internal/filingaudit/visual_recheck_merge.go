@@ -127,7 +127,7 @@ func mergeRecheckedAssets(check *Result, result VisualRecheckResult) []Issue {
 	for _, item := range rechecked.TopologyComparisons {
 		if !slices.ContainsFunc(check.TopologyComparisons, func(prior TopologyComparison) bool {
 			return prior.Subject == item.Subject && prior.Status == item.Status &&
-				prior.Message == item.Message && slices.Equal(prior.Evidence, item.Evidence)
+				prior.Message == item.Message && slices.EqualFunc(prior.Evidence, item.Evidence, sameEvidenceReference)
 		}) {
 			check.TopologyComparisons = append(check.TopologyComparisons, item)
 		}

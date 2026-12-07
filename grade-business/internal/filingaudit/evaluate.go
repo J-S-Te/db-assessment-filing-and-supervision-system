@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type evaluation struct {
@@ -24,33 +25,43 @@ type auditInput struct {
 	docs []Document
 }
 
-var evaluateRules = [...]func(*evaluation, auditInput){
-	evaluateObjectNumber, evaluateSystemInformation, evaluateUnitInformation, evaluateDates, evaluateSeals,
-	evaluateResponsiblePerson, evaluateLevels, evaluateAssets, evaluateBusiness,
-	evaluateCarriedData, evaluateResponsibleEntity, evaluateCertificate,
-}
+// ruleEvaluators 按稳定规则标识登记本地确定性实现。
+// 目录顺序不再与实现顺序耦合，新增规则时未登记实现会显式降为待核，而不是错配到下一条规则。
+var ruleEvaluators = map[string]func(*evaluation, auditInput){}
 
 // Evaluate 根据正文和可信名录按规则目录顺序返回确定性结论。
 // 参数 docs 为实际备案材料，unit 为关联名录，asOf 为本次执行日期。
 // 返回值 每项的状态、理由及真实原文依据。
 func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
-	return evaluateSelectedRules(docs, unit, asOf, catalog)
+	return EnforceEvidenceBoundResults(evaluateSelectedRules(docs, unit, asOf, catalog))
 }
 
 // evaluateSelectedRules 用途 按正式目录顺序运行指定的本地正文规则。
 // 参数 docs 为备案原件，unit 为名录，asOf 为核对日期，rules 为本轮待核规则。
 // 返回值 每项的状态、理由及原件依据。
 func evaluateSelectedRules(docs []Document, unit Unit, asOf time.Time, rules []Rule) []Result {
-	docs = suppressIndustryRemarksForModel(FilingReviewMaterials(docs))
+	original := FilingReviewMaterials(docs)
+	docs = slices.DeleteFunc(suppressIndustryRemarksForModel(original), filingFormIsEmptyTemplate)
 	data := auditInput{collect(docs), unit, asOf, docs}
+	emptyTemplateOnly := len(original) > 0 && len(docs) == 0
 	results := make([]Result, 0, len(rules))
 	ambiguous := hasAmbiguousObjectNumbers(docs)
-	for index, rule := range catalog {
+	for _, rule := range catalog {
 		if !slices.ContainsFunc(rules, func(selected Rule) bool { return selected.ID == rule.ID }) {
 			continue
 		}
+		if emptyTemplateOnly {
+			results = append(results, Result{RuleID: rule.ID, Status: "manual", Message: filingEmptyTemplateMessage})
+			continue
+		}
+		evaluate, registered := ruleEvaluators[rule.ID]
+		if !registered {
+			results = append(results, Result{RuleID: rule.ID, Status: "manual",
+				Message: "规则未登记本地核验实现，请人工核实。"})
+			continue
+		}
 		outcome := evaluation{objectAmbiguous: ambiguous}
-		evaluateRules[index](&outcome, data)
+		evaluate(&outcome, data)
 		result := Result{RuleID: rule.ID, Status: "pass", Message: "已核对规则所需字段，未发现不一致。", Evidence: outcome.Evidence}
 		switch {
 		case len(outcome.Failed) > 0:
@@ -70,7 +81,7 @@ func evaluateSelectedRules(docs []Document, unit Unit, asOf time.Time, rules []R
 		results = append(results, result)
 	}
 	preserveFilingFormFindings(results, docs)
-	applyIndustrySelectionFindings(results, docs)
+	applyIndustrySelectionFindings(results, original)
 	preserveUnsentTopologies(results, docs)
 	return results
 }
@@ -152,7 +163,7 @@ func (out *evaluation) require(label string, values []value) {
 	}
 }
 
-// evaluateObjectNumber 用途 分别核对四位顺序号、本次数量和含本次的累计数。
+// evaluateObjectNumber 用途 分别核对五位定级对象编号、本次数量和含本次的累计数。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateObjectNumber(out *evaluation, in auditInput) {
@@ -160,7 +171,6 @@ func evaluateObjectNumber(out *evaluation, in auditInput) {
 	for _, doc := range in.docs {
 		if doc.Kind == form {
 			evaluateFilingNumber(out, doc)
-			checkUnstructuredCurrentCount(out, doc)
 		}
 	}
 	if formFields == nil {
@@ -241,26 +251,30 @@ func evaluateUnitInformation(out *evaluation, in auditInput) {
 	a, b := in.entries[form], in.entries[report]
 	out.compare("单位名称", true, comparable, a["unit"], b["unit"])
 	out.matchDirectory("单位名称", a["unit"], in.unit.Name, comparable)
-	out.matchDirectory("统一社会信用代码", a["credit"], in.unit.Code, codeValue)
+	compareFilingCreditCode(out, a["credit"], in.unit.Code)
 	districtCodeCheck(out, a["district_code"])
 	affiliationCheck(out, a["relation"])
 }
 
-// matchDirectory 将材料明确值和同一备案所绑定的名录值比较。
+// matchDirectory 用途 将材料明确值和同一备案所绑定的名录值比较。
 // 参数 label、values、registered、normalize 分别为提示、原文、名录值和归一化方法。
-// 返回值 无。
+// 返回值 无。原文缺失与名录未绑定分别说明，两者都有且一致时记录已核对事实。
 func (out *evaluation) matchDirectory(label string, values []value, registered string, normalize func(string) string) {
 	candidates := out.read(values, normalize)
 	known := normalize(registered)
 	switch {
-	case known == "" || len(candidates) == 0:
-		out.Manual = append(out.Manual, label+"缺少材料或可核验名录值")
+	case len(candidates) == 0:
+		out.Manual = append(out.Manual, label+"缺少可定位的实填原文")
+	case known == "":
+		out.Manual = append(out.Manual, "备案表"+label+"已填写，本备案未绑定单位名录，暂不能比对")
 	case len(candidates) > 1 || candidates[0] != known:
 		message := label + "与本地单位名录不一致"
 		out.Failed = append(out.Failed, message)
 		_, refs := valuesFor(values, normalize)
 		out.findings = append(out.findings, reviewFinding{Kind: "defect", Text: message,
 			Source: "local_rules", Evidence: refs})
+	default:
+		out.Notes = append(out.Notes, "备案表"+label+"与本地单位名录一致")
 	}
 }
 
@@ -372,7 +386,7 @@ func evaluateLevels(out *evaluation, in auditInput) {
 		switch doc.Kind {
 		case form:
 			forms = append(forms, doc)
-			for key, values := range reportedLevelFields(doc) {
+			for key, values := range inspectFilingProtectionLevels(out, doc) {
 				formGrades[key] = append(formGrades[key], values...)
 			}
 		case report:
@@ -382,7 +396,9 @@ func evaluateLevels(out *evaluation, in auditInput) {
 			}
 		}
 	}
-	comparablePair := len(forms) == 1 && len(reports) == 1 && compatibleReportedLevelObjects(forms[0], reports[0])
+	comparablePair := len(forms) == 1 && len(reports) == 1 &&
+		sameDateComparisonObject(forms[0], reports[0]) &&
+		separateMaterialSources(forms[0].evidenceAt("", ""), reports[0].evidenceAt("", ""))
 	if !comparablePair && len(forms) > 0 && len(reports) > 0 {
 		out.Manual = append(out.Manual, "请按同一定级对象配对备案表与定级报告后核对各项等级")
 	}
@@ -441,17 +457,17 @@ func evaluateCarriedData(out *evaluation, in auditInput) {
 		return
 	}
 	out.compare("定级报告与备案表表六的承载数据", false, listValue, a["data"], b["data"])
-	var hasExternalFlow bool
+	var hasInternalFlow bool
 	for _, fields := range formDetails {
-		hasExternalFlow = hasExternalFlow || len(fields[filingInternalFlowField]) > 0
+		hasInternalFlow = hasInternalFlow || len(fields[filingInternalFlowField]) > 0
 		for _, key := range []string{
 			filingInternalFlowField, filingExternalInteractionField, filingDataDepartmentField, filingDataOfficerField,
 		} {
 			out.read(fields[key], strings.TrimSpace)
 		}
 	}
-	if !hasExternalFlow && len(b["sharing"])+len(b["recipient"]) > 0 {
-		out.Manual = append(out.Manual, "请核对表六第 10 项数据流转对象的外部单位归属")
+	if !hasInternalFlow && len(b["sharing"])+len(b["recipient"]) > 0 {
+		out.Manual = append(out.Manual, "请核对表六第 10 项数据流转对象的内部归属")
 	}
 }
 
@@ -460,11 +476,107 @@ func evaluateCarriedData(out *evaluation, in auditInput) {
 // 返回值 无。
 func evaluateResponsibleEntity(out *evaluation, in auditInput) {
 	a, b := in.entries[form], in.entries[report]
-	out.compare("责任主体与备案单位", true, comparable, a["unit"], b["responsible"])
+	responsible := responsibleEntityValues(b["responsible"])
+	out.compare("责任主体与备案单位", true, comparable, a["unit"], responsible)
 	if len(b["commission_date"]) != 0 {
 		out.compare("投入运行时间", true, dateValue, a["commission_date"], b["commission_date"])
 	}
-	out.compare("运维主体与责任单位", false, comparable, b["maintenance"], b["responsible"])
+	// 运维主体可以与定级责任单位不同（委托运维），这里只核对是否唯一、明确。
+	maintenance := maintenanceEntityValues(b["maintenance"], b["responsible"])
+	switch keys := out.read(maintenance, comparable); {
+	case len(keys) == 0:
+		out.Manual = append(out.Manual, "未提取到可核对的运维主体")
+	case len(keys) > 1:
+		out.Manual = append(out.Manual, "运维主体存在多个不同表述，请核对原文")
+	default:
+		out.Notes = append(out.Notes, "已识别运行维护主体")
+	}
+}
+
+// responsibleClauses 按责任主体章节的明确句式取实际单位，不把整段叙述当成单位名称。
+var responsibleClauses = []*regexp.Regexp{
+	regexp.MustCompile(`([^，。；;]{2,60}?)(?:为|是)该?定级对象的?定级责任单位`),
+	regexp.MustCompile(`定级责任单位[：:为]?([^，。；;]{2,60})`),
+	regexp.MustCompile(`系统由([^，。；;]{2,60}?)(?:建设|承建)`),
+}
+
+// responsibleEntityValues 用途 从明确句式提取责任主体，无法提取时保留待核而不是比较整段叙述。
+// 参数 values 为责任主体章节的原文值。
+// 返回值 可比较的单位名称；长段落未命中明确句式时不返回。
+func responsibleEntityValues(values []value) []value {
+	result := make([]value, 0, len(values))
+	for _, item := range values {
+		text := strings.TrimSpace(item.text)
+		if text == "" {
+			continue
+		}
+		if utf8.RuneCountInString(text) <= 40 && !strings.ContainsAny(text, "。；;，,") {
+			result = append(result, item)
+			continue
+		}
+		if entity := responsibleEntityFrom(text); entity != "" {
+			item.text = entity
+			result = append(result, item)
+		}
+	}
+	return result
+}
+
+// maintenanceClauses 按“目前由X负责运行维护”等明确句式取实际运维主体。
+var maintenanceClauses = []*regexp.Regexp{
+	regexp.MustCompile(`目前由([^，。；;]{2,60}?)(?:负责)?(?:运行维护|运维)`),
+	regexp.MustCompile(`(?:运维|运行维护)(?:主体|单位)[：:为]?([^，。；;]{2,60})`),
+}
+
+// maintenanceEntityValues 用途 从明确句式提取运维主体，不把整段叙述当成单位名称。
+// 参数 registered 为已按运维主体登记的短值，paragraphs 为责任主体章节原文。
+// 返回值 可比较的运维主体名称；未命中明确句式时不返回。
+func maintenanceEntityValues(registered, paragraphs []value) []value {
+	var result []value
+	appendValue := func(item value, allowShort bool) {
+		text := strings.TrimSpace(item.text)
+		if text == "" {
+			return
+		}
+		if allowShort && utf8.RuneCountInString(text) <= 40 && !strings.ContainsAny(text, "。；;，,") {
+			result = append(result, item)
+			return
+		}
+		for _, pattern := range maintenanceClauses {
+			match := pattern.FindStringSubmatch(text)
+			if match == nil {
+				continue
+			}
+			entity := strings.TrimSpace(match[1])
+			if filled(entity) {
+				item.text = entity
+				result = append(result, item)
+				break
+			}
+		}
+	}
+	for _, item := range registered {
+		appendValue(item, true)
+	}
+	for _, item := range paragraphs {
+		appendValue(item, false)
+	}
+	return result
+}
+
+// responsibleEntityFrom 用途 按“X为该定级对象的定级责任单位”等明确句式取单位名称。
+// 参数 text 为责任主体章节原文。
+// 返回值 明确写出的责任单位，未命中时为空。
+func responsibleEntityFrom(text string) string {
+	for _, pattern := range responsibleClauses {
+		if match := pattern.FindStringSubmatch(text); match != nil {
+			entity := strings.TrimSpace(strings.TrimPrefix(match[1], "由"))
+			if filled(entity) {
+				return entity
+			}
+		}
+	}
+	return ""
 }
 
 // evaluateCertificate 用途 逐份核对表四采用选项及同栏已附证明的情况。
@@ -518,6 +630,7 @@ func unusedTechnologies(in auditInput) bool {
 
 var knownDate = regexp.MustCompile(`^([0-9]{4})\s*[年./-]\s*([0-9]{1,2})\s*[月./-]\s*([0-9]{1,2})\s*日?$`)
 var knownLevel = regexp.MustCompile(`^(?:第)?([一二三四五1-5])(?:级|等)?$`)
+var checkedLevelOption = regexp.MustCompile(`[√☑■▣●◉✓]\s*(?:第)?([一二三四五1-5])(?:级|等)?`)
 
 // dateValue 用途 将的确存在的日期和原件版式空白统一为年月日格式。
 // 参数 text 为日期字段原文。
@@ -538,14 +651,44 @@ func dateValue(text string) string {
 // 参数 text 为原始等级字段。
 // 返回值 数字等级，不能解析时为空。
 func levelValue(text string) string {
+	// 备案表旧版文字层把五个等级写成一行勾选项，只接受唯一勾选的等级。
+	if level := checkedLevelValue(text); level != "" {
+		return level
+	}
 	match := knownLevel.FindStringSubmatch(comparable(text))
 	if match == nil {
 		return ""
 	}
-	if level := strings.Index("一二三四五", match[1]); level >= 0 {
-		return strconv.Itoa(level/3 + 1)
+	level, _ := levelNumber(match[1])
+	return level
+}
+
+// checkedLevelValue 用途 从一行勾选项中取唯一勾选的等级。
+// 参数 text 为原件中的一行选项。
+// 返回值 唯一勾选的等级数字；没有勾选或多个勾选时为空。
+func checkedLevelValue(text string) string {
+	matches := checkedLevelOption.FindAllStringSubmatch(text, -1)
+	if len(matches) != 1 {
+		return ""
 	}
-	return match[1]
+	level, ok := levelNumber(matches[0][1])
+	if !ok {
+		return ""
+	}
+	return level
+}
+
+// levelNumber 用途 把一二三四五或半角数字等级归一为 1-5。
+// 参数 token 为单个等级字符。
+// 返回值 等级数字及能否识别。
+func levelNumber(token string) (string, bool) {
+	if level := strings.Index("一二三四五", token); level >= 0 {
+		return strconv.Itoa(level/3 + 1), true
+	}
+	if len(token) == 1 && token[0] >= '1' && token[0] <= '5' {
+		return token, true
+	}
+	return "", false
 }
 
 // codeValue 保留编号内部符号，避免将不同编号合并。
@@ -553,9 +696,9 @@ func levelValue(text string) string {
 // 返回值 忽略大小写和首尾空白后的值。
 func codeValue(text string) string { return strings.ToUpper(strings.TrimSpace(text)) }
 
-// objectNumberValue 用途 归一六位现行编号和历史五位编号，供对象关联和数量计算使用。
+// objectNumberValue 用途 归一当前五位及历史六位编号，供对象关联使用。
 // 参数 text 为定位到编号字段的实际原文。
-// 返回值 保留前导零的编号，格式不能确认时为空。
+// 返回值 保留前导零并区分两种长度的实际编号。本栏格式是否合规由表二规则判定。
 func objectNumberValue(text string) string {
 	digits := objectNumberDigits(text)
 	if len(digits) != objectNumberLength && len(digits) != legacyObjectNumberLength {

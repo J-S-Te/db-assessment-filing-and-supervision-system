@@ -247,7 +247,7 @@ func guardReportedLevelComparison(results []Result, files []reviewedDocument) {
 	result := &results[position]
 	left, right, formRef, reportRef := matchedFinalProtectionGrades(files)
 	result.findings = slices.DeleteFunc(slices.Clone(result.findings), func(finding reviewFinding) bool {
-		return finding.Field == "form_report_final_level" || claimsFinalLevelComparison(finding.Text)
+		return finding.Field == finalProtectionComparisonField || claimsFinalLevelComparison(finding.Text)
 	})
 	var lines []string
 	checked, independent, pendingOther := false, false, false
@@ -312,7 +312,8 @@ func matchedFinalProtectionGrades(files []reviewedDocument) (string, string, Evi
 			reportDoc = doc
 		}
 	}
-	if formDoc == nil || reportDoc == nil || !compatibleReportedLevelObjects(*formDoc, *reportDoc) {
+	if formDoc == nil || reportDoc == nil || !sameDateComparisonObject(*formDoc, *reportDoc) ||
+		!separateMaterialSources(formDoc.evidenceAt("", ""), reportDoc.evidenceAt("", "")) {
 		return "", "", Evidence{}, Evidence{}
 	}
 	left, formRef := uniqueProtectionGrade(reportedLevelFields(*formDoc)["level"])

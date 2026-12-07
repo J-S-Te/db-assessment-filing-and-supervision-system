@@ -1,0 +1,16 @@
+{
+  "ruleIds": [
+    "object_number",
+    "system_information",
+    "unit_information",
+    "classification_date",
+    "seals",
+    "responsible_person",
+    "protection_level",
+    "assets",
+    "business_description",
+    "carried_data",
+    "responsible_entity",
+    "filing_certificate"
+  ]
+}

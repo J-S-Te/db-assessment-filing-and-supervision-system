@@ -83,7 +83,8 @@ func TestUsageTraceMeasuresObjectNameRepairReduction(t *testing.T) {
 			ID: fmt.Sprintf("S%d", i+1), Text: "不含业务数据的合成来源",
 		}})
 	}
-	payload, err := json.Marshal(reviewFollowup{Stage: "cross_check", Sources: sourcePrompts(sources)})
+	payload, err := json.Marshal(reviewFollowup{Stage: "cross_check",
+		Rules: []Rule{{ID: SystemInformationRuleID}}, Sources: sourcePrompts(sources)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +97,7 @@ func TestUsageTraceMeasuresObjectNameRepairReduction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	focused := objectNameRepairWire(wire, sources[:2])
+	focused := focusedEvidenceRepairWire(wire, sources[:2], objectNameRepairPrompt, SystemInformationRuleID, "")
 	if len(focused) == 0 {
 		t.Fatal("定向纠错没有生成有效请求")
 	}

@@ -99,3 +99,67 @@ func topologyStaleReviewFixture() (reviewedDocument, Result) {
 	}}
 	return reviewedDocument{doc: doc, checks: []Result{checked}}, result
 }
+
+const scopedNoTopology = "【待核实】1、待核实：报告第8段、第12段及第9段已文字说明云部署、移动互联和防火墙边界，" +
+	"但第10段拓扑图无可用图像，需人工核对图中业务区、设备数量与位置、链路、互联、边界控制点及定级范围" +
+	"（R02-03、R02-04、R02-06、R02-07）。"
+
+// TestTopologyReviewResolvesObservedCaptionSummary 用途 验证引导段和紧邻原图归属不串用。
+// 参数 t 为带同源或缺失图像的资产发布测试上下文。
+// 返回值 无。
+func TestTopologyReviewResolvesObservedCaptionSummary(t *testing.T) {
+	for _, scenario := range []struct {
+		name   string
+		remove bool
+	}{
+		{"同报告引导段的原图已观察", true},
+		{"后续独立图片没有观察", true},
+		{"紧邻原图只有定位没有内容", false},
+		{"引导语与图之间另有正文", false},
+		{"另一份报告存在同段号", false},
+		{"同句前半段另有明确冲突", false},
+		{"同句结尾另有明确冲突", false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			file, _ := topologyStaleReviewFixture()
+			doc := file.doc
+			doc.Lines = append([]Line{{Location: "第 10 段", Text: "网络拓扑图如下所示："}}, doc.Lines...)
+			message := scopedNoTopology
+			evidence := slices.Clone(file.checks[0].Evidence)
+			switch scenario.name {
+			case "后续独立图片没有观察":
+				doc.Lines = append(doc.Lines,
+					Line{Location: "第 13 段", Text: "网络拓扑图如下所示："},
+					Line{Location: "第 14 段", TopologyImages: []string{"unread.png"}})
+			case "紧邻原图只有定位没有内容":
+				evidence[0].Kind = "image_location"
+			case "引导语与图之间另有正文":
+				doc.Lines[1].Location = "第 12 段"
+				doc.Lines = slices.Insert(doc.Lines, 1, Line{Location: "第 11 段", Text: "下一节为安全边界描述"})
+			case "同句前半段另有明确冲突":
+				message = strings.Replace(message, "防火墙边界，", "防火墙边界与原件不一致，", 1)
+			case "同句结尾另有明确冲突":
+				message += "同一位置的两个防火墙连接方向相反，待核。"
+			}
+			docs := []Document{doc}
+			if scenario.name == "另一份报告存在同段号" {
+				other := doc
+				other.AttachmentID = "other"
+				docs = append(docs, other)
+			}
+			unread := "第13段拓扑图无可用图像，需人工核对图中设备数量。"
+			checks := []Result{{RuleID: "assets", Status: "manual", TopologyStatus: topologyObserved,
+				Message: message + "\n" + unread + "\n" + uncertainTopologyAssets, Evidence: evidence}}
+			AppendLocalTopologyEvidence(checks, docs)
+			got := checks[0].Message
+			if strings.Contains(got, message) == scenario.remove {
+				t.Fatalf("引导语缺图提示应按当前图像证据保留或清除：%s", got)
+			}
+			for _, keep := range []string{unread, uncertainTopologyAssets} {
+				if !strings.Contains(got, keep) {
+					t.Fatalf("独立待核应保持原样，缺少 %q：%s", keep, got)
+				}
+			}
+		})
+	}
+}

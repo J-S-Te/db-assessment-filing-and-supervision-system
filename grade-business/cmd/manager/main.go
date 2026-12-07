@@ -240,6 +240,8 @@ func loadSettings() (settings, error) {
 	if err != nil {
 		return cfg, err
 	}
+	// 未显式配置时按评测协议把单案在途请求限制为两路；显式 case_model_concurrency 仍优先。
+	cfg.filingAI = cfg.filingAI.WithDefaultCaseConcurrency(2)
 	cfg.reviewRoot = env("GRADE_BUSINESS_AI_REVIEW_DIR", filepath.Join(cfg.attachments, ".ai-review"))
 	cfg.reportAI, err = aireview.LoadEngine(os.Getenv("GRADE_BUSINESS_AI_REVIEW_CONFIG"))
 	return cfg, err
@@ -423,7 +425,7 @@ func materialSource(records *cases.Service) precheck.Source {
 		}
 		materials := make([]precheck.Material, 0, len(snapshot.Attachments))
 		for _, file := range snapshot.Attachments {
-			materials = append(materials, precheck.Material{ID: file.ID, Kind: file.Kind, FileName: file.FileName})
+			materials = append(materials, precheck.Material{ID: file.ID, Kind: file.Kind, FileName: file.FileName, Digest: file.Digest})
 		}
 		return precheck.Snapshot{Revision: snapshot.Revision, Materials: materials}, nil
 	}
@@ -441,7 +443,7 @@ func materialContent(records *cases.Service, model *filingaudit.DeepSeek) preche
 			doc filingaudit.Document, name string, source io.ReaderAt, size int64,
 		) (filingaudit.Document, error) {
 			originals = nil
-			lines, err := filingaudit.Parse(ctx, name, source, size, reportextract.FilingPDFText)
+			lines, err := model.ParseReviewMaterial(ctx, id, name, source, size, reportextract.FilingPDFText)
 			doc.Lines = lines
 			if err == nil && doc.Kind == filingpolicy.DirectDocumentKind {
 				originals = lines

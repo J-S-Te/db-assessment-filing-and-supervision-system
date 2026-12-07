@@ -13,12 +13,12 @@ func TestReportGradeFrequencyUsesActualSameScopeResults(t *testing.T) {
 		Lines: wordLines([]string{"根据实际情况确定业务信息安全保护等级为第二级。",
 			"系统服务安全保护等级：第三级", "历史业务信息安全保护等级为第一级",
 			"业务信息安全保护等级", "系统服务安全保护等级", "第二级", "第三级",
-			"第一级", "第一级", "第一级", "最终等级：第三级"})}
+			"第一级", "第二级", "第二级", "最终等级：第三级"})}
 	for i := 3; i <= 6; i++ {
 		doc.Lines[i].Structure = &wordLocation{Table: 1, Row: (i-3)/2 + 1, Column: (i-3)%2 + 1}
 	}
 	for i := 7; i < 10; i++ {
-		doc.Lines[i].Matrix = &matrixCell{Table: 1, X: i - 6, Y: 1, ActualText: "第一级"}
+		doc.Lines[i].Matrix = &matrixCell{Table: 1, X: i - 6, Y: 1, ActualText: doc.Lines[i].Text}
 	}
 	doc.Lines[7].Matrix.DirectFill = "A6A6A6"
 	facts := readReportProtection(doc)

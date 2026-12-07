@@ -163,28 +163,10 @@ func filingPackageMetadata(name string) bool {
 // 参数 name 为已验证的文件路径。
 // 返回值 必传材料类别，其他材料返回空。
 func filingPackageCategory(name string) string {
-	if filingPackageMetadata(name) {
-		return ""
-	}
-	base := path.Base(name)
-	stem := strings.TrimSpace(strings.TrimSuffix(base, path.Ext(base)))
-	stem = filingTemplatePrefix.ReplaceAllString(stem, "")
-	stem = strings.TrimSpace(filingTemplateEdition.ReplaceAllString(stem, ""))
-	stem = strings.TrimSuffix(strings.TrimSuffix(stem, "模板"), "模版")
-	digits := strings.TrimLeft(stem, "0123456789")
-	withoutNumber := strings.TrimLeft(digits, "._-、 　")
-	if len(withoutNumber) < len(digits) && len(digits) < len(stem) {
-		stem = withoutNumber
-	}
-	switch strings.ToLower(stem) {
-	case "filing_form", "备案表", "备案登记表", "等保备案表",
-		"信息系统安全等级保护备案表", "网络安全等级保护备案表",
-		"信息系统安全等级保护备案登记表", "网络安全等级保护备案登记表",
-		"信息系统安全等级保护定级备案表", "网络安全等级保护定级备案表":
+	switch materialTitleKind(name) {
+	case materialKindForm:
 		return filingPackageForm
-	case "classification_report", "定级报告", "系统定级报告", "信息系统定级报告",
-		"等级保护定级报告", "等保定级报告",
-		"信息系统安全等级保护定级报告", "网络安全等级保护定级报告":
+	case materialKindReport:
 		return filingPackageReport
 	default:
 		return ""

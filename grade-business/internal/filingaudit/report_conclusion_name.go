@@ -6,9 +6,11 @@ import (
 )
 
 const (
-	reportConclusionNameField = "report_conclusion_object_name"
-	reportConclusionTitle     = "安全保护等级的确定"
-	reportConclusionNameRule  = "定级报告“安全保护等级的确定”结论表的定级对象名称，读取同列表头正下方的实填单元格，" +
+	reportConclusionNameField              = "report_conclusion_object_name"
+	reportConclusionTitle                  = "安全保护等级的确定"
+	reportConclusionNameAssociationPending = "对象归属待核。备案表表二 01 与定级报告 R14 结论表的实填名称不同，" +
+		"缺少可核实的同一对象依据，需确认材料归属。"
+	reportConclusionNameRule = "定级报告“安全保护等级的确定”结论表的定级对象名称，读取同列表头正下方的实填单元格，" +
 		"同一单元格中分行的文字合读为完整名称。引用实填值所在位置，并与备案表表二 01 核对。" +
 		"该实填格空白或不可读时，注明具体位置待核。"
 )
@@ -81,9 +83,15 @@ func reportConclusionNameBelow(doc Document, headerIndex int) (value, bool) {
 
 // claimsReportConclusionName 用途 识别旧格式中针对结论表名称实填值的说明。
 // 参数 line 为系统信息审核中的单条模型结论。
-// 返回值 涉及结论表名称取值或只引用了报告名称表头时为真。
+// 返回值 明确比较表二 01 与 R14，或涉及结论表名称取值时为真。
 func claimsReportConclusionName(line string) bool {
 	text := comparable(line)
+	if strings.Contains(text, "备案表") && strings.Contains(text, "表二01") &&
+		containsOne(text, []string{"r14", "结论表", reportConclusionTitle}) &&
+		(!containsOne(text, []string{"标题", "封面", "正文"}) ||
+			containsOne(text, []string{"均为", "均填写为", "均写为", "均载明为"})) {
+		return true
+	}
 	return containsOne(text, []string{"对象名称", "系统名称"}) &&
 		!containsOne(text, []string{"标题", "封面", "正文", "r01"}) &&
 		(containsOne(text, []string{"r14", "结论表", reportConclusionTitle}) ||
@@ -159,11 +167,22 @@ func compareReportConclusionName(finding *reviewFinding, formDoc, reportDoc Docu
 	left, refs := valuesFor(names, comparable)
 	counts, _ := valuesFor(formFields[filingCurrentCount], objectCountValue)
 	reportRef := finding.Evidence[0]
-	if len(left) != 1 || !separateMaterialSources(refs[0], reportRef) ||
-		len(counts) > 0 && (len(counts) != 1 || counts[0] != "1") ||
-		left[0] != reportName && hasAmbiguousObjectNumbers([]Document{formDoc, reportDoc}) {
+	formNumber, reportNumber := identityObjectNumber(formDoc), identityObjectNumber(reportDoc)
+	sameNumber := formNumber != "" && formNumber == reportNumber
+	hasBothNames := len(left) == 1 && separateMaterialSources(refs[0], reportRef)
+	bothActual := hasBothNames && known && dateObjectName(refs[0].Quote) != "" && dateObjectName(reportRef.Quote) != ""
+	if bothActual {
+		finding.Evidence = []Evidence{reportRef, refs[0]}
+	}
+	if !hasBothNames || len(counts) > 0 && (len(counts) != 1 || counts[0] != "1") ||
+		hasAmbiguousObjectNumbers([]Document{formDoc, reportDoc}) || left[0] != reportName && !sameNumber {
 		finding.Kind = "pending"
 		finding.Text = strings.TrimSuffix(finding.Text, "。") + "，请核对备案表表二 01 的同一对象名称。"
+		if bothActual && left[0] != reportName && !sameNumber {
+			finding.Text = reportConclusionNameAssociationPending
+		} else if bothActual {
+			finding.Text = "对象归属待核。请确认备案表表二 01 与报告 R14 是否属于同一对象。"
+		}
 		return
 	}
 	finding.Evidence = []Evidence{reportRef, refs[0]}

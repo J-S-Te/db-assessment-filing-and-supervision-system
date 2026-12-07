@@ -9,13 +9,13 @@ import (
 	"testing"
 )
 
-// TestFilingObjectFieldsReadWordCells 用途 核对六个分格的编号与两个独立的数量块。
+// TestFilingObjectFieldsReadWordCells 用途 核对五个分格的编号与两个独立的数量块。
 // 参数 t 为使用合成 DOCX 的测试上下文。
 // 返回值 无。
 func TestFilingObjectFieldsReadWordCells(t *testing.T) {
 	doc := objectFieldsFixture(t)
 	fields := collect([]Document{doc})[form]
-	for field, want := range map[string]string{"object": "260001", "current_count": "1", "total_count": "3"} {
+	for field, want := range map[string]string{"object": "26001", "current_count": "1", "total_count": "3"} {
 		normalize := objectCountValue
 		if field == "object" {
 			normalize = objectNumberValue
@@ -26,7 +26,7 @@ func TestFilingObjectFieldsReadWordCells(t *testing.T) {
 		}
 	}
 	reported, _ := valuesFor(reportedLevelFields(doc)["object"], objectNumberValue)
-	if !slices.Equal(reported, []string{"260001"}) {
+	if !slices.Equal(reported, []string{"26001"}) {
 		t.Errorf("用于报告比对的编号应和备案表读值一致：%v", reported)
 	}
 }
@@ -60,21 +60,21 @@ func TestFilingObjectReviewCorrectsPartialNumberAndCountClaims(t *testing.T) {
 				Text: falseNumber, Evidence: []aiCitation{firstDigit}}}
 		}
 		result := verifiedAIItem(item, index)
-		if result.Status == "fail" || !strings.Contains(result.Message, "260001") ||
-			!strings.Contains(result.Message, "顺序号为 0001") ||
+		if result.Status == "fail" || !strings.Contains(result.Message, "26001") ||
+			!strings.Contains(result.Message, "顺序号为 001") ||
 			!strings.Contains(result.Message, "表一 14") ||
 			strings.Contains(result.Message, falseNumber) || strings.Contains(result.Message, falseCount) ||
 			strings.Contains(result.Message, falseMissing) {
 			t.Errorf("错误的模型结论应由原件校正：%+v", result)
 		}
-		if len(result.Evidence) < 4 || result.Evidence[0].Quote != "0" {
-			t.Errorf("首个依据应定位到四位顺序号的首格：%+v", result.Evidence)
+		if len(result.Evidence) < 3 || result.Evidence[0].Quote != "0" {
+			t.Errorf("首个依据应定位到三位顺序号的首格：%+v", result.Evidence)
 		}
 	}
 }
 
 // TestFilingObjectSerialUsesActualSuffixCells 用途 按右侧实填格确认顺序号和原件锚点。
-// 参数 t 为六格编号、合并填写及旧版五格的测试上下文。
+// 参数 t 为五格编号、合并填写和历史格式的测试上下文。
 // 返回值 无。
 func TestFilingObjectSerialUsesActualSuffixCells(t *testing.T) {
 	doc := objectFieldsFixture(t)
@@ -88,11 +88,11 @@ func TestFilingObjectSerialUsesActualSuffixCells(t *testing.T) {
 	}
 	var actual evaluation
 	evaluateFilingObjectFact(&actual, doc, filingObjectField)
-	if len(locations) != 4 || len(actual.Evidence) != 4 || len(actual.Notes) != 1 {
-		t.Fatalf("应引用实际的四个顺序号格：%v，实际为 %+v", locations, actual)
+	if len(locations) != 3 || len(actual.Evidence) != 3 || len(actual.Notes) != 1 {
+		t.Fatalf("应引用实际的三个顺序号格：%v，实际为 %+v", locations, actual)
 	}
 	for i, ref := range actual.Evidence {
-		if ref.Location != locations[i] || ref.Quote != string("0001"[i]) {
+		if ref.Location != locations[i] || ref.Quote != string("001"[i]) {
 			t.Errorf("第 %d 个顺序号格定位错误：%+v", i+1, ref)
 		}
 	}
@@ -110,11 +110,14 @@ func TestFilingObjectSerialUsesActualSuffixCells(t *testing.T) {
 		proof string
 		kind  string
 	}{
-		{"整格编号", []string{"260001"}, "0001", "checked"},
-		{"年份和顺序号分别合并", []string{"26", "0001"}, "0001", "checked"},
-		{"旧版五格", []string{"2", "6", "0", "0", "1"}, "四位", "pending"},
-		{"空白格", []string{"2", "6", "0", "", "0", "1"}, "四位", "pending"},
-		{"顺序号为零", []string{"2", "6", "0", "0", "0", "0"}, "0001", "defect"},
+		{"整格编号", []string{"26001"}, "001", "checked"},
+		{"年份和顺序号分别合并", []string{"26", "001"}, "001", "checked"},
+		{"全角实填", []string{"２", "６", "０", "０", "１"}, "001", "checked"},
+		{"世纪前导零", []string{"00001"}, "00001", "checked"},
+		{"旧版六格", []string{"2", "6", "0", "0", "0", "1"}, "260001", "defect"},
+		{"空白格", []string{"2", "6", "0", "", "1"}, "三位", "pending"},
+		{"错误年份", []string{"A", "6", "0", "0", "1"}, "五位数字", "defect"},
+		{"顺序号为零", []string{"2", "6", "0", "0", "0"}, "001", "defect"},
 	} {
 		var result evaluation
 		doc := objectFieldsFixture(t, scenario.cells...)
@@ -128,12 +131,12 @@ func TestFilingObjectSerialUsesActualSuffixCells(t *testing.T) {
 }
 
 // objectFieldsFixture 用途 模拟 Word 中的独立字段序号、纵向合并的表一和逐格填写的表二。
-// 参数 t 为测试上下文，numberCells 为编号实填格，省略时生成 260001。
+// 参数 t 为测试上下文，numberCells 为编号实填格，省略时生成 26001。
 // 返回值 可用于本地规则和模型核验的同一份备案表。
 func objectFieldsFixture(t *testing.T, numberCells ...string) Document {
 	t.Helper()
 	if len(numberCells) == 0 {
-		numberCells = []string{"2", "6", "0", "0", "0", "1"}
+		numberCells = []string{"2", "6", "0", "0", "1"}
 	}
 	var markup strings.Builder
 	markup.WriteString(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>`)

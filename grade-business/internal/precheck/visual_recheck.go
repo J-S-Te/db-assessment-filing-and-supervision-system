@@ -186,10 +186,11 @@ func lockAndQueueVisualRecheck(ctx context.Context, tx pgx.Tx, filing string, pl
 	err = tx.QueryRow(ctx, `INSERT INTO filing_prechecks
 		(filing_id,revision,materials,policy_version,policy_rules,check_profile,findings,check_results,
 		check_source,fallback_reason,unit_fingerprint,material_reviews,material_review_total,
-		audit_coverage,audit_issues,industry_type,visual_recheck)
+		audit_coverage,audit_issues,industry_type,visual_recheck,authorized_by,authorized_at)
 		SELECT filing_id,revision,materials,policy_version,policy_rules,check_profile,findings,check_results,
 		check_source,fallback_reason,unit_fingerprint,material_reviews,material_review_total,
-		audit_coverage,audit_issues,industry_type,$2 FROM filing_precheck_history WHERE id=$1
+		audit_coverage,audit_issues,industry_type,$2,authorized_by,authorized_at
+		FROM filing_precheck_history WHERE id=$1
 		RETURNING id::text`, latest, plan).Scan(&child)
 	if err != nil {
 		return "", err
@@ -312,7 +313,7 @@ func (s *Service) assessVisualRecheck(ctx context.Context, run *aiExecution, doc
 	}
 	modelCtx, cancel := context.WithTimeout(ctx, min(4*time.Minute, 2*s.assessor.Timeout()))
 	defer cancel()
-	modelCtx = filingaudit.WithUsageObserver(modelCtx, run.recordUsage)
+	modelCtx = run.withModelObservations(modelCtx)
 	if limited, ok := s.assessor.(interface {
 		ModelBatchLimits() filingaudit.ModelBatchLimits
 	}); ok {

@@ -3072,6 +3072,17 @@ paths:
         in: query
         description: 显式重审忽略旧批次检查点，同一任务可续跑。排队任务可提升，普通任务执行中返回冲突。
         schema: {type: boolean, default: false}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                authorizeExternalProcessing:
+                  type: boolean
+                  description: 确认外部模型处理。在新批次记录当前会话账号及时间，初始阶段缺省时仍按现有方式执行。
       responses:
         '202':
           description: 业务操作结果
@@ -3176,6 +3187,43 @@ paths:
                 "$ref": "#/components/schemas/Precheck"
         default:
           "$ref": "#/components/responses/Error"
+  "/filings/{id}/prechecks/{jobId}/stage-detail":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string}, description: 任务 UUID 或 latest}
+    - name: stage
+      in: query
+      required: true
+      schema: {$ref: "#/components/schemas/PrecheckDetailStage"}
+    get:
+      operationId: getPrecheckStageDetail
+      summary: 读取预审节点的代码检查、模型实发和结构化回执
+      responses:
+        '200':
+          description: 选定预审批次的节点详情
+          content: {application/json: {schema: {$ref: "#/components/schemas/PrecheckStageDetail"}}}
+        '400': {$ref: "#/components/responses/Error"}
+        '404': {$ref: "#/components/responses/Error"}
+        default: {$ref: "#/components/responses/Error"}
+  "/filings/{id}/prechecks/{jobId}/stage-detail/{callId}":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string}, description: 任务 UUID 或 latest}
+    - {name: callId, in: path, required: true, schema: {type: string}}
+    - name: stage
+      in: query
+      required: true
+      schema: {$ref: "#/components/schemas/PrecheckDetailStage"}
+    get:
+      operationId: getPrecheckCallContent
+      summary: 读取本次实发调用的脱敏文本及校验结果
+      responses:
+        '200':
+          description: 单次调用的实际收发文字
+          content: {application/json: {schema: {$ref: "#/components/schemas/PrecheckCallContent"}}}
+        '400': {$ref: "#/components/responses/Error"}
+        '404': {$ref: "#/components/responses/Error"}
+        default: {$ref: "#/components/responses/Error"}
   "/filings/{id}/prechecks/{jobId}/cancel":
     parameters:
     - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
@@ -18724,6 +18772,108 @@ components:
       type: string
       enum: [filing_form, classification_report]
       description: 同一合订附件内的材料范围。独立附件及其他未拆分材料省略。
+    PrecheckDetailStage:
+      type: string
+      enum: [queued, materials, deepseek, deepseek_compare, deepseek_summary, deepseek_vision, local_rules, fallback, resume_wait]
+    PrecheckStageDetail:
+      type: object
+      additionalProperties: false
+      required: [stage, requestCount, items, requests]
+      properties:
+        stage: {$ref: "#/components/schemas/PrecheckDetailStage"}
+        requestCount:
+          type: integer
+          minimum: 0
+          description: 当前节点已落库且确认实发的物理请求数，含实际重试。
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/PrecheckStageItem"}
+        requests:
+          type: array
+          items: {$ref: "#/components/schemas/PrecheckStageRequest"}
+        publishedResults:
+          type: array
+          description: 后台证据核验后发布的现有业务结果，原回执另由 requests 提供。
+          items: {$ref: "#/components/schemas/PrecheckStageItem"}
+    PrecheckStageItem:
+      type: object
+      additionalProperties: false
+      required: [id, title, executor]
+      properties:
+        id: {type: string}
+        ruleId: {type: string}
+        field: {type: string}
+        scopeKey: {type: string}
+        action:
+          type: string
+          enum: [independent, comparison, summary, cross_material, field, reused_cross_material]
+        title: {type: string}
+        executor: {type: string, enum: [code, ai, unknown]}
+        status: {type: string}
+        message: {type: string, description: 已发布的脱敏业务说明。}
+        requestCount:
+          type: integer
+          minimum: 0
+          description: 能明确归到该条目的物理请求数，历史来源不足时省略。
+        callIds:
+          type: array
+          items: {type: string}
+    PrecheckStageRequest:
+      type: object
+      additionalProperties: false
+      required: [id, stage, outcome, durationMs]
+      properties:
+        id: {type: string}
+        stage: {$ref: "#/components/schemas/PrecheckDetailStage"}
+        ruleIds:
+          type: array
+          items: {type: string}
+        outcome: {type: string}
+        validation: {type: string}
+        durationMs: {type: integer, format: int64, nullable: true}
+        attempt: {type: integer, minimum: 1}
+        retryReason: {type: string}
+        contentAvailable: {type: boolean, description: 该次调用有已留存的正文。}
+        detailTruncated: {type: boolean, description: 调用的结构化审核条目达到记录上限。}
+        returned:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [ruleId, status]
+            properties:
+              ruleId: {type: string}
+              field: {type: string}
+              status:
+                type: string
+                enum: [pass, fail, manual, not_applicable, observed, partial, unreadable, match, conflict, unresolved]
+              action: {type: string, enum: [cross_material]}
+              kind: {type: string, enum: [defect, cross_defect, pending, compare, checked]}
+              findingCount: {type: integer, minimum: 0}
+    PrecheckCallContent:
+      type: object
+      additionalProperties: false
+      required: [content, validation]
+      properties:
+        validation: {type: string}
+        validationReason: {type: string}
+        content:
+          type: object
+          additionalProperties: false
+          properties:
+            request:
+              type: array
+              items:
+                type: object
+                required: [role, text]
+                additionalProperties: false
+                properties:
+                  role: {type: string}
+                  text: {type: string}
+            response: {type: string}
+            imagesOmitted: {type: boolean}
+            requestTruncated: {type: boolean}
+            responseTruncated: {type: boolean}
     Precheck:
       type: object
       additionalProperties: false
@@ -18745,6 +18895,25 @@ components:
           - cancelled
         stale:
           type: boolean
+        authorizedBy:
+          type: string
+          format: uuid
+          description: 发起本批次时确认外部处理的账号标识，无授权记录时省略；无授权记录的批次不调用模型，仅执行本地规则。
+        authorizedAt:
+          type: string
+          format: date-time
+          description: 发起本批次时记录的外部处理授权时间，无授权记录时省略。
+        initialReview:
+          type: object
+          description: 排队及运行中可展示的阶段结果。终态结果通过同一批次接口返回。
+          additionalProperties: false
+          required: [coverage]
+          properties:
+            findings: {$ref: "#/components/schemas/Precheck/properties/findings"}
+            coverage: {$ref: "#/components/schemas/Precheck/properties/coverage"}
+            confirmedIssues:
+              type: array
+              items: {$ref: "#/components/schemas/FilingAuditIssue"}
         findings:
           type: array
           items:
@@ -18823,8 +18992,42 @@ components:
                   fileName: {type: string}
                   scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
                   location: {type: string}
+                  kind:
+                    type: string
+                    description: 缺口类别，供下游按类别分流
+                    enum: [unreadable, no_text_layer, visual_unverified, field_unverified, model_incomplete, budget_skipped, execution_failed]
                   reason: {type: string}
+                  subcheckRuleId: {type: string}
+                  subcheckKey: {type: string}
+                  subcheckScopeKey:
+                    type: string
+                    pattern: '^[a-f0-9]{64}$'
+                    description: 与规则和字段组合定位待核回执。无字段归属的缺口省略。
                   visualRecheck: {type: string, enum: [topology, unsupported]}
+        resultSha256:
+          type: string
+          description: 终态结果摘要，对规则结论与覆盖范围取 SHA-256；历史批次省略
+        completedWithGaps:
+          type: boolean
+          description: 批次已结束但存在未完成核验范围时为真，下游不得当作完整结论
+        gapCodes:
+          type: array
+          description: 本批次实际出现的缺口类别，未分类缺口省略
+          items:
+            type: string
+            enum: [unreadable, no_text_layer, visual_unverified, field_unverified, model_incomplete, budget_skipped, execution_failed]
+        integrityProblems:
+          type: array
+          description: 离线自洽校验发现的投影不一致，正常结果为空
+          items:
+            type: object
+            additionalProperties: false
+            required: [code, message]
+            properties:
+              code: {type: string}
+              message: {type: string}
+              ruleId: {type: string}
+              issueId: {type: string}
         fallbackReason:
           type: string
           description: 等待自动续审、保留部分审核结果或执行本地规则时的说明
@@ -18950,6 +19153,28 @@ components:
               location: {type: string}
               quote: {type: string}
               kind: {type: string}
+              verificationStatus: {$ref: "#/components/schemas/EvidenceVerificationStatus"}
+        reviewLocations:
+          type: array
+          description: 可查阅的待核原件范围，与已验证原文引用独立。
+          items:
+            type: object
+            required: [attachmentId, fileName, location, quote, label]
+            properties:
+              attachmentId: {type: string}
+              fileName: {type: string}
+              scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
+              label: {type: string}
+              location: {type: string}
+              quote: {type: string, enum: ['']}
+              wordAnchor:
+                type: object
+                required: [paragraph]
+                properties:
+                  paragraph: {type: integer}
+                  table: {type: integer}
+                  row: {type: integer}
+                  column: {type: integer}
         review:
           type: object
           required: [decision, remark, version, reviewer, reviewedAt]
@@ -19004,9 +19229,14 @@ components:
                 scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
                 location: {type: string}
                 quote: {type: string}
+                verificationStatus: {$ref: "#/components/schemas/EvidenceVerificationStatus"}
         evidence:
           type: array
           items: {$ref: "#/components/schemas/FilingMaterialEvidence"}
+    EvidenceVerificationStatus:
+      type: string
+      enum: [verified, unverifiable, not_checked]
+      description: 异步终审的文本引文定位状态。默认关闭时省略，不改变规则结论。
     FilingMaterialEvidence:
       type: object
       required: [attachmentId, fileName, location, quote]
@@ -19018,6 +19248,7 @@ components:
         quote: {type: string}
         kind: {type: string, enum: [image, image_location, embedded_certificate_image_cloud, embedded_certificate_image_bigdata]}
         visualRegionId: {type: string}
+        verificationStatus: {$ref: "#/components/schemas/EvidenceVerificationStatus"}
         wordAnchor:
           type: object
           description: Word 原件解析器的段落和可选的物理单元格坐标。

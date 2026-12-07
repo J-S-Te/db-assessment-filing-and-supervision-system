@@ -3,29 +3,39 @@ package filingaudit
 import (
 	"slices"
 	"strings"
-	"time"
 )
 
-// ModelFallbackScope 用途 找出模型尚未完成的规则，并区分是否已有可用原件证据。
-// 参数 reviewed 为已经经过模型证据校验流程的逐项结果。
-// 返回值 按目录排列的缺项，以及是否至少有一项保留了模型校验通过的原件证据。
-func ModelFallbackScope(reviewed []Result) ([]Rule, bool) {
+// ModelRuleReceipts 用途 为缺少有效模型结果的规则保留明确、可统计的执行回执。
+// 参数 reviewed 为经过原件证据校验的模型结果。
+// 返回值 发布回执、缺模型结论的规则，以及是否至少有一项现成模型依据。
+func ModelRuleReceipts(reviewed []Result) ([]Result, []Rule, bool) {
+	byRule := make(map[string]Result, len(reviewed))
+	for _, check := range reviewed {
+		byRule[check.RuleID] = check
+	}
+	receipts := make([]Result, 0, len(catalog))
 	var missing []Rule
 	var hasEvidence bool
 	for _, rule := range catalog {
-		index := slices.IndexFunc(reviewed, func(check Result) bool { return check.RuleID == rule.ID })
-		if index < 0 {
+		check := byRule[rule.ID]
+		incomplete := slices.ContainsFunc(protectionMessageLines(check.Message), IsIncompleteRuleMessage)
+		if incomplete || !hasModelRuleDecision(check) {
 			missing = append(missing, rule)
-			continue
+			check.RuleID = rule.ID
+			if check.Status != "fail" || !hasAuditProof(check) {
+				if check.Status != "manual" || strings.TrimSpace(check.Message) == "" {
+					check.Status, check.Message = "manual", incompleteReviewMessage
+				}
+			}
 		}
-		check := reviewed[index]
-		if !hasModelRuleDecision(check) {
-			missing = append(missing, rule)
-		}
+		receipts = append(receipts, check)
+	}
+	PublishRoutedAuditFacts(receipts)
+	for _, check := range receipts {
 		hasEvidence = hasEvidence ||
 			!slices.Contains(protectionMessageLines(check.Message), invalidEvidenceMessage) && hasAuditProof(check)
 	}
-	return missing, hasEvidence
+	return receipts, missing, hasEvidence
 }
 
 // hasModelRuleDecision 用途 区分有效的逐项核验或待核意见和执行中断占位。
@@ -38,74 +48,6 @@ func hasModelRuleDecision(check Result) bool {
 	}
 	return (check.Status == "pass" || check.Status == "fail" || check.Status == "not_applicable") &&
 		hasAuditProof(check)
-}
-
-// EvaluateLocalFallback 用途 仅执行缺项对应的本地正文规则并保留既有模型结论。
-// 参数 reviewed 为已验证的模型结果，missing 为待补规则，docs、unit、asOf 为原件、名录及核对日期。
-// 返回值 按目录排序的合并结果，有原件证据的模型判定优先。
-func EvaluateLocalFallback(reviewed []Result, missing []Rule, docs []Document, unit Unit, asOf time.Time) []Result {
-	if len(missing) == 0 {
-		return reviewed
-	}
-	return MergeLocalChecks(reviewed, evaluateSelectedRules(docs, unit, asOf, missing))
-}
-
-// MergeLocalChecks 用途 按规则补入本地结果并保留已核验的模型结论。
-// 参数 reviewed、local 分别为已通过证据验证的模型结果及缺项的本地核对结果。
-// 返回值 按正式规则目录排列的结果，原图观察及原有待核范围一并保留。
-func MergeLocalChecks(reviewed, local []Result) []Result {
-	if len(reviewed) == 0 {
-		return local
-	}
-	byRule := make(map[string]Result, len(reviewed))
-	for _, check := range reviewed {
-		byRule[check.RuleID] = check
-	}
-	for _, check := range local {
-		model := byRule[check.RuleID]
-		if hasModelRuleDecision(model) {
-			continue
-		}
-		if model.TopologyStatus != "" {
-			// 本地正文不能完成图文核对，保留模型留下的观察位置及待核状态。
-			check.TopologyStatus = model.TopologyStatus
-			preserveMergedTopology(&check, model)
-			if check.Status != "fail" && check.TopologyStatus != topologyObserved {
-				check.Status = "manual"
-			}
-		} else if model.Status == "manual" && slices.Contains(protectionMessageLines(model.Message), incompleteSummaryMessage) {
-			check = preserveIncompleteModelEvidence(check, model)
-		}
-		byRule[check.RuleID] = check
-	}
-	return orderedRules(byRule, catalog)
-}
-
-// preserveIncompleteModelEvidence 用途 保留终审未完成时单件阶段留下的原件和待核发现。
-// 参数 local、model 为本地补审结果及模型终审缺项的部分证据。
-// 返回值 仍按各自证据判定的结果，单件待核事项不随本地判定升级。
-func preserveIncompleteModelEvidence(local, model Result) Result {
-	if local.Status != "manual" && !hasAuditProof(local) {
-		return model
-	}
-	findings := slices.Clone(model.findings)
-	for i := range findings {
-		if findings[i].Kind == "defect" || findings[i].Kind == "cross_defect" {
-			findings[i].Kind = "pending"
-		}
-	}
-	var unassigned []Evidence
-	for _, ref := range model.Evidence {
-		if !slices.ContainsFunc(findings, func(finding reviewFinding) bool { return slices.Contains(finding.Evidence, ref) }) {
-			unassigned = append(unassigned, ref)
-		}
-	}
-	if len(unassigned) > 0 {
-		findings = append(findings, reviewFinding{Kind: "pending", Text: incompleteSummaryMessage, Evidence: unassigned})
-	}
-	// 各事项独立挂载引文，前序查阅依据不会归到本地确认的缺陷下。
-	local.findings = mergeReviewFindings(local.findings, findings)
-	return local
 }
 
 // preserveMergedTopology 用途为保留资产缺陷以外已取得的图文核对及具体待核事项。
@@ -225,12 +167,38 @@ func specificTopologyReview(field, line string) bool {
 
 // appendUniqueTopologyEvidence 用途为合并图文核对出处并保留原先的显示顺序。
 // 参数 existing、incoming 分别为已保留的引用与追加的引文。
-// 返回值 保留原引文，只有未出现过的精确引用会追加。
+// 返回值 保留原引文及已有定位标注，只追加尚未出现的精确引用。
 func appendUniqueTopologyEvidence(existing []Evidence, incoming ...Evidence) []Evidence {
 	for _, ref := range incoming {
-		if !slices.Contains(existing, ref) {
+		index := slices.IndexFunc(existing, func(prior Evidence) bool {
+			return sameEvidenceReference(prior, ref)
+		})
+		if index < 0 {
 			existing = append(existing, ref)
+			continue
+		}
+		if existing[index].VerificationStatus == "" && ref.VerificationStatus != "" {
+			existing = slices.Clone(existing)
+			existing[index].VerificationStatus = ref.VerificationStatus
+			if existing[index].WordAnchor.Paragraph == 0 {
+				existing[index].WordAnchor = ref.WordAnchor
+			}
 		}
 	}
 	return existing
+}
+
+// sameEvidenceReference 用途 判断两条引文是否指向相同的原件文字或图像。
+// 参数 first、second 为待合并的引用。
+// 返回值 引用相同时为真；已标注引文允许本轮新证据尚未补齐 Word 锚点。
+func sameEvidenceReference(first, second Evidence) bool {
+	if first.VerificationStatus == "" && second.VerificationStatus == "" {
+		return first == second
+	}
+	if first.WordAnchor.Paragraph == 0 || second.WordAnchor.Paragraph == 0 {
+		// 单图补审会在合并完成后附锚点，继承已标注引文时保留父批次的锚点。
+		first.WordAnchor, second.WordAnchor = WordEvidenceAnchor{}, WordEvidenceAnchor{}
+	}
+	first.VerificationStatus, second.VerificationStatus = "", ""
+	return first == second
 }

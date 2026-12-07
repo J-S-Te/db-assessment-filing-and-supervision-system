@@ -15,20 +15,38 @@ import (
 
 // DeepSeekConfig 承载可调整的 DeepSeek 预审参数，不含凭据。
 type DeepSeekConfig struct {
-	Model                   string         `json:"model"`
-	ReasoningEffort         string         `json:"reasoning_effort"`
-	DocumentReasoningEffort string         `json:"document_reasoning_effort"`
-	IncludeImages           bool           `json:"include_images"` // 历史配置兼容，视觉只读取明确批准的区域。
-	VisionRegions           []VisionRegion `json:"vision_regions,omitempty"`
-	TimeoutSeconds          int            `json:"timeout_seconds"`
-	SummaryTimeoutSeconds   int            `json:"summary_timeout_seconds,omitempty"`
-	MaxTokens               int            `json:"max_tokens"`
-	ReportMaxTokens         int            `json:"report_max_tokens,omitempty"`
-	SummaryMaxTokens        int            `json:"summary_max_tokens,omitempty"`
-	RetryMaxTokens          int            `json:"retry_max_tokens,omitempty"`
-	MaxBatchModelCalls      int64          `json:"max_batch_model_calls,omitempty"`
-	MaxBatchTokens          int64          `json:"max_batch_tokens,omitempty"`
-	maxTokensExplicit       bool
+	Model                             string         `json:"model"`
+	ReasoningEffort                   string         `json:"reasoning_effort"`
+	DocumentReasoningEffort           string         `json:"document_reasoning_effort"`
+	IncludeImages                     bool           `json:"include_images"` // 历史配置兼容，视觉只读取明确批准的区域。
+	VisionRegions                     []VisionRegion `json:"vision_regions,omitempty"`
+	TimeoutSeconds                    int            `json:"timeout_seconds"`
+	SummaryTimeoutSeconds             int            `json:"summary_timeout_seconds,omitempty"`
+	MaxTokens                         int            `json:"max_tokens"`
+	ReportMaxTokens                   int            `json:"report_max_tokens,omitempty"`
+	SummaryMaxTokens                  int            `json:"summary_max_tokens,omitempty"`
+	RetryMaxTokens                    int            `json:"retry_max_tokens,omitempty"`
+	MaxBatchModelCalls                int64          `json:"max_batch_model_calls,omitempty"`
+	MaxBatchTokens                    int64          `json:"max_batch_tokens,omitempty"`
+	ReuseVerifiedGradeEvidence        bool           `json:"reuse_verified_grade_evidence,omitempty"`
+	ReuseExactWindowWork              bool           `json:"reuse_exact_window_work,omitempty"`
+	RequireGradeObligationReceipts    bool           `json:"require_grade_obligation_receipts,omitempty"`
+	TrialWindowOutputBudget           bool           `json:"trial_window_output_budget,omitempty"`
+	TrialWindowRelationships          bool           `json:"trial_window_relationships,omitempty"`
+	OptimizeTerminalSummary           bool           `json:"optimize_terminal_summary,omitempty"`
+	TerminalCodeMerge                 bool           `json:"terminal_code_merge,omitempty"`
+	PruneLocalRules                   bool           `json:"prune_local_rules,omitempty"`
+	ObjectScopedSources               bool           `json:"object_scoped_sources,omitempty"`
+	RequireTerminalObligationReceipts bool           `json:"require_terminal_obligation_receipts,omitempty"`
+	GlobalModelConcurrency            int            `json:"global_model_concurrency,omitempty"`
+	CaseModelConcurrency              int            `json:"case_model_concurrency,omitempty"`
+	// caseConcurrencyExplicit 记录部署方是否显式给出单案并发，供生产默认值判断。
+	caseConcurrencyExplicit      bool
+	IndependentReviewConcurrency int  `json:"independent_review_concurrency,omitempty"`
+	OverlapReviewStages          bool `json:"overlap_review_stages,omitempty"`
+	ReuseStableArtifacts         bool `json:"reuse_stable_artifacts,omitempty"`
+	LocateEvidence               bool `json:"locate_evidence,omitempty"`
+	maxTokensExplicit            bool
 }
 
 type deepSeekFile struct {
@@ -104,7 +122,7 @@ func checkDeepSeekConfigPath(path string) error {
 func defaultDeepSeekConfig() DeepSeekConfig {
 	return DeepSeekConfig{
 		Model: "deepseek-flash", ReasoningEffort: "high", DocumentReasoningEffort: "high",
-		TimeoutSeconds: 180, MaxTokens: 16384,
+		TimeoutSeconds: 180, MaxTokens: 16384, GlobalModelConcurrency: 6,
 	}
 }
 
@@ -126,13 +144,15 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 		return config, errors.New("DeepSeek 预审配置必须是一个 JSON 对象")
 	}
 	var output struct {
-		MaxTokens *int `json:"max_tokens"`
+		MaxTokens            *int `json:"max_tokens"`
+		CaseModelConcurrency *int `json:"case_model_concurrency"`
 	}
 	// 严格解析已完成。独立识别字段是否显式给出，保留相同数值时的部署语义。
 	if err := json.Unmarshal(data, &output); err != nil {
 		return config, errors.New("DeepSeek 预审输出配置无法读取")
 	}
 	config.maxTokensExplicit = output.MaxTokens != nil
+	config.caseConcurrencyExplicit = output.CaseModelConcurrency != nil
 	if err := validateVisionRegions(config.VisionRegions); err != nil {
 		return config, err
 	}
@@ -162,7 +182,24 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	if config.MaxBatchModelCalls < 0 || config.MaxBatchTokens < 0 {
 		return config, errors.New("DeepSeek 整案请求次数和 token 上限不能为负数")
 	}
+	if config.GlobalModelConcurrency < 0 {
+		return config, errors.New("DeepSeek 全局并发上限不能为负数")
+	}
+	if config.IndependentReviewConcurrency < 0 || config.IndependentReviewConcurrency > 4 {
+		return config, errors.New("DeepSeek independent_review_concurrency 只接受 0（全部规则组并发）或 1–4")
+	}
+	if config.CaseModelConcurrency < 0 || config.CaseModelConcurrency > 4 {
+		return config, errors.New("DeepSeek case_model_concurrency 只接受 0（不限制单案）或 1–4")
+	}
 	return config, nil
+}
+
+// independentReviewLimit 用途 读取单批独立审核可并行执行的模型请求数。
+// 参数 无。
+// 返回值 本批已按材料量确定的名额；尚未确定时为配置的固定名额，未配置时为现行默认名额。
+func (d *DeepSeek) independentReviewLimit() int {
+	// 零表示不限制单份材料的规则组并行数，由全局供应商名额控制实际并发。
+	return d.config.IndependentReviewConcurrency
 }
 
 // validReasoningEffort 用途 检查配置是否使用模型支持的推理档位。
@@ -177,17 +214,55 @@ func validReasoningEffort(effort string) bool {
 	}
 }
 
+// reviewProfileInput 汇总会改变审核判断的配置、规则目录和正式提示文本。
+type reviewProfileInput struct {
+	Config  DeepSeekConfig `json:"config"`
+	Rules   []Rule         `json:"rules"`
+	Prompts string         `json:"prompts"`
+}
+
+// reviewPromptMaterial 汇集会改变判断结果的正式提示文本。
+// 参数 无。
+// 返回值 供档案指纹使用的稳定文本。
+func reviewPromptMaterial() string {
+	return strings.Join([]string{
+		auditSystemPrompt, serverComparisonPrompt, localAuditScopePrompt,
+		filingFormReviewPrompt, filingIndustryPrompt, classificationReportReviewPrompt,
+	}, "\x00")
+}
+
 // Profile 用途 生成用于材料预审缓存的参数指纹。
 // 参数 无。
-// 返回值 随模型参数或提示协议变化的标识。
-func (d *DeepSeek) Profile() string {
+// 返回值 随规则目录、提示文本或模型参数变化的标识。
+func (d *DeepSeek) Profile() string { return d.profileWithRules(Rules()) }
+
+// profileWithRules 用途 按给定规则目录生成审核档案指纹。
+// 参数 rules 为本次参与判断的规则目录。
+// 返回值 随规则、提示文本、模型参数和图像协议变化的标识。
+func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	config := d.config
 	// 调度预算影响允许发出的请求，已核验判断的复用条件不随额度变化。
 	config.MaxBatchModelCalls, config.MaxBatchTokens = 0, 0
-	raw, _ := json.Marshal(config)
+	config.GlobalModelConcurrency = 0
+	config.CaseModelConcurrency = 0
+	config.IndependentReviewConcurrency = 0
+	// 引文回查仅标注终审输出，保留旧批次及模型检查点的档案指纹。
+	config.LocateEvidence = false
+	raw, _ := json.Marshal(reviewProfileInput{Config: config, Rules: rules, Prompts: reviewPromptMaterial()})
+	if d.imageTextVersion != "" {
+		raw = append(raw, '\n')
+		raw = append(raw, originalImageTextProtocol...)
+		raw = append(raw, '\n')
+		raw = append(raw, d.imageTextVersion...)
+	}
 	digest := sha256.Sum256(raw)
-	return "deepseek-v28-" + hex.EncodeToString(digest[:])
+	return "deepseek-" + hex.EncodeToString(digest[:])
 }
+
+// EvidenceLocationEnabled 用途 报告当前预审是否显式开启终审引文回查。
+// 参数 无。
+// 返回值 启用终审引文标注时为真。
+func (d *DeepSeek) EvidenceLocationEnabled() bool { return d.config.LocateEvidence }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。
 // 参数 无。

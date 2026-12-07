@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"grade-business/internal/filingaudit"
 	"grade-business/internal/filingpolicy"
@@ -159,9 +160,41 @@ func classifyAuditDocument(doc filingaudit.Document) filingaudit.Document {
 // 返回值 可进入预审或覆盖记录的一项，已读且无关的材料返回空。
 func retainedAuditDocument(doc filingaudit.Document) []filingaudit.Document {
 	if doc.Kind == "" && doc.UnreadableReason == "" {
-		return nil
+		if !hasOfficialFilingTitle(doc.Lines) {
+			return nil
+		}
+		doc.UnreadableReason = "材料类别无法识别，未纳入内容审核"
 	}
 	return []filingaudit.Document{doc}
+}
+
+// filingOfficialTitles 是 2025 版正式模板的标题，只用于判断无法分类的文稿是否仍应按备案主材料登记缺口。
+var filingOfficialTitles = []string{"网络安全等级保护定级报告", "网络安全等级保护备案表"}
+
+// hasOfficialFilingTitle 用途 判断文稿是否带有正式备案模板标题，避免从正文语义猜测材料类别。
+// 参数 lines 为原件正文。
+// 返回值 前 12 个非空、标题样式的段落与正式模板标题一致时为真。
+func hasOfficialFilingTitle(lines []filingaudit.Line) bool {
+	checked := 0
+	for _, line := range lines {
+		text := strings.TrimSpace(line.Text)
+		if text == "" {
+			continue
+		}
+		compact := strings.Join(strings.Fields(text), "")
+		if utf8.RuneCountInString(compact) <= 72 && !strings.ContainsAny(compact, "。；：:、，,《》【】") {
+			for _, title := range filingOfficialTitles {
+				if compact == title || strings.HasSuffix(compact, title) || strings.HasPrefix(compact, title) {
+					return true
+				}
+			}
+		}
+		checked++
+		if checked == 12 {
+			break
+		}
+	}
+	return false
 }
 
 // auditPackageContent 用途为按安全归档规则读取备案包成员并记录覆盖缺口。
@@ -254,17 +287,7 @@ func auditMaterialKind(kind, name string) string {
 		filingpolicy.DirectDocumentKind, filingaudit.ExpertOpinion, filingaudit.AuthorizationLetter:
 		return kind
 	}
-	switch filingPackageCategory(name) {
-	case filingPackageForm:
-		return "filing_form"
-	case filingPackageReport:
-		return "classification_report"
-	}
-	if filingPackageMetadata(name) {
-		return ""
-	}
-	stem := strings.TrimSuffix(path.Base(name), path.Ext(name))
-	return supplementalKind(stem)
+	return materialTitleKind(name)
 }
 
 var supplementalTitlePrefix = regexp.MustCompile(
@@ -276,25 +299,9 @@ var supplementalTitleSuffix = regexp.MustCompile(`(?i)(?:\s*[（(][0-9]+[）)]|[
 // 参数 title 为单独标题或不含扩展名的文件名。
 // 返回值 识别出的辅助材料类别，普通说明返回空。
 func supplementalKind(title string) string {
-	title = strings.TrimSpace(title)
-	for {
-		trimmed := supplementalTitleSuffix.ReplaceAllString(title, "")
-		if trimmed == title {
-			break
-		}
-		title = trimmed
-	}
-	switch {
-	case strings.HasSuffix(title, "专家意见书"), strings.HasSuffix(title, "专家意见表"),
-		strings.HasSuffix(title, "定级专家意见"), strings.HasSuffix(title, "定级评审专家意见"),
-		strings.HasSuffix(title, "专家评审意见"), strings.HasSuffix(title, "专家评审意见书"),
-		strings.HasSuffix(title, "专家评审意见表"), title == "专家意见",
-		strings.EqualFold(title, filingaudit.ExpertOpinion):
-		return filingaudit.ExpertOpinion
-	case strings.HasSuffix(title, "委托书"), strings.HasSuffix(title, "委托授权书"),
-		strings.HasSuffix(title, "备案授权书"), strings.HasSuffix(title, "备案委托函"),
-		strings.EqualFold(title, filingaudit.AuthorizationLetter):
-		return filingaudit.AuthorizationLetter
+	switch kind := materialTitleKind(title); kind {
+	case filingaudit.ExpertOpinion, filingaudit.AuthorizationLetter:
+		return kind
 	}
 	return ""
 }

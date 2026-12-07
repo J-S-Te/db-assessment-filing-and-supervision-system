@@ -12,8 +12,8 @@ import (
 func TestRequiredFieldCoverageKeepsUncheckedObjectNumber(t *testing.T) {
 	doc := Document{AttachmentID: "form-file", Kind: form, FileName: "备案表.docx", Lines: []Line{
 		{Text: "02 定级对象编号", Location: "第 1 段", FormRow: &filingFormRow{Table: 2, Page: 1,
-			Cells: []filingFormCell{{Text: "02 定级对象编号", Line: 0}, {Text: "260001", Line: 1}}}},
-		{Text: "260001", Location: "第 2 段", Structure: &wordLocation{Table: 2, Row: 2, Column: 2}},
+			Cells: []filingFormCell{{Text: "02 定级对象编号", Line: 0}, {Text: "26001", Line: 1}}}},
+		{Text: "26001", Location: "第 2 段", Structure: &wordLocation{Table: 2, Row: 2, Column: 2}},
 		{Text: "02 定级对象编号", Location: "第 3 段", FormRow: &filingFormRow{Table: 2, Page: 2,
 			Cells: []filingFormCell{{Text: "02 定级对象编号", Line: 2}, {Line: 3}}}},
 		{Location: "第 4 段", Structure: &wordLocation{Table: 3, Row: 2, Column: 2}},
@@ -21,7 +21,7 @@ func TestRequiredFieldCoverageKeepsUncheckedObjectNumber(t *testing.T) {
 	var checks []Result
 	for _, rule := range Rules() {
 		checks = append(checks, Result{RuleID: rule.ID, Status: "pass", Message: "已核对",
-			Evidence: []Evidence{doc.evidenceAt("第 2 段", "260001")}})
+			Evidence: []Evidence{doc.evidenceAt("第 2 段", "26001")}})
 	}
 	coverage := AuditCoverage([]Document{doc}, BatchResult{}, checks, true)
 	AttachWordEvidenceAnchors([]Document{doc}, checks, coverage, nil)

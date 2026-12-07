@@ -3,15 +3,22 @@ package filingaudit
 import (
 	"slices"
 	"strings"
+	"unicode"
 )
 
 type identityFieldSpec struct {
 	field, number, key, title string
 }
 
+var filingUnitNameSpec = identityFieldSpec{"unit", "01", "filing_unit_name", "表一 01 单位名称与名录"}
+
+const unitCreditField = "filing_unit_credit_code"
+
+var filingUnitCreditSpec = identityFieldSpec{"credit", "02", unitCreditField, "表一 02 统一社会信用代码与名录"}
+
 var identityFieldSpecs = [...]identityFieldSpec{
-	{"unit", "01", "filing_unit_name", "表一 01 单位名称与名录"},
-	{"credit", "02", "filing_unit_credit_code", "表一 02 统一社会信用代码与名录"},
+	filingUnitNameSpec,
+	filingUnitCreditSpec,
 	{"district_code", "05", "district_code", "表一 05 行政区划代码"},
 	{"relation", "11", "filing_affiliation", "表一 11 隶属关系"},
 }
@@ -25,24 +32,16 @@ type identityFieldReading struct {
 // 参数 docs 为本批原件及材料范围，unit 为本批绑定的可信单位名录。
 // 返回值 字段级已核、缺陷或待取证回执。
 func planIdentitySubchecks(docs []Document, unit Unit) []AuditSubcheck {
-	var forms, reports []Document
-	for _, doc := range docs {
-		switch doc.Kind {
-		case form:
-			forms = append(forms, doc)
-		case report:
-			reports = append(reports, doc)
-		}
-	}
+	forms, reports := splitFormReports(docs)
 	var plan []AuditSubcheck
 	pairedReports := make(map[materialKey]bool)
 	for _, doc := range forms {
-		if item, found := industrySelectionSubcheck(doc); found {
-			plan = append(plan, item)
-		}
+		plan = append(plan, industrySelectionSubchecks(doc)...)
+		plan = append(plan, filingIndustryOtherRemarkSubchecks(doc)...)
 		if !identityWordMaterial(doc) {
 			continue
 		}
+		plan = append(plan, planFilingUnitProfileSubchecks(doc)...)
 		recognized := recognizedIdentityForm(doc)
 		if recognized {
 			for _, spec := range identityFieldSpecs {
@@ -50,15 +49,19 @@ func planIdentitySubchecks(docs []Document, unit Unit) []AuditSubcheck {
 				plan = append(plan, plannedFieldSubcheck(doc, UnitInformationRuleID, spec.key, spec.title, outcome))
 			}
 		}
-		// 先按同批所有已分类原件配对，避免筛掉 PDF 或不可读原件后出现伪一一对应。
-		paired := identityReportForForm(doc, forms, reports)
-		if !identityWordMaterial(paired) {
-			paired = Document{}
+		// 按同批全部原件选择候选，避免过滤不可读材料后出现伪一一对应。
+		candidate := identityReportForForm(doc, forms, reports)
+		// 唯一两件 Word 即使编号冲突，也可以在同一条待核回执展示双方原文。
+		if candidate.Kind == "" && len(forms) == 1 && len(reports) == 1 {
+			candidate = reports[0]
 		}
-		if recognized || identityReportAnchor(paired).Location != "" {
-			plan = append(plan, identityNameSubcheck(doc, paired))
-			if paired.Kind != "" {
-				pairedReports[paired.materialKey()] = true
+		if !identityWordMaterial(candidate) {
+			candidate = Document{}
+		}
+		if recognized || identityReportAnchor(candidate).Location != "" {
+			plan = append(plan, identityNameSubcheck(doc, candidate))
+			if candidate.Kind != "" {
+				pairedReports[candidate.materialKey()] = true
 			}
 		}
 	}
@@ -115,7 +118,7 @@ func evaluateIdentityField(doc Document, spec identityFieldSpec, unit Unit) eval
 	case "unit":
 		outcome.matchDirectory("单位名称", items, unit.Name, comparable)
 	case "credit":
-		outcome.matchDirectory("统一社会信用代码", items, unit.Code, codeValue)
+		compareFilingCreditCode(&outcome, items, unit.Code)
 	case "district_code":
 		districtCodeCheck(&outcome, items)
 	case "relation":
@@ -130,7 +133,42 @@ func evaluateIdentityField(doc Document, spec identityFieldSpec, unit Unit) eval
 	return outcome
 }
 
-// identityFieldReadings 用途 优先只从真实表一单元格取值，文字回退限于可辨的同段标签。
+// filingCreditCodeValue 用途 归一备案与名录信用代码的大小写和排版空格。
+// 参数 text 为原件或可信名录的代码值。
+// 返回值 仅去除排版空白并统一大小写后的实际字符。
+func filingCreditCodeValue(text string) string {
+	return strings.Map(func(char rune) rune {
+		if unicode.IsSpace(char) {
+			return -1
+		}
+		return unicode.ToUpper(char)
+	}, text)
+}
+
+// compareFilingCreditCode 用途 对明确填写的信用代码比对同一备案绑定的名录。
+// 参数 out 为核验结果，items 为原件实填项，registered 为可信名录值。
+// 返回值 无。原文缺失与名录未绑定分别说明，差异保留各自来源和实填值，证据只引用原件。
+func compareFilingCreditCode(out *evaluation, items []value, registered string) {
+	candidates := out.read(items, filingCreditCodeValue)
+	known := filingCreditCodeValue(registered)
+	switch {
+	case len(candidates) == 0:
+		out.Manual = append(out.Manual, "备案表统一社会信用代码缺少可定位的实填原文")
+	case known == "":
+		out.Manual = append(out.Manual, "备案表统一社会信用代码已填写，本备案未绑定单位名录，暂不能比对")
+	case len(candidates) > 1 || candidates[0] != known:
+		actual, refs := valuesFor(items, strings.TrimSpace)
+		message := "统一社会信用代码与本地单位名录不一致（备案表实填 " +
+			evidenceQuote(strings.Join(actual, "、")) + "，名录 " + evidenceQuote(registered) + "）"
+		out.Failed = append(out.Failed, message)
+		out.findings = append(out.findings, reviewFinding{Kind: "defect", Text: message,
+			Source: "local_rules", Evidence: refs})
+	default:
+		out.Notes = append(out.Notes, "备案表统一社会信用代码与本地单位名录一致")
+	}
+}
+
+// identityFieldReadings 用途 优先从真实表一单元格取值，按已知字段边界读取旧版文字。
 // 参数 doc 为已划分材料范围的备案表，spec 为待查栏位。
 // 返回值 按原件顺序排列的独立读取项，已定位的空格也保留出处。
 func identityFieldReadings(doc Document, spec identityFieldSpec) []identityFieldReading {
@@ -159,12 +197,36 @@ func identityFieldReadings(doc Document, spec identityFieldSpec) []identityField
 	if hasTable {
 		return readings
 	}
-	for _, line := range doc.Lines {
+	for index, line := range doc.Lines {
 		if reading, ok := identityInlineReading(doc, line, spec); ok {
+			if spec.field == "relation" {
+				reading = identityAffiliationReading(doc, index, reading)
+			}
 			readings = append(readings, reading)
 		}
 	}
 	return readings
+}
+
+// identityAffiliationReading 用途 补齐旧版 Word 隶属关系题头后连续的选项段落。
+// 参数 doc 为备案表，index 为实际标签下标，fallback 为只有标签或同段值的原始取证。
+// 返回值 五个选项可供本地计数的文字及逐段引文，缺少选项时保留原始取证。
+func identityAffiliationReading(doc Document, index int, fallback identityFieldReading) identityFieldReading {
+	heading := fieldText(doc.Lines[index].Text)
+	field := headingPrefix.ReplaceAllString(heading, "")
+	label := filingAffiliationLabel.FindString(field)
+	if label == "" {
+		return fallback
+	}
+	options, _, parts := filingAffiliationAt(doc.Lines, index, heading, field[len(label):])
+	if len(parts) == 0 {
+		return fallback
+	}
+	reading := identityFieldReading{text: options, evidence: make([]Evidence, 0, len(parts))}
+	for _, part := range parts {
+		reading.evidence = append(reading.evidence, filingLineEvidence(doc, part, part.Text))
+	}
+	return reading
 }
 
 // identityInlineReading 用途 从一个真实段落读取明确标注的目标字段，保留未填写标签的位置。
@@ -194,10 +256,15 @@ func identityInlineReading(doc Document, line Line, spec identityFieldSpec) (ide
 // identityRowReading 用途 读取实际标签右侧值格或同栏连续的隶属关系选项。
 // 参数 doc 为真实备案表，spec 为栏目，cells 从已核对的标签格开始。
 // 返回值 实际字段文字及所用原件段落，空格仅引用其原件标签。
+// 旧版文字层的多段值格逐段引用，保持每条证据对应一个原件段落。
 func identityRowReading(doc Document, spec identityFieldSpec, cells []filingFormCell) identityFieldReading {
 	var reading identityFieldReading
 	if spec.field == "relation" {
 		for _, cell := range cells[1:] {
+			if legacyFormCell(doc, cell) {
+				legacyAffiliationLines(&reading, doc, cell)
+				continue
+			}
 			text, _, boundary := strings.Cut(fieldText(cell.Text), "单位类型")
 			if match := filingAffiliationOption.FindStringIndex(strings.TrimSpace(text)); match == nil || match[0] != 0 {
 				break
@@ -225,6 +292,24 @@ func identityRowReading(doc Document, spec identityFieldSpec, cells []filingForm
 		reading.text = ""
 	}
 	return reading
+}
+
+// legacyAffiliationLines 用途 逐段读取旧版文字层的隶属关系选项，每条证据对应一个原件段落。
+// 参数 reading 为读取结果，doc 为备案表，cell 为逻辑行里合并了多段选项的值格。
+// 返回值 无。遇到不是以选项开头的段落即停止。
+func legacyAffiliationLines(reading *identityFieldReading, doc Document, cell filingFormCell) {
+	if cell.Line < 0 || cell.Line >= cell.End || cell.End > len(doc.Lines) {
+		return
+	}
+	for _, line := range doc.Lines[cell.Line:cell.End] {
+		text := fieldText(line.Text)
+		if match := filingAffiliationOption.FindStringIndex(strings.TrimSpace(text)); match == nil ||
+			match[0] != 0 {
+			return
+		}
+		reading.text = strings.TrimSpace(reading.text + " " + text)
+		reading.evidence = append(reading.evidence, filingLineEvidence(doc, line, text))
+	}
 }
 
 // identityReportForForm 用途 为名称回执关联唯一候选报告，优先使用与名称无关的对象编号。
@@ -327,8 +412,12 @@ func identityNameSubcheck(formDoc, reportDoc Document) AuditSubcheck {
 	}
 	if len(names) != 1 || len(reportNames) != 1 ||
 		names[0].source.Location == "" || reportNames[0].source.Location == "" {
-		outcome.Manual = append(outcome.Manual, "缺少可定位且属于同一对象的备案表表二 01 或定级报告 R14 实填名称")
-		return plannedFieldSubcheck(scope, SystemInformationRuleID, reportConclusionNameField, title, outcome)
+		outcome.Manual = append(outcome.Manual, "对象归属待核，缺少可定位且属于同一对象的备案表表二 01 或定级报告 R14 实填名称")
+		check := plannedFieldSubcheck(scope, SystemInformationRuleID, reportConclusionNameField, title, outcome)
+		if len(names) == 0 && len(check.Evidence) != 0 {
+			check.target = check.Evidence[0]
+		}
+		return check
 	}
 	finding := reviewFinding{
 		Kind: "checked", Field: reportConclusionNameField, Code: "R14", Place: "R14 结论表",

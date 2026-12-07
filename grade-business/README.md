@@ -209,6 +209,10 @@ PDF 文字提取需要应用进程的 `PATH` 包含 Poppler 的 `pdfinfo`、`pdf
 - 每份备案独立领取和执行预审批次，同一批次最多并行两路模型请求。监管员可结束当前批次。完成报告对照后再汇总。材料不可读时保留可审部分并提示人工复核。重新发起、补报或恢复任务时复用有效的单件和对照结果。备案表更新后，定级报告原文首轮可复用，其跨材料对照和终审需要重做。需要显式重新推理时可调用 `POST /api/v1/filings/{id}/prechecks?force=true`。
 - 预审面板显示后台实时阶段、当前用时、逐份等待或审核状态、当前规则组及已核对条数、输出截断后的重试和各阶段耗时。迁移 101 记录当前阶段的开始时间。迁移 099 为 `filing_precheck_ai_usage` 增加请求耗时、HTTP 状态、模型结束原因、业务校验状态及推理档位。可按 `stage`、`reasoning_effort` 统计新请求的 `duration_ms`，结合 `outcome`、`validation_status` 对照时延与有效结论比例。缺少供应商用量的请求费用计为未知。迁移 100 增加图像核验和材料对照的进度及用量记录。
 
+### 首版回执与审核明细
+
+预审从提交起计时，首版展示已核回执、已确认缺陷和待核范围。启用本地结论分流时，已核实的同一字段及检查动作从 AI 待审清单剔除，跨材料比对仍保留必要原文。后续审核完成时页面更新。各审核节点可查看代码和模型的处理条目，以及模型调用的脱敏请求、答复正文和校验结果。
+
 ### 批准备案预审图像区域
 
 默认仅发送脱敏文字。`vision_regions` 只在部署配置中用于登记允许发送的局部，旧参数 `include_images` 继续兼容读取。区域必须绑定原件 SHA-256、核验规则及明确问题。每件最多三处，PDF 使用从 1 开始的物理页，DOCX 使用 `word/media/` 下的图片文件名。ZIP 使用对应成员的 SHA-256。PDF 页按长边 1600 像素渲染，`image_width` 和 `image_height` 填实际渲染尺寸。裁切以源图左上角为原点，遮盖区域以裁切结果左上角为原点。
@@ -240,14 +244,15 @@ PDF 文字提取需要应用进程的 `PATH` 包含 Poppler 的 `pdfinfo`、`pdf
 
 ## 执行验收
 
+内网 Gitea 工作区可运行 `python3 tests/repository_preflight.py` 核对主线版本和工作区状态。
+
 ```sh
-GRADE_BUSINESS_TEST_DSN="$GRADE_BUSINESS_DSN" go test -race -count=1 ./...
+go test -race -count=1 ./...
 go vet ./...
 pnpm --dir web typecheck
 pnpm --dir web test
 grade_business_verify_dir=$(mktemp -d "${TMPDIR:-/tmp}/grade-business-verify.XXXXXXXX")
 pnpm --dir web exec vite build --outDir "$grade_business_verify_dir"
-GRADE_ACCEPTANCE_PORT=18444 python3 tests/acceptance.py
 ```
 
-集成测试在名称为 `grade_business_test` 的专用 PostgreSQL 库创建独立 schema，完成后清理该测试 schema。接口验收脚本访问已运行的应用，创建可识别的 `QA-` 业务记录用于核对持久化和附件下载。
+现行路由权限和四角色业务链可用 `go test ./cmd/manager -run 'Test(RoleAccess|FourRoleWorkflow)OnIsolatedDB' -v` 验收。仅为独立的 `grade_business_test` 库配置 `GRADE_BUSINESS_TEST_DSN` 或 `GRADE_ACCESS_TEST_DSN`，用例结束后清理专用 schema。

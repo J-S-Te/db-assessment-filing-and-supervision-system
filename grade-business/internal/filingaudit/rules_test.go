@@ -106,9 +106,9 @@ func TestEvaluateFilingRules(t *testing.T) {
 		}
 	}
 	data := filingRuleResult(t, got, "carried_data")
-	if !strings.Contains(data.Message, "外部单位归属") || len(data.Evidence) < 2 ||
+	if !strings.Contains(data.Message, "内部归属") || len(data.Evidence) < 2 ||
 		strings.Contains(data.Message, "不一致") {
-		t.Fatal("泛化的有无流转不能代替第 10 项外部单位核验")
+		t.Fatal("泛化的有无流转不能代替第 10 项内部流转核验")
 	}
 }
 
@@ -123,8 +123,8 @@ func TestEvaluateObjectCountScopes(t *testing.T) {
 			"manual", "累计总数待人工核实"},
 		{"累计数不能少于本次数", "14. 本次备案的定级对象数量：2 个\n15. 定级对象总数（含本次备案）：1 个",
 			"fail", "累计总数小于本次备案的定级对象数量"},
-		{"本次数量必须为一", "14. 本次备案的定级对象数量：2 个\n15. 定级对象总数（含本次备案）：3 个",
-			"fail", "本次备案的定级对象总数必须为 1"},
+		{"按实际对象核对本次数量", "14. 本次备案的定级对象数量：2 个\n15. 定级对象总数（含本次备案）：3 个",
+			"manual", "与可读取的不同对象编号数量有差异"},
 		{"累计数不能代替本次数", "定级对象总数：3 个",
 			"manual", "未提取到表一 14 本次备案的定级对象数量"},
 	} {
@@ -172,4 +172,34 @@ func auditFixture(kind, name string, lines ...string) Document {
 		doc.Lines = append(doc.Lines, Line{Location: "正文段落", Text: line})
 	}
 	return doc
+}
+
+// TestRuleCatalogHasLocalEvaluators 验证每条正式规则都有本地实现，且没有目录外的实现。
+func TestRuleCatalogHasLocalEvaluators(t *testing.T) {
+	for _, rule := range Rules() {
+		if _, ok := ruleEvaluators[rule.ID]; !ok {
+			t.Errorf("正式规则 %s 缺少本地实现", rule.ID)
+		}
+	}
+	for id := range ruleEvaluators {
+		if !HasRule(id) {
+			t.Errorf("本地实现 %s 不在正式规则目录", id)
+		}
+	}
+}
+
+// TestRuleProfileCoversRuleText 验证规则口径变化会改变本地档案指纹。
+func TestRuleProfileCoversRuleText(t *testing.T) {
+	base := RuleProfile()
+	if base == "" {
+		t.Fatal("规则指纹为空")
+	}
+	if RuleProfile() != base {
+		t.Fatal("同一规则目录的指纹不稳定")
+	}
+	changed := slices.Clone(catalog)
+	changed[0].Method += "（测试补充口径）"
+	if ruleProfile(changed) == base {
+		t.Error("规则核对口径变化后指纹未变化")
+	}
 }

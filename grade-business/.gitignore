@@ -6,3 +6,4 @@
 /coverage.out
 /config/filing-audit.deepseek.local.json
 /.mimosa/
+.DS_Store

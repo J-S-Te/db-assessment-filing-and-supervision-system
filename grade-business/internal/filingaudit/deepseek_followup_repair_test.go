@@ -153,3 +153,123 @@ func assertObjectEvidenceCorrection(t *testing.T, localized, rejectUnsentSource 
 		t.Fatalf("纠错结果应留下双方实填名称的原件定位：%+v", got[0])
 	}
 }
+
+// TestObjectNameComparisonKeepsUnresolvedIdentity 用途 验证有真实名称但对象归属未证实时给出双边待核回执。
+// 参数 t 为合成 Word 与回环模型服务的测试上下文。
+// 返回值 无。
+func TestObjectNameComparisonKeepsUnresolvedIdentity(t *testing.T) {
+	for _, scenario := range []struct {
+		variant   string
+		completes bool
+	}{
+		{"名称配对无证据", true},
+		{"两次返回失效的引用编号", true},
+		{"报告缺乏单件证据", false},
+		{"比较涉及其他名称字段", false},
+	} {
+		t.Run(scenario.variant, func(t *testing.T) {
+			assertObjectNameComparisonKeepsUnresolvedIdentity(t, scenario.variant, scenario.completes)
+		})
+	}
+}
+
+// assertObjectNameComparisonKeepsUnresolvedIdentity 用途 通过实际续审链路核对回执及原件归属。
+// 参数 t、variant、completes 为测试环境、模型回包场景及预期能否结清执行回执。
+// 返回值 无。
+func assertObjectNameComparisonKeepsUnresolvedIdentity(t *testing.T, variant string, completes bool) {
+	t.Helper()
+	const conclusionName = "合成档案系统专网"
+	const independent = "报告正文与结论表的定级对象名称不一致"
+	reportDoc, _, nameCell := reportConclusionNameFixture(t, conclusionName)
+	reportDoc.Lines = append(reportDoc.Lines, Line{Location: "正文名称实填段", Text: "系统名称：合成报告正文名称"})
+	formDoc := objectFieldsFixture(t)
+	model, calls := unresolvedNameComparisonModel(t, nameCell.Location, conclusionName, independent, variant)
+	rules := []Rule{{ID: SystemInformationRuleID}}
+	checks, err := model.requestFollowupGroup(t.Context(), reviewedDocument{doc: reportDoc},
+		[]reviewedDocument{{doc: formDoc}}, Unit{}, nil, ComparingMaterials, nil, auditRuleGroups[0], rules)
+	if !completes {
+		if !errors.Is(err, modelIncomplete) || reusableRuleChecks(checks, rules) {
+			t.Fatalf("缺少独立依据或要求不同子项时不能结清，实际 %+v，错误 %v", checks, err)
+		}
+		return
+	}
+	if err != nil || !reusableRuleChecks(checks, rules) || calls.Load() != 2 {
+		t.Fatalf("两次无效引文后应返回可复查的对象归属待核, 实际 %d 次，结果 %+v，错误 %v", calls.Load(), checks, err)
+	}
+	_, sources := summarySources([]reviewedDocument{{doc: formDoc}, {doc: reportDoc, checks: checks}})
+	finalizeFilingResults(checks, sources)
+	if checks[0].Status != "fail" || checks[0].CrossMaterial || !strings.Contains(checks[0].Message, independent) ||
+		!slices.ContainsFunc(checks[0].findings, func(finding reviewFinding) bool {
+			return finding.Kind == "pending" && finding.Field == reportConclusionNameField &&
+				len(finding.Evidence) == 2 && finding.Evidence[0].Location == nameCell.Location &&
+				finding.Evidence[1].AttachmentID == formDoc.AttachmentID
+		}) {
+		t.Fatalf("只保留有证据的独立报告缺陷及双边待核，实际 %+v", checks[0])
+	}
+}
+
+// unresolvedNameComparisonModel 用途 模拟模型反复以单方结论表引文主张已证实名称冲突。
+// 参数 t、location、name、independent、variant 为测试环境、原格、名称、单件缺陷和回包变体。
+// 返回值 回环模型和实际请求计数。
+func unresolvedNameComparisonModel(t *testing.T, location, name, independent, variant string) (*DeepSeek, *atomic.Int32) {
+	t.Helper()
+	calls := new(atomic.Int32)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request completionInput
+		var scope reviewFollowup
+		if json.NewDecoder(r.Body).Decode(&request) != nil || len(request.Messages) < 2 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		body, _ := request.Messages[len(request.Messages)-1].Content.(string)
+		if json.Unmarshal([]byte(body), &scope) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var own, bodyName aiCitation
+		for _, source := range scope.Sources {
+			if source.Category == report && source.Location == location && source.Text == name {
+				own = aiCitation{source.ID, name}
+			}
+			if source.Category == report && strings.Contains(source.Text, "系统名称：合成报告正文名称") {
+				bodyName = aiCitation{source.ID, "系统名称：合成报告正文名称"}
+			}
+		}
+		if own.SourceID == "" || bodyName.SourceID == "" {
+			t.Error("合成请求未发送报告真实依据")
+		}
+		calls.Add(1)
+		items := []aiItem{{RuleID: SystemInformationRuleID, Status: "fail", Message: independent,
+			Evidence: []aiCitation{bodyName}, Findings: []aiFinding{
+				{Kind: "defect", Field: "system_name", Text: independent, Evidence: []aiCitation{bodyName}},
+			}}}
+		comparison := aiItem{RuleID: SystemInformationRuleID, Status: "conflict",
+			Message: "R14 结论表和表二 01 的定级对象名称不一致", Evidence: []aiCitation{own},
+			Findings: []aiFinding{{Kind: "cross_defect", Field: reportConclusionNameField,
+				Text: "R14 结论表和表二 01 的定级对象名称不一致", Evidence: []aiCitation{own}}}}
+		if variant == "两次返回失效的引用编号" {
+			invalid := []aiCitation{{SourceID: "非原件编号", Quote: "无效模型引文"}}
+			comparison.Evidence = invalid
+			comparison.Findings[0].Evidence = invalid
+		}
+		if variant == "报告缺乏单件证据" {
+			items[0] = aiItem{RuleID: SystemInformationRuleID, Status: "manual", Message: "报告内容待核实"}
+		}
+		if variant == "比较涉及其他名称字段" {
+			comparison.Evidence = []aiCitation{bodyName}
+			comparison.Findings = nil
+			comparison.Message = "报告正文的系统名称与备案系统名称不同"
+		}
+		response, err := json.Marshal(map[string]any{"items": items, "comparisons": []aiItem{comparison}})
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, response)
+	}))
+	t.Cleanup(server.Close)
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	model.endpoint = server.URL
+	return model, calls
+}

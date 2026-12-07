@@ -57,6 +57,8 @@ type Material struct {
 	ID       string `json:"id"`
 	Kind     string `json:"kind"`
 	FileName string `json:"fileName,omitempty"`
+	// Digest 是原件内容摘要，供预审批次核对材料是否被替换，历史快照可能为空。
+	Digest string `json:"digest,omitempty"`
 }
 
 type Policy struct {

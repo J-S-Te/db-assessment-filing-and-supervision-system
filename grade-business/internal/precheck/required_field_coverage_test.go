@@ -44,7 +44,7 @@ func TestRequiredFieldCoverageReadback(t *testing.T) {
 				Location: "第 1 段", Quote: "合成单位甲"}}})
 	}
 	service.WithAssessor(&passingReview{checks: checks})
-	started, err := service.Start(t.Context(), filing)
+	started, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
 	}

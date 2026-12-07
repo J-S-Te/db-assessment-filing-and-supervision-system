@@ -86,16 +86,16 @@ func TestReportInterconnectionClaimsKeepsExactScopedQuotes(t *testing.T) {
 			{Text: "本系统已与档案管理系统互联"},
 		},
 	}
-	present, absent := reportInterconnectionClaims(doc)
+	claims := reportInterconnectionClaims(doc)
 	wantPresent := []Evidence{doc.evidenceAt("第 3 段", "合成办案系统与统一身份认证系统互联")}
 	wantAbsent := []Evidence{doc.evidenceAt("第 4 段", "合成办案系统无其他系统互联")}
-	if !slices.Equal(present, wantPresent) || !slices.Equal(absent, wantAbsent) {
-		t.Fatalf("有互联依据 %+v，无互联依据 %+v；没有按当前对象和实际原件位置取证", present, absent)
+	if !slices.Equal(claims.present, wantPresent) || !slices.Equal(claims.absent, wantAbsent) {
+		t.Fatalf("有互联依据 %+v，无互联依据 %+v；没有按当前对象和实际原件位置取证", claims.present, claims.absent)
 	}
 	doc.Kind = form
-	present, absent = reportInterconnectionClaims(doc)
-	if len(present)+len(absent) != 0 {
-		t.Fatalf("非定级报告不能作为报告正文取证：%+v，%+v", present, absent)
+	claims = reportInterconnectionClaims(doc)
+	if len(claims.present)+len(claims.absent) != 0 {
+		t.Fatalf("非定级报告不能作为报告正文取证：%+v，%+v", claims.present, claims.absent)
 	}
 }
 
@@ -112,9 +112,9 @@ func TestReportInterconnectionClaimsSkipsHistoricalSection(t *testing.T) {
 			{Location: "第 5 段", Text: "本系统无其他系统互联", Structure: &wordLocation{Section: "当前网络互联情况"}},
 		},
 	}
-	present, absent := reportInterconnectionClaims(doc)
+	claims := reportInterconnectionClaims(doc)
 	want := []Evidence{doc.evidenceAt("第 5 段", "本系统无其他系统互联")}
-	if len(present) != 0 || !slices.Equal(absent, want) {
-		t.Fatalf("历史章节不应当作现状互联，有 %+v，无 %+v", present, absent)
+	if len(claims.present) != 0 || !slices.Equal(claims.absent, want) {
+		t.Fatalf("历史章节不应当作现状互联，有 %+v，无 %+v", claims.present, claims.absent)
 	}
 }

@@ -1,15 +1,21 @@
-"""使用脱敏标注和逐条审核记录计算备案缺陷召回及误报。"""
+"""使用脱敏标注评价备案审核质量，或比较三种已采集的审核方案。"""
 
 import argparse
 import json
 from collections import Counter
+from math import ceil
 from pathlib import Path, PureWindowsPath
+from statistics import median
 
 
 KEY_FIELDS = ("ruleId", "subject", "field", "attachmentId", "location")
 SUBCHECK_FIELDS = ("caseId", "ruleId", "key", "scopeKey")
 SUBCHECK_STATUSES = ("checked", "issue_found", "not_applicable",
                      "insufficient_evidence", "execution_failed")
+
+REPLAY_VERSIONS = ("datasetVersion", "ruleVersion", "modelVersion")
+REPLAY_VARIANTS = {"original": "原流程", "routing": "分流", "routingWithFallback": "分流加兜底"}
+REPLAY_METRICS = ("manualReviewItems", "modelRequests", "visualRequests", "totalTokens", "wallClockMs")
 
 
 def case_index(data):
@@ -54,7 +60,9 @@ def collect_issue_pages(pages):
     for index, page in enumerate(pages):
         if type(page["offset"]) is not int or page["offset"] != offset:
             raise ValueError("问题分页的 offset 不连续")
-        if page["materialRevision"] != revision or page["available"] is not available:
+        page_revision = page["materialRevision"]
+        if (type(page_revision) is not int or page_revision != revision
+                or page["available"] is not available):
             raise ValueError("问题分页的材料版本或可用性不一致")
         items = page["items"]
         if not isinstance(items, list):
@@ -458,22 +466,170 @@ def evaluate(gold, observed):
     return report
 
 
+def replay_versions(data):
+    """用途 提取可比较回放所需的冻结版本。
+    参数 data 为标注集或一个方案的结果集。
+    返回值 标注集、规则和模型的版本标识，缺少版本时抛出 ValueError。
+    """
+    if not isinstance(data, dict):
+        raise ValueError("三方案比较的输入必须是 JSON 对象")
+    metadata = data.get("metadata")
+    if not isinstance(metadata, dict):
+        raise ValueError("三方案比较必须提供 metadata 版本信息")
+    versions = {name: metadata.get(name) for name in REPLAY_VERSIONS}
+    for name, version in versions.items():
+        if not isinstance(version, str) or not version.strip():
+            raise ValueError(f"三方案比较缺少有效的 {name}")
+    return versions
+
+
+def replay_cases(data, revisions):
+    """用途 验证结果集与冻结标注具有相同的完整样本集合。
+    参数 data 为该方案结果集，revisions 为冻结样本编号与材料版本的映射。
+    返回值 按编号索引的结果样本，缺少或额外包含样本时抛出 ValueError。
+    """
+    cases = case_index(data)
+    if cases.keys() != revisions.keys():
+        missing = sorted(revisions.keys() - cases.keys())
+        extra = sorted(cases.keys() - revisions.keys())
+        raise ValueError(f"样本集合与标注不一致，缺少 {missing}，额外包含 {extra}")
+    for identifier, case in cases.items():
+        for stage in ("automated", "final"):
+            if stage in case and not isinstance(case[stage], list):
+                raise ValueError(f"样本 {identifier} 的 {stage} 必须是列表")
+    return cases
+
+
+def check_replay_revisions(cases, revisions, page_inputs):
+    """用途 校验每个回放结果及其问题分页使用冻结的材料版本。
+    参数 cases 为回放结果，revisions 为冻结材料版本，page_inputs 为分页评分的诊断。
+    返回值 无，版本缺失或不一致时抛出 ValueError。
+    """
+    for identifier, case in cases.items():
+        page_revision = page_inputs.get(identifier, {}).get("materialRevision")
+        revision = case.get("materialRevision", page_revision)
+        if type(revision) is not int or revision != revisions[identifier]:
+            raise ValueError(f"样本 {identifier} 的材料版本与标注不一致")
+        if page_revision is not None and page_revision != revision:
+            raise ValueError(f"样本 {identifier} 的材料版本与问题页不一致")
+
+
+def replay_case_metrics(case):
+    """用途 读取某案实际人工待核量、模型用量和整案耗时。
+    参数 case 为回放结果，metrics 可缺失或提供逐项实测值。
+    返回值 各项非负整数或 None，输入无效或计数矛盾时抛出 ValueError。
+    """
+    measured = case.get("metrics")
+    if measured is None:
+        measured = {}
+    if not isinstance(measured, dict) or measured.keys() - set(REPLAY_METRICS):
+        raise ValueError(f"样本 {case['id']} 的 metrics 包含无效字段")
+    values = {name: measured.get(name) for name in REPLAY_METRICS}
+    for name, value in values.items():
+        if value is not None and (type(value) is not int or value < 0):
+            raise ValueError(f"样本 {case['id']} 的 {name} 必须是非负整数或 null")
+    total, visual = values["modelRequests"], values["visualRequests"]
+    if total is not None and visual is not None and visual > total:
+        raise ValueError(f"样本 {case['id']} 的视觉请求超过模型请求总量")
+    return values
+
+
+def replay_operations(cases):
+    """用途 在完整且同口径的样本上汇总人工待核、请求、用量和整案耗时。
+    参数 cases 为按编号索引的回放结果。
+    返回值 按样本记录的实测值和汇总指标，整组缺数时保留相应指标未知。
+    """
+    per_case = {identifier: replay_case_metrics(case) for identifier, case in sorted(cases.items())}
+    summary = {}
+    for name in REPLAY_METRICS:
+        missing = [identifier for identifier, values in per_case.items() if values[name] is None]
+        values = [metrics[name] for metrics in per_case.values() if metrics[name] is not None]
+        metric = {"missingCases": missing}
+        if name == "wallClockMs":
+            durations = sorted(values)
+            metric["p50"] = None if missing else median(durations)
+            metric["p95"] = None if missing else durations[ceil(0.95 * len(durations)) - 1]
+        else:
+            metric["total"] = None if missing else sum(values)
+        summary[name] = metric
+    return {"byCase": per_case, "metrics": summary}
+
+
+def compare_replays(gold, original, routing, routing_with_fallback):
+    """用途 在同一冻结标注及运行版本范围下比较三个离线回放结果。
+    参数 gold 为标注集，其余参数分别为原流程、分流及分流加兜底的结果集。
+    返回值 各方案的现有质量评分和实测指标，样本或版本不可比时抛出 ValueError。
+    """
+    versions = replay_versions(gold)
+    revisions = {identifier: case.get("materialRevision")
+                 for identifier, case in case_index(gold).items()}
+    if not revisions:
+        raise ValueError("三方案比较至少需要一个标注样本")
+    for identifier, revision in revisions.items():
+        if type(revision) is not int or revision < 0:
+            raise ValueError(f"标注样本 {identifier} 缺少有效的材料版本")
+
+    variants = {}
+    observed_sets = (original, routing, routing_with_fallback)
+    for (key, label), observed in zip(REPLAY_VARIANTS.items(), observed_sets):
+        try:
+            if replay_versions(observed) != versions:
+                raise ValueError("标注集、规则或模型版本与冻结标注不一致")
+            cases = replay_cases(observed, revisions)
+            quality = evaluate(gold, observed)
+            check_replay_revisions(cases, revisions, quality.get("issuePageInputs", {}))
+            variants[key] = {"label": label, "quality": quality, "operations": replay_operations(cases)}
+        except ValueError as error:
+            raise ValueError(f"{label}：{error}") from error
+    return {"comparisonVersions": versions, "sampleRevisions": revisions, "variants": variants}
+
+
 def main():
     """用途 从本地 JSON 文件读取脱敏评测材料并输出 JSON 报告。
     参数 无，文件路径由命令行指定。
     返回值 无，输入不合法时以非零状态退出。
     """
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("gold", type=Path)
-    parser.add_argument("observed", type=Path)
+    parser.add_argument("gold", nargs="?", type=Path)
+    parser.add_argument("observed", nargs="?", type=Path, help="单方案结果或比较的基线结果")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--compare", nargs=2, type=Path, metavar=("ROUTING", "ROUTING_WITH_FALLBACK"),
+                      help="另提供分流及分流加兜底结果，计算三方案比较")
+    mode.add_argument("--ab", type=Path, metavar="CANDIDATE",
+                      help="提供候选方案的离线采集，比较同一金标和基线")
+    mode.add_argument("--synthetic-ab", action="store_true", help="运行内置虚拟时钟负载")
     arguments = parser.parse_args()
     try:
-        gold, observed = (json.loads(path.read_text(encoding="utf-8"))
-                          for path in (arguments.gold, arguments.observed))
-        report = evaluate(gold, observed)
+        report = evaluation_report(arguments)
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.error(str(error))
     print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+
+
+def evaluation_report(arguments):
+    """用途 根据命令行模式选择既有评估或 A/B 评估。
+    参数 arguments 为已解析且模式互斥的命令行参数。
+    返回值 输出 JSON 报告，缺少必需输入时抛出 ValueError。
+    """
+    if arguments.synthetic_ab:
+        if arguments.gold is not None or arguments.observed is not None:
+            raise ValueError("内置合成验收自行生成冻结样本，不能同时提供文件")
+        from filing_audit_ab import compare_audit_ab
+        from filing_audit_synthetic import synthetic_inputs
+
+        return compare_audit_ab(*synthetic_inputs())
+    if arguments.gold is None or arguments.observed is None:
+        raise ValueError("必须同时提供冻结标注和观测结果")
+    extra = arguments.compare or ((arguments.ab,) if arguments.ab else ())
+    paths = (arguments.gold, arguments.observed, *extra)
+    gold, *observed = (json.loads(path.read_text(encoding="utf-8")) for path in paths)
+    if arguments.compare:
+        return compare_replays(gold, *observed)
+    if arguments.ab:
+        from filing_audit_ab import compare_audit_ab
+
+        return compare_audit_ab(gold, *observed)
+    return evaluate(gold, *observed)
 
 
 if __name__ == "__main__":

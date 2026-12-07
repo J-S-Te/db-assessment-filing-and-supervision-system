@@ -138,7 +138,7 @@ func TestReasoningOnlyOutputLimitPreservesOrdinaryTruncation(t *testing.T) {
 			const response = "{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":%q}}]%s}"
 			body := fmt.Sprintf(response, tc.content, tc.usage)
 			usage := Usage{Stage: tc.stage}
-			_, err := readDeepSeekCompletion(strings.NewReader(body), &usage)
+			_, err := readDeepSeekCompletion(strings.NewReader(body), &usage, "")
 			if !errors.Is(err, modelOutputLimit) || ModelFailureMessage(err) != modelOutputLimit.Error() ||
 				(errors.Unwrap(err) != nil) != tc.wrapped {
 				t.Fatalf("未保留通用截断说明或识别错误：%v", err)

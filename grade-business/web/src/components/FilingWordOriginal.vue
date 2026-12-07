@@ -11,6 +11,7 @@ const props = defineProps<{
   url: string
   active: boolean
   citation?: LayoutCitation
+  reviewAtStart?: boolean
 }>()
 const emit = defineEmits<{ failed: []; located: [found: boolean]; geometry: [] }>()
 const documentHTML = ref('')
@@ -100,6 +101,7 @@ function revealCitation() {
   content.querySelector('[data-word-layout-citation]')?.removeAttribute('data-word-layout-citation')
   const citation = props.citation
   if (!citation) {
+    if (props.reviewAtStart) view.scrollTo({ top: 0, left: 0 })
     emit('geometry')
     return
   }
@@ -191,7 +193,7 @@ function notifyGeometry() {
 }
 
 watch(() => props.url, () => void read(), { immediate: true })
-watch([() => props.active, () => props.citation], ([active], [previouslyActive]) => {
+watch([() => props.active, () => props.citation, () => props.reviewAtStart], ([active], [previouslyActive]) => {
   if (active && !previouslyActive) void resumeLayout()
   else revealCitation()
 }, { flush: 'post' })

@@ -1,6 +1,23 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { reviewRows, wordEvidenceTarget, wordLayoutParagraphIndex, wordPreviewParagraph } from './filingReviewEvidence.ts'
+import { issueReviewCitations, reviewRows, wordEvidenceTarget, wordLayoutParagraphIndex, wordPreviewParagraph } from './filingReviewEvidence.ts'
+
+test('只取得备案表日期时可从当前报告范围打开原件且保留独立引文', () => {
+  const form = { id: 'form', kind: 'filing_form', fileName: '合成备案表.docx' }
+  const report = { id: 'report', kind: 'classification_report', fileName: '合成报告.docx' }
+  const proof = { attachmentId: form.id, fileName: form.fileName, location: '第 251 段', quote: '2026年12月1日' }
+  const range = { attachmentId: report.id, fileName: report.fileName, location: '', quote: '', label: '核查报告定级日期' }
+  const item = { ruleId: 'classification_date' }
+  const issue = { issueId: 'legacy-id', ruleId: item.ruleId, evidence: [proof], reviewLocations: [range] }
+  assert.deepEqual(reviewRows([item], new Map(), report, undefined, [issue])[0].issues, [issue])
+  assert.deepEqual(issueReviewCitations(issue), [
+    { evidence: proof, reviewRange: false },
+    { evidence: range, label: range.label, reviewRange: true },
+  ])
+  assert.deepEqual(wordEvidenceTarget(range, [report], true), {
+    attachment: report, member: undefined, paragraph: undefined, quote: undefined, reviewRange: true,
+  })
+})
 
 test('预览书签优先定位重复的表格勾选项', () => {
   const original = { sections: [{ title: '正文', paragraphs: ['☑1局域网', '☑1局域网'], paragraphNumbers: [3, 8] }] }
@@ -225,4 +242,62 @@ test('逐设备图文依据各自成组并保留原文跳转索引', async () =>
   assert.equal(groups[0].comparison, matched)
   assert.equal(groups[1].comparison, undefined)
   assert.equal(groupTopologyCitations([{ evidence: image, index: 2 }], [matched])[0].comparison, undefined)
+})
+
+test('问题和证据按显式规则归组，当前附件保留同一问题的双方证据', () => {
+  const form = { id: 'form', fileName: '备案表.docx', kind: 'filing_form' }
+  const report = { id: 'report', fileName: '报告.docx', kind: 'classification_report' }
+  const ref = (attachment, location, quote) => ({ attachmentId: attachment.id, fileName: attachment.fileName, location, quote })
+  const formNumber = ref(form, '第 216 段', '定级对象编号 2')
+  const formCount = ref(form, '第 179 段', '本次备案对象数量 1 个')
+  const reportGrade = ref(report, '第 100 段', '安全保护等级 第二级')
+  const referenceOnly = ref(form, '第 220 段', '内部各级数据')
+  const issue = (id, evidence) => ({ issueId: id, ruleId: 'object_number', message: id, evidence })
+  const number = issue('编号待核', [formNumber])
+  const grade = issue('同对象等级待核', [formCount, reportGrade])
+  const noLocation = issue('没有定位的历史事项', [])
+  const formFallback = [{ ruleId: 'object_number' }]
+  const checks = new Map([['object_number', { evidence: [formNumber, formCount, referenceOnly] }]])
+  const formRows = reviewRows(formFallback, checks, form, undefined, [number, grade, noLocation])
+  assert.deepEqual(formRows[0].issues, [number, grade])
+  assert.deepEqual(formRows[0].issues[1].evidence, [formCount, reportGrade])
+  assert.deepEqual(formRows[0].citations, [{ evidence: referenceOnly, index: 2 }])
+  const reportRows = reviewRows(formFallback, checks, report, undefined, [number, grade, noLocation])
+  assert.deepEqual(reportRows[0].issues, [grade])
+  assert.deepEqual(reportRows[0].citations, [])
+  assert.deepEqual(reviewRows(formFallback, checks, undefined, undefined, [number, grade, noLocation])[0].issues,
+    [number, grade, noLocation])
+})
+
+test('不分配未绑定规则的事项，归档同名原件不能互相顶替', () => {
+  const archive = { id: 'zip', fileName: '材料包.zip', kind: 'filing_package' }
+  const makeRef = (member) => ({ attachmentId: 'zip', fileName: `材料包.zip / ${member}`, location: '第 2 段', quote: '原文' })
+  const first = makeRef('草稿/备案表.docx')
+  const second = makeRef('定稿/备案表.docx')
+  const issue = { issueId: 'a', ruleId: 'assets', evidence: [first] }
+  const unrelated = { issueId: 'b', evidence: [second] }
+  const checks = new Map([['assets', { evidence: [first, second] }]])
+  const rows = reviewRows([{ ruleId: 'assets' }], checks, archive, '定稿/备案表.docx', [issue, unrelated])
+  assert.deepEqual(rows[0].issues, [])
+  assert.deepEqual(rows[0].citations, [{ evidence: second, index: 1 }])
+})
+
+test('直传 PDF 引文保留确切物理页码，其他引用不猜页码', () => {
+  const pdf = { id: 'pdf', fileName: '合成定级报告.pdf', kind: 'classification_report' }
+  const ref = { attachmentId: 'pdf', fileName: pdf.fileName, location: '第 7 页', quote: '合成报告内容' }
+  assert.equal(wordEvidenceTarget(ref, [pdf]).page, 7)
+  assert.equal(wordEvidenceTarget(ref, [pdf]).paragraph, undefined)
+  for (const location of ['第 0 页', '第 8 段', '见第 8 页', '第 9007199254740992 页']) {
+    assert.equal(wordEvidenceTarget({ ...ref, location }, [pdf]).page, undefined)
+  }
+})
+
+test('覆盖缺口带明确内嵌图原位时仍可定位，即使没有额外的图像类型', () => {
+  const report = { id: 'report', fileName: '合成定级报告.docx', kind: 'classification_report' }
+  const ref = { attachmentId: report.id, fileName: report.fileName, quote: '', visualRegionId: 'synthetic',
+    location: '第 11 段 · 内嵌图像 image1.png · assets 图像区域 (0,0 1620×1080)' }
+  const target = wordEvidenceTarget(ref, [report])
+  assert.equal(target.paragraph, 11)
+  assert.equal(target.pictureName, 'image1.png')
+  assert.equal(wordEvidenceTarget({ ...ref, location: '第 11 段 · 可能是图' }, [report]).paragraph, undefined)
 })

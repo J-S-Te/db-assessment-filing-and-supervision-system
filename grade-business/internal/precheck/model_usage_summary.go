@@ -79,6 +79,15 @@ func (run *aiExecution) loadModelUsageSummary(ctx context.Context) ([]modelUsage
 	return totals, rows.Err()
 }
 
+// highModelCallThreshold 是单批模型调用次数的关注阈值。
+// 正常批次在 20–45 次以内，超过该值通常意味着输出截断、反复续审或材料异常。
+const highModelCallThreshold int64 = 50
+
+// highModelCallBatch 用途 判断单批模型调用次数是否超过关注阈值。
+// 参数 calls 为该批次累计模型调用次数。
+// 返回值 超过阈值时为真。
+func highModelCallBatch(calls int64) bool { return calls > highModelCallThreshold }
+
 // logModelUsageSummary 用途 在完成批次后记录整案及分阶段可核验的模型用量。
 // 参数 ctx 为后台批次执行上下文。
 // 返回值 无，统计读取失败时只告警，不影响已经完成的批次。
@@ -95,5 +104,10 @@ func (run *aiExecution) logModelUsageSummary(ctx context.Context) {
 	}
 	if len(totals) != 0 {
 		slog.InfoContext(ctx, "备案预审模型用量汇总", "jobId", run.job, "total", totals[0], "stages", totals[1:])
+		// 单批调用次数偏高通常意味着输出截断或反复续审，提前在日志里标出来。
+		if highModelCallBatch(totals[0].Calls) {
+			slog.WarnContext(ctx, "备案预审单批模型调用次数偏高", "jobId", run.job,
+				"calls", totals[0].Calls, "threshold", highModelCallThreshold)
+		}
 	}
 }

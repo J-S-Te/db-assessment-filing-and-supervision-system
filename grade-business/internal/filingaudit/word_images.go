@@ -8,40 +8,7 @@ import (
 	_ "image/png"
 	"io"
 	"path"
-	"slices"
-	"strings"
 )
-
-// WordImages 选择至多三张可读取的 DOCX 内嵌图片。
-// 参数 source、size 为受控 Word 附件和真实字节数。
-// 返回值 可定位、大小受限的原件内嵌图片。
-func WordImages(source io.ReaderAt, size int64) []Image {
-	archive, err := zip.NewReader(source, size)
-	if err != nil {
-		return nil
-	}
-	var candidates []*zip.File
-	for _, file := range archive.File {
-		if !strings.HasPrefix(file.Name, "word/media/") {
-			continue
-		}
-		switch strings.ToLower(path.Ext(file.Name)) {
-		case ".jpeg", ".jpg", ".png":
-			candidates = append(candidates, file)
-		}
-	}
-	slices.SortFunc(candidates, func(a, b *zip.File) int { return strings.Compare(a.Name, b.Name) })
-	if len(candidates) > 3 {
-		candidates = []*zip.File{candidates[0], candidates[len(candidates)/2], candidates[len(candidates)-1]}
-	}
-	var selected []Image
-	for _, candidate := range candidates {
-		if result, ok := decodeWordImage(candidate); ok {
-			selected = append(selected, result)
-		}
-	}
-	return selected
-}
 
 // decodeWordImage 校验原始内嵌图片的媒体类型、解压大小和尺寸。
 // 参数 file 为同一 Word 归档中的候选图片。

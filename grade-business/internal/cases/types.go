@@ -16,6 +16,8 @@ type Attachment struct {
 	Size        int64     `json:"size"`
 	UploadedAt  time.Time `json:"uploadedAt"`
 	CoversKinds []string  `json:"coversKinds,omitempty" db:"-"`
+	// Digest 是上传内容摘要，仅用于预审批次核对，不对外输出也不参与结构扫描。
+	Digest string `json:"-" db:"-"`
 }
 
 // MaterialSnapshot 在同一个数据库快照中提供实际附件及其版本。

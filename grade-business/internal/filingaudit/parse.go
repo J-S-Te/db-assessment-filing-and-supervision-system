@@ -22,6 +22,8 @@ func Parse(ctx context.Context, name string, source io.ReaderAt, size int64, pdf
 	case ".doc":
 		text, pictures, err := wordtext.DOCWithPictures(source, size, false)
 		lines := wordLines(text)
+		// 旧版 DOC 只能读出逐格文字，按栏名补出逻辑行，让按行读取的规则同样可用。
+		attachLegacyFilingFormRows(lines)
 		locations := make([]int, 0, len(pictures))
 		for _, picture := range pictures {
 			locations = append(locations, picture.Paragraph-1)
@@ -32,9 +34,9 @@ func Parse(ctx context.Context, name string, source io.ReaderAt, size int64, pdf
 		text, tables, pictures, structure, err := wordtext.DOCXWithTablesAndPictures(source, size)
 		lines := wordLines(text)
 		attachMatrixCells(lines, tables)
-		attachFilingFormRows(lines, tables)
 		attachTopologyPictures(lines, pictures)
 		attachWordStructure(lines, tables, structure)
+		attachFilingFormRows(lines, tables)
 		var locations []int
 		for _, picture := range pictures {
 			if !picture.VerifiedImage || picture.Paragraph < 0 || picture.Paragraph >= len(lines) {

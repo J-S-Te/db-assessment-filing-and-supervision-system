@@ -82,10 +82,14 @@ func TestComparisonRepairRecoversBilateralEvidence(t *testing.T) {
 				t.Fatalf("最终编号冲突必须由双方真实引文支持：%+v", batch.Checks)
 			}
 			coverage := AuditCoverage(docs, batch, batch.Checks, true)
-			if coverage.Status != "complete" || !slices.ContainsFunc(coverage.RuleExecutions, func(rule RuleExecution) bool {
+			if !slices.ContainsFunc(coverage.RuleExecutions, func(rule RuleExecution) bool {
 				return rule.RuleID == "seals" && rule.Status == "insufficient_evidence"
+			}) || slices.ContainsFunc(coverage.RuleExecutions, func(rule RuleExecution) bool {
+				return rule.Status == "execution_failed"
+			}) || slices.ContainsFunc(coverage.Gaps, func(gap CoverageGap) bool {
+				return gap.Location == "跨材料比对" || gap.Location == "汇总终审" || gap.Location == "审核规则"
 			}) {
-				t.Fatalf("已执行的人工核实应区别于执行失败：%+v", coverage)
+				t.Fatalf("整表范围待核时，纠正后已完成的模型比对仍需保留：%+v", coverage)
 			}
 		})
 	}

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { api, errorText, isAbort, params } from '../lib/api'
+import { api, errorText, isAbort } from '../lib/api'
+import { filingIssuesPath, getFilingIssuePage, putFilingIssueReview } from '../lib/useFilingAuditIssues'
 import { filingAuditScopeLabels } from '../lib/domain'
-import type { Attachment, FilingAuditIssue, FilingAuditIssuePage, FilingIssueDecision,
+import type { Attachment, FilingAuditIssue, FilingIssueDecision,
   FilingReviewItem, FilingRuleEvidence } from '../lib/domain'
 
 const props = defineProps<{ path: string; jobId: string; attachments: Attachment[]; rules: FilingReviewItem[] }>()
 const emit = defineEmits<{ evidence: [evidence: FilingRuleEvidence, control: HTMLElement] }>()
-const endpoint = computed(() => `${props.path}/prechecks/${encodeURIComponent(props.jobId)}/issues`)
+const endpoint = computed(() => filingIssuesPath(props.path, props.jobId))
 const issues = ref<FilingAuditIssue[]>([])
 const remarks = ref<Record<string, string>>({})
 const available = ref(false)
@@ -34,7 +35,7 @@ async function load(offset = 0) {
   loading.value = true
   failure.value = ''
   try {
-    const page = await api<FilingAuditIssuePage>(endpoint.value + params({ offset }), { signal: operation.signal })
+    const page = await getFilingIssuePage(endpoint.value, offset, operation.signal)
     if (requests !== operation) return
     available.value = page.available
     materialRevision.value = page.materialRevision
@@ -49,7 +50,7 @@ async function load(offset = 0) {
 
 /**
  * 用途 保存一条机器发现或覆盖缺口的监管复核结论。
- * 参数 item、decision 为审核问题及用户选择的处置。
+ * 参数 item 为当前审核问题，decision 为用户选择的复核结论。
  * 返回值 意见保存后的异步任务。
  */
 async function save(item: FilingAuditIssue, decision: FilingIssueDecision) {
@@ -58,13 +59,10 @@ async function save(item: FilingAuditIssue, decision: FilingIssueDecision) {
   failure.value = ''
   saving.value = true
   try {
-    const updated = await api<FilingAuditIssue>(`${endpoint.value}/${encodeURIComponent(item.issueId)}/review`, {
-      method: 'PUT', signal: operation.signal,
-      body: {
-        decision, remark: remarks.value[item.issueId] ?? '', materialRevision: materialRevision.value,
-        expectedVersion: item.review?.version ?? 0,
-      },
-    })
+    const updated = await putFilingIssueReview(endpoint.value, item.issueId, {
+      decision, remark: remarks.value[item.issueId] ?? '', materialRevision: materialRevision.value,
+      expectedVersion: item.review?.version ?? 0,
+    }, operation.signal)
     if (operation === requests) {
       issues.value = issues.value.map(issue => issue.issueId === updated.issueId ? updated : issue)
       delete remarks.value[item.issueId]

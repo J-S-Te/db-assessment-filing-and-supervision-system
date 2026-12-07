@@ -7,11 +7,12 @@ import (
 )
 
 type matrixCell struct {
-	Table      int    `json:"table"`
-	X          int    `json:"x"`
-	Y          int    `json:"y"`
-	ActualText string `json:"actualText"`
-	DirectFill string `json:"directFill,omitempty"`
+	Table         int    `json:"table"`
+	X             int    `json:"x"`
+	Y             int    `json:"y"`
+	ActualText    string `json:"actualText"`
+	DirectFill    string `json:"directFill,omitempty"`
+	physicalTable int
 }
 
 // attachMatrixCells 用途 为模板中的两张等级矩阵补充实际单元格坐标和底纹。
@@ -19,7 +20,7 @@ type matrixCell struct {
 // 返回值 无。无法确认坐标的表格不添加结构证据。
 func attachMatrixCells(lines []Line, tables []wordtext.Table) {
 	var masked []string
-	for _, table := range tables {
+	for index, table := range tables {
 		if !matrixRows(table) {
 			continue
 		}
@@ -40,7 +41,7 @@ func attachMatrixCells(lines []Line, tables []wordtext.Table) {
 				}
 				text := []rune(strings.Join(strings.Fields(strings.Join(masked[cell.Paragraph:cell.End], " ")), " "))
 				lines[cell.Paragraph].Matrix = &matrixCell{Table: number, X: column, Y: row - 1,
-					ActualText: string(text[:min(len(text), 300)]), DirectFill: cell.DirectFill}
+					ActualText: string(text[:min(len(text), 300)]), DirectFill: cell.DirectFill, physicalTable: index + 1}
 			}
 		}
 	}
@@ -54,18 +55,8 @@ func matrixRows(table wordtext.Table) bool {
 	if len(rows) != 5 || len(rows[0]) != 2 || len(rows[2]) != 4 || len(rows[3]) != 4 || len(rows[4]) != 4 {
 		return false
 	}
-	if len(rows[1]) == 4 {
-		return true
-	}
-	if len(rows[1]) != 3 {
-		return false
-	}
-	for column, cell := range rows[1] {
-		if comparable(cell.Text) != protectionDegrees[column] {
-			return false
-		}
-	}
-	return true
+	// 已由表名或左上表头确认表义，改写的列名仍须保留原坐标。
+	return len(rows[1]) == 4 || len(rows[1]) == 3
 }
 
 // protectionMatrixNumber 用途 从表名或首个表头识别业务信息或系统服务矩阵。

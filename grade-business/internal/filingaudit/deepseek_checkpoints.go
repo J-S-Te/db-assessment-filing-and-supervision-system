@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 )
 
 var ErrReviewCheckpoint = errors.New("审核检查点访问失败")
@@ -17,8 +18,8 @@ type ReviewCheckpoints interface {
 	BeforeRequest(context.Context) error
 }
 
-const checkpointProtocol = "filing-precheck-evidence-v10"
-const summaryMergeVersion = "verified-form-date-and-person-v3"
+const checkpointProtocol = "filing-precheck-evidence-v13"
+const summaryMergeVersion = "local-audit-rule-parity-v24"
 
 // checkpointKeys 用途 按完整输入生成独立的材料及整批指纹。
 // 参数 docs 为按原件位置解析的本批材料，unit 为同次读取的名录信息。
@@ -29,6 +30,17 @@ func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string,
 	if err == nil && d.config.maxTokensExplicit && d.config.MaxTokens == defaultDeepSeekConfig().MaxTokens {
 		common, err = fingerprint(common, "explicit-output-budget")
 	}
+	if err == nil && d.config.PruneLocalRules {
+		common, err = fingerprint(common, "prune-local-rules")
+	}
+	if err == nil && d.config.ObjectScopedSources {
+		common, err = fingerprint(common, "object-scoped-sources-v1")
+	}
+	if err == nil && slices.ContainsFunc(docs, func(doc Document) bool {
+		return doc.Kind == report && len(reportSubsystemRows(doc)) != 0
+	}) {
+		common, err = fingerprint(common, "r03-subsystem-row-receipts-v1")
+	}
 	if err != nil {
 		return "", nil, err
 	}
@@ -37,8 +49,23 @@ func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string,
 	for index, doc := range docs {
 		keys[index], err = fingerprint("document", common, d.config.DocumentReasoningEffort,
 			documentReviewPrompt, documentSpecialtyPrompt(doc.Kind), doc)
+		local := slices.DeleteFunc(slices.Clone(d.localAuditPlan), func(check AuditSubcheck) bool {
+			return localCrossMaterialCheck(check) ||
+				check.Evidence[0].materialKey() != doc.materialKey()
+		})
+		if err == nil && doc.Kind == report && len(reportProtectionRationale(doc)) != 0 {
+			keys[index], err = fingerprint(keys[index], protectionRationaleVersion)
+		}
+		if err == nil && len(local) != 0 {
+			keys[index], err = fingerprint(keys[index], localAuditScopeVersion, local)
+		}
 		if err != nil {
 			return "", nil, err
+		}
+		if d.imageTextVersion != "" && slices.ContainsFunc(doc.Images, func(image Image) bool {
+			return image.Approved && isReportTopology(doc, image)
+		}) {
+			topologyInputs = append(topologyInputs, index, originalImageTextProtocol, d.imageTextVersion)
 		}
 		if hints := topologyOCRSources(doc, nil); len(hints) != 0 {
 			// 标签只影响图文续审和整批缓存，可继续复用材料独立审核。
@@ -46,7 +73,33 @@ func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string,
 		}
 	}
 	batchInputs := []any{"batch", common, d.config.ReasoningEffort, summaryReviewPrompt,
-		comparisonCheckpointVersion, summaryMergeVersion, keys}
+		comparisonCheckpointVersion, summaryMergeVersion, windowCoverageVersion, windowLedgerProtocol, keys}
+	if d.config.ReuseVerifiedGradeEvidence {
+		batchInputs = append(batchInputs, gradeDependencyVersion, gradePairingVersion)
+	}
+	if d.config.RequireGradeObligationReceipts || d.config.TrialWindowOutputBudget || d.config.TrialWindowRelationships ||
+		d.config.OptimizeTerminalSummary || d.config.RequireTerminalObligationReceipts {
+		batchInputs = append(batchInputs, gradeContractVersion, d.Profile())
+	}
+	if slices.ContainsFunc(docs, func(doc Document) bool {
+		return doc.Kind == report && slices.ContainsFunc(doc.Lines, func(line Line) bool {
+			section, _ := reportDataHeading(line.Text)
+			return section != ""
+		})
+	}) {
+		batchInputs = append(batchInputs, reportDataContextVersion)
+	}
+	if slices.ContainsFunc(docs, func(doc Document) bool {
+		return doc.Kind == form && slices.ContainsFunc(doc.Images, filingCertificateVisualTarget)
+	}) {
+		batchInputs = append(batchInputs, certificateVisualScopeVersion)
+	}
+	cross := slices.DeleteFunc(slices.Clone(d.localAuditPlan), func(check AuditSubcheck) bool {
+		return !localCrossMaterialCheck(check)
+	})
+	if len(cross) != 0 {
+		batchInputs = append(batchInputs, localCrossAuditScopeVersion, cross)
+	}
 	batch, err := fingerprint(append(batchInputs, topologyInputs...)...)
 	return batch, keys, err
 }

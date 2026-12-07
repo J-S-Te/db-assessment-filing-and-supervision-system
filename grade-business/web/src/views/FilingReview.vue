@@ -2,7 +2,8 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorText, isAbort } from '../lib/api'
-import type { Attachment, CaseAttachmentPage, CaseDetail, Precheck } from '../lib/domain'
+import type { Attachment, CaseAttachmentPage, CaseDetail } from '../lib/domain'
+import { precheckFocusEvidence } from '../lib/precheckFocus'
 import FilingMaterialReview from '../components/FilingMaterialReview.vue'
 import PrecheckPanel from '../components/PrecheckPanel.vue'
 
@@ -14,19 +15,6 @@ const attachments = shallowRef<Attachment[]>([])
 const revision = computed(() => `${record.value?.version ?? ''}:${attachments.value.map(item => item.id).join(',')}`)
 const failure = ref('')
 let request: AbortController | undefined
-
-/**
- * 用途 从当前授权的预审批次取得链接指向的子项依据。
- * 参数 job 为本页面已加载的预审结果。
- * 返回值 仍属当前批次的原件依据，失效链接或超范围索引返回空。
- */
-function focusEvidence(job?: Precheck) {
-  const query = route.query.focus
-  if (!job || job.stale || (job.status !== 'succeeded' && job.status !== 'failed') || typeof query !== 'string') return
-  const parts = /^([^:]+):([0-9]+):([0-9]+)$/.exec(query)
-  if (!parts || parts[1] !== job.id) return
-  return job.coverage?.subchecks?.[Number(parts[2])]?.evidence?.[Number(parts[3])]
-}
 
 /**
  * 用途 加载当前监管范围内的备案信息与材料清单。
@@ -77,16 +65,20 @@ onBeforeUnmount(() => request?.abort())
       {{ precheck.failure }} <button type="button" class="text-action" @click="precheck.refresh">重试</button>
     </p>
     <p v-else-if="precheck.job?.stale" class="form-message warning-message" role="status">
-      材料或规则已更新，请返回备案详情重新预审。
+      该批次按当时规则冻结；材料未变化时仍可继续保存逐条人工意见，新规则下的结论请重新预审。
     </p>
     <p v-else-if="precheck.loading || precheck.job?.status === 'queued' || precheck.job?.status === 'running'"
       class="hint-row" role="status">正在读取或等待预审结果…</p>
     <p v-else-if="!precheck.checks?.length" class="hint-row">暂无预审结果，可返回备案详情发起或重试预审。</p>
-    <p v-else-if="route.query.focus && !focusEvidence(precheck.job)" class="form-message warning-message" role="status">
+    <p v-else-if="route.query.focus && !precheckFocusEvidence(precheck.job, route.query.focus)" class="form-message warning-message" role="status">
       这处证据链接已失效，请从当前预审结果重新打开原文。
     </p>
-    <FilingMaterialReview :path="path" :revision="revision" :attachments="attachments"
-      :checks="precheck.checks" :source="precheck.job?.checkSource" :focus-evidence="focusEvidence(precheck.job)"
+    <FilingMaterialReview :path="path" :revision="revision" :filing-title="record.systemName" :attachments="attachments"
+      :checks="precheck.checks" :source="precheck.job?.checkSource" :coverage="precheck.job?.coverage"
+      :focus-evidence="precheckFocusEvidence(precheck.job, route.query.focus)?.evidence"
+      :focus-review-range="precheckFocusEvidence(precheck.job, route.query.focus)?.reviewRange"
+      :job-id="precheck.job?.status === 'succeeded' ? precheck.job?.id : undefined"
+      :can-review-issues="precheck.job?.status === 'succeeded'"
       @refresh="precheck.refresh(); load()" />
   </PrecheckPanel>
 </template>

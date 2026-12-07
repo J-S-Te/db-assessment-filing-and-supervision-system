@@ -12,7 +12,7 @@ import (
 // 返回值 可用备案表实填字段复核的字段标识。
 func filingObjectReviewField(line string) string {
 	text := comparable(line)
-	number := containsOne(text, []string{"定级对象编号", "表二02", "顺序号", "末四位", "后三位"})
+	number := containsOne(text, []string{"定级对象编号", "表二02", "顺序号", "末三位", "后三位", "末四位"})
 	current := containsOne(text, []string{"表一14", "本次备案的定级对象总数", "本次备案对象总数"}) ||
 		containsOne(text, labels[filingCurrentCount])
 	total := containsOne(text, []string{"表一15", "累计总数"}) || !current && strings.Contains(text, "定级对象总数")
@@ -88,9 +88,6 @@ func evaluateFilingObjectFact(out *evaluation, doc Document, field string) {
 				out.Notes = append(out.Notes, note)
 			}
 		}
-	}
-	if field == filingCurrentCount && len(out.Notes)+len(out.Manual)+len(out.Failed) == 0 {
-		checkUnstructuredCurrentCount(out, doc)
 	}
 	if len(out.Notes)+len(out.Manual)+len(out.Failed) == 0 {
 		column := "表一 14 本次备案的对象数"

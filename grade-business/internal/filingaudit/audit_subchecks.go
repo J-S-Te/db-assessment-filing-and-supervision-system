@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-const topologyCountSubcheck = "topology_asset_count"
-
 // AuditSubcheck 保存业务规则中的独立核验口径、范围、状态和真实原件证据。
 type AuditSubcheck struct {
 	RuleID   string     `json:"ruleId"`
@@ -18,36 +16,40 @@ type AuditSubcheck struct {
 	Evidence []Evidence `json:"evidence,omitempty"`
 	target   Evidence
 	finding  reviewFinding
+	partial  bool
 }
 
 // PlanAuditSubchecks 用途 在调用模型前独立登记必核字段、日期及拓扑范围。
 // 参数 docs 为同版本原件，unit 为同批关联单位名录。
 // 返回值 本批待核清单，同时保留本地完成的核对。
 func PlanAuditSubchecks(docs []Document, unit Unit) []AuditSubcheck {
+	docs = slices.DeleteFunc(slices.Clone(docs), filingFormIsEmptyTemplate)
+	original := slices.Clone(docs)
 	docs = suppressIndustryRemarksForModel(docs)
-	plan := make([]AuditSubcheck, 0)
+	for index := range docs {
+		// 同一材料在规划中会被多个规则读取字段视图，绑定本次调用的共享缓存。
+		docs[index].proof = &proofSections{doc: docs[index]}
+	}
+	for index := range original {
+		original[index].proof = &proofSections{doc: original[index]}
+	}
 	hasMain, hasForm := false, false
 	for _, doc := range docs {
 		hasMain = hasMain || doc.Kind == form || doc.Kind == report
-		if doc.Kind == form {
-			hasForm = true
-			plan = append(plan, formDateSubcheck(doc))
-		}
+		hasForm = hasForm || doc.Kind == form
 	}
-	if hasMain && !hasForm {
-		plan = append(plan, formDateSubcheck(Document{}))
-	}
+	input := checkpointPlanning{docs: docs, original: original, unit: unit, hasMain: hasMain, hasForm: hasForm}
+	plan := planRuleCheckpoints("classification_date", input)
 	if hasMain {
-		plan = append(plan, crossDateSubchecks(docs)...)
+		plan = append(plan, plannedCrossMaterialChecks(docs)...)
 	}
-	for _, doc := range docs {
-		if doc.Kind == report {
-			plan = append(plan, plannedTopologyCounts(doc)...)
-		}
-	}
-	plan = append(plan, planIdentitySubchecks(docs, unit)...)
-	plan = append(plan, planObjectNumberSubchecks(docs)...)
-	return append(plan, planFilingDetailSubchecks(docs)...)
+	plan = append(plan, planRuleCheckpoints("assets", input)...)
+	plan = append(plan, planCheckpointFamily("identity", input)...)
+	plan = append(plan, planRuleCheckpoints(UnitInformationRuleID, input)...)
+	plan = append(plan, planRuleCheckpoints("object_number", input)...)
+	plan = append(plan, planCheckpointFamily("filing_detail", input)...)
+	plan = append(plan, planCheckpointFamily("filing_branch", input)...)
+	return append(plan, planCheckpointFamily("filing_table", input)...)
 }
 
 // formDateSubcheck 用途 独立核验同一备案表的定级时间和填表日期。
@@ -57,7 +59,8 @@ func formDateSubcheck(doc Document) AuditSubcheck {
 	var outcome evaluation
 	evaluateFilingDateFields(&outcome, doc)
 	check := AuditSubcheck{RuleID: "classification_date", Key: "filing_form_dates",
-		Title: "备案表定级时间与填表日期", Status: "insufficient_evidence", Evidence: outcome.Evidence}
+		Title: "备案表定级时间与填表日期", Status: "insufficient_evidence", Evidence: outcome.Evidence,
+		partial: len(outcome.Manual) != 0}
 	switch {
 	case len(outcome.Failed) != 0:
 		check.Status = "issue_found"
@@ -69,32 +72,6 @@ func formDateSubcheck(doc Document) AuditSubcheck {
 		check.Status, check.Message = "checked", "按公历日期核对，表内两项一致"
 	}
 	return check
-}
-
-// crossDateSubchecks 用途 分别记录定级时间和投入运行日期的双边原件核对。
-// 参数 docs 为同一批次的原件，只有唯一同对象材料可配对。
-// 返回值 两个独立的日期子项及各自能复查的原件。
-func crossDateSubchecks(docs []Document) []AuditSubcheck {
-	left, right := uniqueFilingReportPair(docs)
-	var readings []crossDateResolution
-	if left != nil && right != nil && !hasAmbiguousObjectNumbers(docs) {
-		readings = localDateResolutions(*left, *right)
-	}
-	checks := make([]AuditSubcheck, 0, len(comparedDateFields))
-	for _, field := range comparedDateFields {
-		key := crossDateFieldPrefix + field.id
-		check := AuditSubcheck{RuleID: "classification_date", Key: key, Title: "表与报告的" + field.label,
-			Status: "insufficient_evidence", Message: "缺少可确认属于同一对象、同一口径的双边实填日期"}
-		for _, entry := range readings {
-			if entry.finding.Field == key {
-				check.Status = subcheckFindingStatus(entry.finding.Kind)
-				check.Message, check.Evidence = entry.statement, entry.finding.Evidence
-				check.finding = entry.finding
-			}
-		}
-		checks = append(checks, check)
-	}
-	return checks
 }
 
 // ApplyProvenDateSubchecks 用途 发布已有原件证据的独立日期缺陷。
@@ -157,7 +134,7 @@ func plannedTopologyCounts(doc Document) []AuditSubcheck {
 	}
 	checks := make([]AuditSubcheck, 0, len(targets))
 	for _, ref := range targets {
-		check := AuditSubcheck{RuleID: "assets", Key: topologyCountSubcheck, Title: "拓扑资产数量的核验范围",
+		check := AuditSubcheck{RuleID: "assets", Key: topologyAssetCountField, Title: "拓扑资产数量的核验范围",
 			Status: "insufficient_evidence", Message: "暂无可复核的同设备、同范围图文数量证据", target: ref}
 		if ref.Location != "" {
 			check.Evidence = []Evidence{ref}
@@ -188,7 +165,7 @@ func resolveAuditSubchecks(plan []AuditSubcheck, checks []Result) []AuditSubchec
 	for _, check := range checks {
 		if check.RuleID == "assets" {
 			for _, finding := range check.findings {
-				if finding.Field == topologyCountSubcheck && finding.Subject != "" {
+				if finding.Field == topologyAssetCountField && finding.Subject != "" {
 					counts = append(counts, finding)
 				}
 			}
@@ -199,7 +176,7 @@ func resolveAuditSubchecks(plan []AuditSubcheck, checks []Result) []AuditSubchec
 		scope := len(result)
 		result = append(result, entry)
 		for _, finding := range counts {
-			if entry.Key == topologyCountSubcheck && matchesTopologySubcheck(entry.target, finding) {
+			if entry.Key == topologyAssetCountField && matchesTopologySubcheck(entry.target, finding) {
 				item := entry
 				item.Title = "图文设备数量 · " + finding.Subject
 				if finding.Place != "" {
@@ -215,7 +192,12 @@ func resolveAuditSubchecks(plan []AuditSubcheck, checks []Result) []AuditSubchec
 				}
 			}
 		}
-		if len(result) > scope+1 {
+		if slices.ContainsFunc(result[scope+1:], func(item AuditSubcheck) bool {
+			return item.Status == "insufficient_evidence"
+		}) {
+			// 图范围已随具体设备待核呈现，避免把同一补证操作再算一次。
+			result = slices.Delete(result, scope, scope+1)
+		} else if len(result) > scope+1 {
 			result[scope].Message = "以下是已定位的设备，图中其余设备的数量覆盖仍需核对"
 		}
 	}

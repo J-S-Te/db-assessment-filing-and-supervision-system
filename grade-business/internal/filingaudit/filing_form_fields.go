@@ -21,17 +21,25 @@ var filingDistrictCode = regexp.MustCompile(`^(?:[0-9０-９]{4}|[0-9０-９]{6}
 var filingCodeNextHeading = regexp.MustCompile(`^(?:[Cc]?0?6\s*)?单位负责人(?:[：:\s　]+|$)`)
 var filingDateSection = regexp.MustCompile(`^表三\s*(?:[（(][^）)]*[）)]\s*)?定级对象定级情况`)
 
+var otherFilingDateSection = regexp.MustCompile(
+	`^表[一二四五六]\s*(?:[（(][^）)]*[）)]\s*)?(?:单位基本情况|定级对象情况|新技术新应用场景|定级对象提交材料情况|数据摸底调查表)`)
+
 var filingAffiliationLabel = regexp.MustCompile(`^(?:11\s*)?(?:单位)?隶属关系(?:[：:\s　]+|$)`)
 var filingAffiliationOption = regexp.MustCompile(`([☑☒✓✔√□☐(（]?)\s*0?(1\s*中央|2\s*省|3\s*地|4\s*县|9\s*其他)`)
 
 // filingAffiliationAt 用途 读取表一隶属关系栏及其跨段选项。
 // 参数 lines、i 为原件及标签行，heading、inline 为原文标题行及可能同行的选项。
-// 返回值 供计数的选项文字和包含标签的原件引文。
-func filingAffiliationAt(lines []Line, i int, heading, inline string) (string, string) {
-	if before, suffix, found := strings.Cut(inline, "单位类型"); found {
-		return strings.TrimSpace(before), strings.TrimSuffix(heading, "单位类型"+suffix)
+// 返回值 供计数的选项文字、含标签的引文，以及逐段保留位置的选项原文。
+func filingAffiliationAt(lines []Line, i int, heading, inline string) (string, string, []Line) {
+	before, suffix, boundary := strings.Cut(inline, "单位类型")
+	options, quote := strings.TrimSpace(before), heading
+	var parts []Line
+	if options != "" {
+		parts = append(parts, Line{Location: lines[i].Location, Text: options})
 	}
-	options, quote := inline, heading
+	if boundary {
+		return options, strings.TrimSuffix(heading, "单位类型"+suffix), parts
+	}
 	for _, line := range lines[i+1 : min(len(lines), i+1+affiliationOptionCount)] {
 		text := fieldText(line.Text)
 		text, _, nextField := strings.Cut(text, "单位类型")
@@ -40,11 +48,12 @@ func filingAffiliationAt(lines []Line, i int, heading, inline string) (string, s
 		}
 		options += " " + text
 		quote += " " + text
+		parts = append(parts, Line{Location: line.Location, Text: strings.TrimSpace(text)})
 		if nextField {
 			break
 		}
 	}
-	return strings.TrimSpace(options), quote
+	return strings.TrimSpace(options), quote, parts
 }
 
 // districtCodeCheck 用途 核对备案表代码的位数和字符，保留其原始书写。
@@ -58,8 +67,11 @@ func districtCodeCheck(out *evaluation, values []value) {
 		out.addEvidence(item.source)
 		if !filingDistrictCode.MatchString(strings.Join(strings.Fields(item.text), "")) {
 			out.Failed = append(out.Failed, "备案表行政区划代码必须是"+filingDistrictCodeDigits)
-			break
+			return
 		}
+	}
+	if len(values) != 0 {
+		out.Notes = append(out.Notes, "备案表行政区划代码为"+filingDistrictCodeDigits)
 	}
 }
 
@@ -80,6 +92,8 @@ func affiliationCheck(out *evaluation, values []value) {
 			out.Manual = append(out.Manual, "无法确认备案表隶属关系的勾选状态")
 		case checked == 0:
 			out.Failed = append(out.Failed, "备案表隶属关系未勾选，应勾选一项")
+		default:
+			out.Notes = append(out.Notes, "备案表隶属关系只勾选一项，符合单选要求")
 		}
 	}
 }
@@ -125,17 +139,25 @@ func evaluateFilingFormDates(out *evaluation, docs []Document) {
 // 返回值 无。
 func evaluateFilingDateFields(out *evaluation, doc Document) {
 	var classification *value
-	started, pending := false, true
+	withinDateScope, seenDateScope, pending := true, false, false
 	actual := actualProtectionLines(doc.Lines)
+	tables := filingCaptionNumbers(doc.Lines)
 	for index, line := range doc.Lines {
 		if actual[index].Text == "" {
 			continue
 		}
-		if filingDateSection.MatchString(fieldText(line.Text)) {
-			if started && pending {
+		heading := fieldText(line.Text)
+		number := tables[index]
+		tableThree := number == 3 || filingDateSection.MatchString(heading)
+		if number != 0 || tableThree || otherFilingDateSection.MatchString(heading) {
+			if pending {
 				checkFilingDatePair(out, classification, nil)
 			}
-			started, pending, classification = true, true, nil
+			seenDateScope = seenDateScope || tableThree
+			withinDateScope, pending, classification = tableThree, tableThree, nil
+			continue
+		}
+		if !withinDateScope {
 			continue
 		}
 		key, field := filingDateFieldAt(doc, index, actual)
@@ -144,13 +166,13 @@ func evaluateFilingDateFields(out *evaluation, doc Document) {
 			if classification != nil {
 				checkFilingDatePair(out, classification, nil)
 			}
-			started, pending, classification = true, true, field
+			seenDateScope, pending, classification = true, true, field
 		case "form_filled_date":
 			checkFilingDatePair(out, classification, field)
-			started, pending, classification = true, false, nil
+			seenDateScope, pending, classification = true, false, nil
 		}
 	}
-	if pending {
+	if pending || !seenDateScope {
 		checkFilingDatePair(out, classification, nil)
 	}
 }

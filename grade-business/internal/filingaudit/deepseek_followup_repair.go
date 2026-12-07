@@ -44,7 +44,8 @@ func objectNameEvidenceRepair(raw, wire []byte, sources []preparedSource, formDo
 	if err != nil || !reusableRuleChecks(checks, rules) || !hasAuditProof(checks[0]) {
 		return nil
 	}
-	corrected := objectNameRepairWire(wire, narrowed)
+	corrected := focusedEvidenceRepairWire(wire, narrowed, objectNameRepairPrompt,
+		SystemInformationRuleID, "")
 	if corrected == nil {
 		return nil
 	}
@@ -78,6 +79,85 @@ func objectNameRepairProof(formDoc, reportDoc Document) (reviewFinding, bool) {
 		Evidence: []Evidence{right[0].source}}
 	compareReportConclusionName(&proof, formDoc, reportDoc, comparable(right[0].text))
 	return proof, len(proof.Evidence) == 2 && (proof.Kind == "checked" || proof.Kind == "cross_defect")
+}
+
+// unpairedObjectNameComparison 用途 在名称引文续审仍失败时记录可独立定位的对象归属疑点。
+// 参数 raw、sources 为遭证据拒绝的特定回包和已发送原文，formDoc、reportDoc 为唯一候选原件，
+// 参数 serverItems 为本轮已核验并复用的报告单件结果。
+// 返回值 只在原格、原回包和独立报告条目均能核实时合并待核结果。
+func unpairedObjectNameComparison(raw []byte, sources []preparedSource, formDoc, reportDoc Document,
+	serverItems []Result,
+) (Result, bool) {
+	formNames, _ := filingTableTwoNames(formDoc)
+	reportNames := reportConclusionNames(reportDoc)
+	if len(formNames) != 1 || len(reportNames) != 1 {
+		return Result{}, false
+	}
+	formName, reportName := dateObjectName(formNames[0].text), dateObjectName(reportNames[0].text)
+	if formName == "" || reportName == "" || formName == reportName {
+		return Result{}, false
+	}
+	left, right := formNames[0].source, reportNames[0].source
+	if !locatedFilingCountEvidence(left) || !locatedFilingCountEvidence(right) || !separateMaterialSources(left, right) {
+		return Result{}, false
+	}
+	formNumber := identityObjectNumber(formDoc)
+	if formNumber != "" && formNumber == identityObjectNumber(reportDoc) {
+		return Result{}, false
+	}
+	refs := []Evidence{right, left}
+	claim, ok := readRepairComparison(raw, SystemInformationRuleID, 1-len(serverItems))
+	selected := objectNameRepairSources(sources, refs)
+	if !ok || claim.Status != "match" && claim.Status != "conflict" ||
+		len(selected) != 2 || (!hasObjectNameRepairHint(claim, sources, selected) &&
+		!explicitObjectNameComparison(claim)) {
+		return Result{}, false
+	}
+	reportResult, ok := independentObjectNameResult(raw, sources, reportDoc, serverItems)
+	if !ok {
+		return Result{}, false
+	}
+	finding := reviewFinding{Kind: "pending", Field: reportConclusionNameField, Code: "R14",
+		Place: "R14 结论表", Text: reportConclusionNameAssociationPending, Source: "local_rules", Evidence: refs}
+	pending := Result{RuleID: SystemInformationRuleID, Status: "manual", Message: reportConclusionNameAssociationPending,
+		Evidence: refs, findings: []reviewFinding{finding}}
+	return mergeFollowupRule(reportResult, pending), true
+}
+
+// explicitObjectNameComparison 用途 识别失效引文所属子项，以原件生成待核回执。
+// 参数 claim 为本轮唯一比较条目，回包文字只用于辨认本轮比较范围。
+// 返回值 回包明确仅核对 R14 与表二 01 的对象名称时为真。
+func explicitObjectNameComparison(claim aiItem) bool {
+	if len(claim.Findings) != 1 || claim.Findings[0].Field != reportConclusionNameField {
+		return false
+	}
+	describesBothFields := func(text string) bool {
+		text = strings.ToUpper(strings.Join(strings.Fields(text), ""))
+		return strings.Contains(text, "R14") && strings.Contains(text, "表二01")
+	}
+	return describesBothFields(claim.Message) && describesBothFields(claim.Findings[0].Text)
+}
+
+// independentObjectNameResult 用途 在合并待核比较前独立核验报告单件结论。
+// 参数 raw、sources 为该次有效格式回包与原文，doc 为报告，serverItems 为已核验的单件结果。
+// 返回值 只含该报告证据的可用系统信息结论，缺依据返回假。
+func independentObjectNameResult(raw []byte, sources []preparedSource, doc Document, serverItems []Result) (Result, bool) {
+	checks := serverItems
+	if len(checks) == 0 {
+		own := slices.DeleteFunc(slices.Clone(sources), func(source preparedSource) bool {
+			return strings.HasPrefix(source.Prompt.ID, "F")
+		})
+		var err error
+		checks, err = validateScopedItems(raw, own, []Rule{{ID: SystemInformationRuleID}})
+		if err != nil {
+			return Result{}, false
+		}
+	}
+	if len(checks) != 1 || checks[0].RuleID != SystemInformationRuleID ||
+		!reusableIndependentReport(checks[0], doc.materialKey()) {
+		return Result{}, false
+	}
+	return checks[0], true
 }
 
 // objectNameRepairSources 用途 在首轮已允许引用的来源中取出双方实填原文。
@@ -142,27 +222,33 @@ func hasObjectNameRepairHint(claim aiItem, available, selected []preparedSource)
 	return located
 }
 
-// objectNameRepairWire 用途 保留原模型参数和规则范围，只发送对象名称纠错指令及双方名称格原文。
-// 参数 wire、sources 为原续审请求和本次限定的证据。
-// 返回值 两消息模型请求；原请求格式无效时为空。
-func objectNameRepairWire(wire []byte, sources []preparedSource) []byte {
+// focusedEvidenceRepairWire 用途 保留模型配置，只发送一个原规则及对应字段的双边引文。
+// 参数 wire、sources、prompt、rule、field 为首轮请求、允许引用的原文、纠错要求、规则和字段。
+// 返回值 两条消息组成的定向请求，原规则或来源不足时为空。
+func focusedEvidenceRepairWire(wire []byte, sources []preparedSource, prompt, rule, field string) []byte {
 	var request completionInput
-	if json.Unmarshal(wire, &request) != nil || len(request.Messages) != 4 {
+	if len(sources) < 2 || json.Unmarshal(wire, &request) != nil || len(request.Messages) != 4 {
 		return nil
 	}
-	var scope reviewFollowup
+	var original reviewFollowup
 	body, _ := request.Messages[3].Content.(string)
-	if json.Unmarshal([]byte(body), &scope) != nil || scope.Stage != "cross_check" {
+	if json.Unmarshal([]byte(body), &original) != nil || original.Stage != "cross_check" ||
+		len(original.Rules) != 1 || original.Rules[0].ID != rule {
 		return nil
 	}
-	scope.FormFacts, scope.FormReviews = nil, nil
-	scope.Sources = sourcePrompts(sources)
-	bodyBytes, err := json.Marshal(scope)
+	targetRule := Rule{ID: rule, Title: original.Rules[0].Title}
+	scope := reviewFollowup{RuleGroup: original.RuleGroup, Rules: []Rule{targetRule},
+		Stage: original.Stage, FocusField: field, Sources: sourcePrompts(sources),
+		PendingChecks: []ModelPendingCheck{{
+			RuleID: rule, Field: field, Title: targetRule.Title, Action: "cross_material",
+		}},
+	}
+	encoded, err := json.Marshal(scope)
 	if err != nil {
 		return nil
 	}
-	request.Messages = []aiMessage{{Role: "system", Content: objectNameRepairPrompt},
-		{Role: "user", Content: string(bodyBytes)}}
+	request.Messages = []aiMessage{{Role: "system", Content: prompt},
+		{Role: "user", Content: string(encoded)}}
 	corrected, _ := json.Marshal(request)
 	return corrected
 }

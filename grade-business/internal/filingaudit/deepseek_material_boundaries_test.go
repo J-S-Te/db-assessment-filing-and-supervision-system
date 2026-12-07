@@ -208,7 +208,7 @@ func TestFilingServiceModelDropsCanceledComparisons(t *testing.T) {
 	}
 }
 
-// TestReviewScopeKeepsInterconnectAndExternalFlowIndependent 用途 验证暂停的数据调用及旧第10项口径不影响当前规则。
+// TestReviewScopeKeepsInterconnectAndExternalFlowIndependent 用途 验证本地规则中的数据调用、内部流转和外部交互各自保留。
 // 参数 t 为不同字段审核意见的测试上下文。
 // 返回值 无。
 func TestReviewScopeKeepsInterconnectAndExternalFlowIndependent(t *testing.T) {
@@ -218,8 +218,8 @@ func TestReviewScopeKeepsInterconnectAndExternalFlowIndependent(t *testing.T) {
 	const externalFlow = "表六第10项外部单位来源填报名称缺失"
 	const reportFlow = "R04-06 报告中跨定级范围流转缺少接收系统"
 	for _, test := range []struct{ rule, message, kept, removed string }{
-		{"business_description", call + "。" + interconnection, interconnection, call},
-		{"carried_data", internalFlow + "。" + externalFlow + "。" + reportFlow, externalFlow + "。\n" + reportFlow, internalFlow},
+		{"business_description", call + "。" + interconnection, call + "。" + interconnection, "错误口径"},
+		{"carried_data", internalFlow + "。" + externalFlow + "。" + reportFlow, internalFlow + "。\n" + reportFlow, externalFlow},
 	} {
 		result := guardAuditReviewScope(Result{RuleID: test.rule, Status: "fail", Message: test.message})
 		if result.Status != "fail" || !strings.Contains(result.Message, test.kept) || strings.Contains(result.Message, test.removed) {
@@ -393,5 +393,39 @@ func TestPreserveResponsibilityHeadingBesideConfirmedFailure(t *testing.T) {
 	if got.Status != "fail" || !strings.Contains(got.Message, explicit) ||
 		!strings.Contains(got.Message, "【待核实】"+suggestion) || len(got.Evidence) != 2 {
 		t.Fatalf("应保留明确缺陷并把章节线索列为待核：%+v", got)
+	}
+}
+
+// TestBusinessServiceScopeRequiresSameObject 用途 验证合成的表二 05 与 R10 明确冲突需同对象原文。
+// 参数 t 为真实来源校验与对象配对的测试上下文。
+// 返回值 无。
+func TestBusinessServiceScopeRequiresSameObject(t *testing.T) {
+	const formText = "表二 05 服务对象 ☑03两者均包括"
+	const reportText = "R10 系统服务仅面向内部员工，不向社会公众提供系统服务"
+	const message = "表二 05 选择两者均包括，R10 明确排除社会公众。"
+	for _, scenario := range []struct {
+		name, system, status, kind string
+	}{
+		{"同一对象", "合成档案系统", "fail", "cross_defect"},
+		{"不同对象", "合成其他系统", "manual", "pending"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			application := auditFixture(form, "合成备案表.docx", "定级对象名称：合成档案系统", formText)
+			classification := auditFixture(report, "合成定级报告.docx", "定级对象名称："+scenario.system, reportText)
+			index := make(map[string]preparedSource)
+			var citations []aiCitation
+			for i, doc := range []Document{application, classification} {
+				source := aiSource(i+1, doc, doc.Lines[1].Location)
+				source.Prompt.Text = doc.Lines[1].Text
+				index[source.Prompt.ID] = source
+				citations = append(citations, aiCitation{SourceID: source.Prompt.ID, Quote: doc.Lines[1].Text})
+			}
+			result := verifiedAIItem(aiItem{RuleID: "business_description", Status: "fail", Message: message, Evidence: citations,
+				Findings: []aiFinding{{Kind: "cross_defect", Field: businessServiceScopeField, Code: "R10", Text: message, Evidence: citations}}},
+				index)
+			if result.Status != scenario.status || len(result.findings) != 1 || result.findings[0].Kind != scenario.kind {
+				t.Fatalf("服务对象差异只由同对象双方的实际服务表述支持：%+v", result)
+			}
+		})
 	}
 }

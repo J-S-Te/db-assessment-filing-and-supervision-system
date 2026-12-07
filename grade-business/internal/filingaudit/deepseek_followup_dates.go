@@ -123,18 +123,18 @@ func compareFollowupDateFields(formDoc, reportDoc Document, subject string) (Res
 	return result, focus
 }
 
-// pendingFollowupDate 用途 按口径说明缺少实填原文或候选值仍有待核。
+// pendingFollowupDate 用途 按口径说明未定位到可比原文或候选值仍有待核。
 // 参数 key、label、subject 为口径和对象标识，left、right 为实际解析出的双方候选日期。
 // 返回值 待人工核对的独立日期事项及已定位的部分原文。
 func pendingFollowupDate(key, label, subject string, left, right []Evidence) reviewFinding {
 	result := reviewFinding{Kind: "pending", Field: key, Subject: subject}
 	switch {
 	case len(left) == 0 && len(right) == 0:
-		result.Text = "备案表和定级报告缺少可核验的" + label + "实填原文。"
+		result.Text = "备案表和定级报告均未定位到可核验的" + label + "实填原文。"
 	case len(left) == 0:
-		result.Text = "备案表缺少可与定级报告比对的" + label + "实填原文。"
+		result.Text = "备案表侧未定位到可与定级报告比对的" + label + "实填原文。"
 	case len(right) == 0:
-		result.Text = "定级报告缺少可与备案表比对的" + label + "实填原文。"
+		result.Text = "定级报告侧未定位到可与备案表比对的" + label + "实填原文。"
 	default:
 		result.Text = "备案表或定级报告的" + label + "候选值仍需核对是否属于同一口径。"
 	}
@@ -230,20 +230,25 @@ func (d *DeepSeek) requestFocusedDates(ctx context.Context, reportDoc, formDoc D
 ) (Result, error) {
 	sources, fields := focusedFollowupDateSources(formDoc, reportDoc, focus)
 	group.rules = []string{followupDateRuleID}
-	input, err := json.Marshal(reviewFollowup{RuleGroup: group.id, Rules: rules, Stage: "cross_check",
-		DateFields: fields, Sources: sourcePrompts(sources)})
+	scope := reviewFollowup{RuleGroup: group.id, Rules: rules, Stage: "cross_check",
+		DateFields: fields, Sources: sourcePrompts(sources)}
+	for _, field := range fields {
+		scope.PendingChecks = append(scope.PendingChecks, ModelPendingCheck{
+			RuleID: followupDateRuleID, CheckKey: followupDateRuleID + "." + crossDateFieldPrefix + field,
+			Field: crossDateFieldPrefix + field, Title: "跨材料核对日期", Action: "cross_material",
+		})
+	}
+	ctx = withExpectedCheckKeys(ctx, pendingCheckKeys(scope.PendingChecks))
+	input, err := json.Marshal(scope)
 	if err != nil {
 		return Result{}, err
 	}
-	wire, err := d.followupWire(reviewedDocument{doc: reportDoc}, &group, rules, Unit{}, nil, false,
+	wire, err := d.followupWire(ctx, reviewedDocument{doc: reportDoc}, &group, rules, Unit{}, nil, false,
 		input, ComparingMaterials)
 	if err != nil {
 		return Result{}, err
 	}
-	index := make(map[string]preparedSource, len(sources))
-	for _, source := range sources {
-		index[source.Prompt.ID] = source
-	}
+	index := indexPreparedSources(sources)
 	result := prior
 	err = d.runConversationRequestWithCorrection(ctx, ComparingMaterials, wire, store, func(raw []byte) (bool, error) {
 		var validateErr error

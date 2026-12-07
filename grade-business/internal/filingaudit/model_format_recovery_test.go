@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -64,6 +65,7 @@ func testVisionFallbackObservation(t *testing.T, summaryOffline bool) {
 	batch, err := model.AssessBatch(t.Context(), []Document{doc}, Unit{}, nil)
 	if (summaryOffline && !errors.Is(err, modelUnavailable)) || (!summaryOffline && err != nil) ||
 		summaryCalls.Load() == 0 || batch.Coverage == nil || batch.Coverage.Status != "partial" ||
+		!IsRetryableReviewGap(batch.RecoverableReviewGap()) ||
 		!slices.ContainsFunc(batch.Coverage.Gaps, func(gap CoverageGap) bool { return gap.Location == "图像关联续审" }) {
 		t.Fatalf("续审失败需保留覆盖缺口并继续终审：终审 %d 次，覆盖 %+v，错误 %v", summaryCalls.Load(), batch.Coverage, err)
 	}
@@ -146,8 +148,12 @@ func TestReportResponseFormatUsesGroupedRecovery(t *testing.T) {
 				t.Fatalf("报告应只补未核验项并完成终审：分组 %d 次，编号补审 %d 次，结果 %d，错误 %v",
 					groups.Load(), objectCalls.Load(), len(batch.Checks), err)
 			}
-			if mode == "exhausted" && (batch.Coverage == nil || batch.Coverage.Status != "partial") {
-				t.Fatalf("报告格式补审耗尽仍应明确保留缺口：%+v", batch.Coverage)
+			if mode == "exhausted" && (batch.Coverage == nil || batch.Coverage.Status != "partial" ||
+				!IsRetryableReviewGap(batch.RecoverableReviewGap())) {
+				t.Fatalf("报告格式补审耗尽仍应明确保留补审缺口：%+v", batch.Coverage)
+			}
+			if mode != "exhausted" && batch.RecoverableReviewGap() != nil {
+				t.Fatalf("单件审核已恢复，不应再次补审：%v", batch.RecoverableReviewGap())
 			}
 		})
 	}
@@ -239,5 +245,62 @@ func TestScopedFormatErrorKeepsUnambiguousRows(t *testing.T) {
 	]}`), nil, rules)
 	if !errors.Is(err, modelInvalid) || len(checks) != 1 || checks[0].RuleID != "object_number" {
 		t.Fatalf("只应保留唯一有效的范围内条目：%+v，错误 %v", checks, err)
+	}
+}
+
+// TestVisualFollowupResumeKeepsAcceptedRules 用途 验证整轮漏项后分组补审与重领都能复用已有规则。
+// 参数 t 提供回环模型、合成图像观察及检查点。
+// 返回值 无。
+func TestVisualFollowupResumeKeepsAcceptedRules(t *testing.T) {
+	var whole, objectCalls, businessCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request completionInput
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Messages) == 0 {
+			t.Error("无法解析视觉续审请求", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		content, _ := request.Messages[len(request.Messages)-1].Content.(string)
+		var scope reviewFollowup
+		if err := json.Unmarshal([]byte(content), &scope); err != nil {
+			t.Error("无法提取视觉续审范围", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch {
+		case scope.RuleGroup == "":
+			whole.Add(1)
+			scope.Rules = []Rule{{ID: "object_number"}}
+		case slices.ContainsFunc(scope.Rules, func(rule Rule) bool { return rule.ID == "object_number" }):
+			objectCalls.Add(1)
+		case scope.RuleGroup == "business" && businessCalls.Add(1) == 1:
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
+		items := make([]aiItem, 0, len(scope.Rules))
+		for _, rule := range scope.Rules {
+			items = append(items, aiItem{RuleID: rule.ID, Status: "manual", Message: "合成原件缺少可对应字段"})
+		}
+		result, _ := json.Marshal(map[string]any{"items": items, "comparisons": []aiItem{}})
+		fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, result)
+	}))
+	t.Cleanup(server.Close)
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	model.endpoint = server.URL
+	reportDoc := checkpointDocuments()[1]
+	visual := imageObservationSource(reportDoc, Image{RuleID: "assets", Location: "合成原图"}, 0,
+		visualObservation{Status: topologyObserved, Value: "可见交换机"})
+	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
+	progress := func(string) error { return nil }
+	if _, err := model.continueDocument(t.Context(), reviewedDocument{doc: reportDoc}, nil,
+		Unit{}, []preparedSource{*visual}, store, "synthetic-visual", progress); !IsReviewTimeout(err) {
+		t.Fatalf("首轮应只在业务规则补审中超时：%v", err)
+	}
+	checks, err := model.continueDocument(t.Context(), reviewedDocument{doc: reportDoc}, nil,
+		Unit{}, []preparedSource{*visual}, store, "synthetic-visual", progress)
+	if err != nil || !reusableChecks(checks) || whole.Load() != 1 ||
+		objectCalls.Load() != 0 || businessCalls.Load() != 2 {
+		t.Fatalf("续审应复用已核验编号：整轮 %d，编号 %d，业务 %d，错误 %v",
+			whole.Load(), objectCalls.Load(), businessCalls.Load(), err)
 	}
 }

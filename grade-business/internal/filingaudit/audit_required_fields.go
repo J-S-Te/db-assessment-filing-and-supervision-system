@@ -21,7 +21,8 @@ func fieldSubcheckScope(doc Document, location string) string {
 // 返回值 可入库的字段回执，证据不足时保持待核。
 func plannedFieldSubcheck(doc Document, ruleID, key, title string, outcome evaluation) AuditSubcheck {
 	check := AuditSubcheck{RuleID: ruleID, Key: key, Title: title,
-		ScopeKey: fieldSubcheckScope(doc, ""), Status: "insufficient_evidence", target: doc.evidenceAt("", "")}
+		ScopeKey: fieldSubcheckScope(doc, ""), Status: "insufficient_evidence", target: doc.evidenceAt("", ""),
+		partial: len(outcome.Manual) != 0}
 	for _, ref := range outcome.Evidence {
 		if ref.AttachmentID != "" && ref.Location != "" && strings.TrimSpace(ref.Quote) != "" &&
 			ref.Kind != "image_location" && !slices.Contains(check.Evidence, ref) {
@@ -73,7 +74,7 @@ func planObjectNumberSubchecks(docs []Document) []AuditSubcheck {
 func planNumberTable(doc Document, group filingSubcheckRows) []AuditSubcheck {
 	var plan []AuditSubcheck
 	for _, row := range group.rows {
-		if cells := filingLabeledCells(row.Cells, "02", labels["object"]); len(cells) != 0 {
+		if cells := filingTableTwoField(row.Cells, "02", labels["object"]); len(cells) != 0 {
 			plan = append(plan, plannedObjectNumber(doc, cells))
 		}
 	}
@@ -180,17 +181,26 @@ func recordRequiredFieldGaps(coverage *Coverage) {
 		if location == "" {
 			location = check.Title
 		}
-		coverage.Add(Document{AttachmentID: target.AttachmentID, FileName: target.FileName, ScopeID: target.ScopeID},
-			location, check.Title+"待人工核验")
+		reason := check.Title + "待人工核验"
+		if check.Status == "execution_failed" && check.Message != "" {
+			reason = check.Title + "：" + check.Message
+		} else if strings.HasPrefix(check.Key, filingTableCountPrefix) || check.Key == reportConclusionNameField {
+			reason = check.Message
+		}
+		coverage.recordGap(CoverageGap{Kind: GapKindFieldUnverified, AttachmentID: target.AttachmentID, FileName: target.FileName,
+			ScopeID: target.ScopeID, Location: location, Reason: reason, SubcheckRuleID: check.RuleID,
+			SubcheckKey: check.Key, SubcheckScopeKey: check.ScopeKey})
 	}
 }
 
-// ApplyProvenFieldSubchecks 用途 将可独立复算的字段缺陷带入原有终审问题记录。
+// ApplyProvenFieldSubchecks 用途 将本地确证的字段结论和缺陷带入原有终审问题记录。
 // 参数 checks 为待发布规则结果，plan 为同一材料快照的字段回执。
 // 返回值 无。保留已有同源缺陷及其他审核结果。
 func ApplyProvenFieldSubchecks(checks []Result, plan []AuditSubcheck) {
+	reconcileR14FieldReceipts(checks, plan)
+	reconcileFilingCurrentReportLevel(checks, plan)
 	for _, item := range plan {
-		if item.ScopeKey == "" || item.Status != "issue_found" {
+		if item.RuleID == "classification_date" || item.ScopeKey == "" || item.Status != "issue_found" {
 			continue
 		}
 		index := slices.IndexFunc(checks, func(check Result) bool { return check.RuleID == item.RuleID })
@@ -262,10 +272,14 @@ func preservePendingFieldIssues(check Result) []reviewFinding {
 		}
 	}
 	for _, issue := range issuesForCheck(check) {
-		findings = append(findings, reviewFinding{
+		finding := reviewFinding{
 			Kind: issue.Kind, Field: issue.Field, Code: issue.Code, Subject: issue.Subject,
 			Place: issue.Place, Text: issue.Message, Source: issue.Source, Evidence: issue.Evidence,
-		})
+		}
+		if issue.TerminalFinding {
+			finding.TerminalIdentity = issue.ID
+		}
+		findings = append(findings, finding)
 	}
 	return findings
 }

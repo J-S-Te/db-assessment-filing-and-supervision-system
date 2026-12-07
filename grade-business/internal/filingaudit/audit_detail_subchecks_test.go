@@ -120,18 +120,18 @@ func TestFilingDetailInterconnectionRequiresSelectedName(t *testing.T) {
 	}
 }
 
-// TestFilingDetailDataFlowRequiresExternalParties 用途 核对表六 10 只用明确外部单位，表六 11 另判。
+// TestFilingDetailDataFlowRequiresInternalParties 用途 核对表六 10 只用明确内部主体，表六 11 另判。
 // 参数 t 为带物理表格、流转内容及交互选项的测试上下文。
 // 返回值 无。
-func TestFilingDetailDataFlowRequiresExternalParties(t *testing.T) {
+func TestFilingDetailDataFlowRequiresInternalParties(t *testing.T) {
 	for _, scenario := range []struct {
 		source, destination, want string
 		evidence                  int
 	}{
-		{"本单位信息中心", "本单位内部服务部", "insufficient_evidence", 0},
-		{"省档案管理平台", "共享交换中心", "insufficient_evidence", 0},
-		{"外部单位：合成来源机构", "本单位内部服务部", "insufficient_evidence", 1},
-		{"外部单位：合成来源机构", "合成接收机构（本单位以外）", "checked", 2},
+		{"本单位信息中心", "本单位内部服务部", "checked", 2},
+		{"省档案管理平台", "共享交换中心", "insufficient_evidence", 2},
+		{"外部单位：合成来源机构", "本单位内部服务部", "insufficient_evidence", 2},
+		{"外部单位：合成来源机构", "合成接收机构（本单位以外）", "insufficient_evidence", 2},
 	} {
 		t.Run(scenario.source, func(t *testing.T) {
 			var markup strings.Builder
@@ -160,7 +160,10 @@ func assertSeparateFilingDataFlow(t *testing.T, doc Document, want string, evide
 		case filingInternalFlowField:
 			found++
 			if check.Status != want || len(check.Evidence) != evidence {
-				t.Errorf("第 10 项必须以真实外部流转为依据：%+v", check)
+				t.Errorf("第 10 项保留实填原文，仅确认明确归属的内部流转：%+v", check)
+			}
+			if want == "insufficient_evidence" && !strings.Contains(check.Message, "归属") {
+				t.Errorf("第 10 项已找到填报时须说明待核的是归属：%+v", check)
 			}
 		case filingExternalInteractionField:
 			found++
@@ -210,4 +213,20 @@ func filingDetailTestDocument(t *testing.T, rows [][]string) Document {
 	writeObjectFieldRows(&markup, rows)
 	markup.WriteString(`</w:tbl></w:body></w:document>`)
 	return parseSyntheticFilingDocx(t, markup.String())
+}
+
+// TestFilingDetailDataFlowAcceptsExplicitNoInternalFlow 用途 验证写明无内部流转与第 11 项无交互各自成立。
+// 参数 t 为包含独立实际填报的合成备案表测试上下文。
+// 返回值 无。
+func TestFilingDetailDataFlowAcceptsExplicitNoInternalFlow(t *testing.T) {
+	var markup strings.Builder
+	markup.WriteString(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+	<w:body><w:p><w:r><w:t>表六（1/1）数据摸底调查表</w:t></w:r></w:p><w:tbl>`)
+	writeObjectFieldRows(&markup, [][]string{
+		{"10单位间数据流转情况", "不涉及内部流转"},
+		{"11与其他数据处理者的交互情况", "☑4无交互"},
+	})
+	markup.WriteString(`</w:tbl></w:body></w:document>`)
+	doc := parseSyntheticFilingDocx(t, markup.String())
+	assertSeparateFilingDataFlow(t, doc, "checked", 1)
 }

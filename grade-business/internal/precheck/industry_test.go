@@ -124,7 +124,7 @@ func assertSelectedOtherIndustryStored(t *testing.T, doc filingaudit.Document, o
 		desiredCanonical, source = "其他", "deepseek"
 	}
 	first := assertQueuedResult(t, service, id, source)
-	if _, err := service.Start(t.Context(), id); err != nil {
+	if _, err := startAuthorized(t, service, id); err != nil {
 		t.Fatal(err)
 	}
 	archived, err := service.Get(t.Context(), id, first.ID)
@@ -219,7 +219,7 @@ func TestPrecheckStoresFilingIndustry(t *testing.T) {
 	})
 	assessor := &industryAssessor{assessmentStub: assessmentStub{profile: "industry-fixture"}, industry: "银行"}
 	service.WithAssessor(assessor)
-	first, err := service.Start(t.Context(), id)
+	first, err := startAuthorized(t, service, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestPrecheckStoresFilingIndustry(t *testing.T) {
 	}
 	assertIndustry(first.ID, "银行")
 	assessor.industry = "卫生"
-	next, err := service.Start(t.Context(), id)
+	next, err := startAuthorized(t, service, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,5 +262,38 @@ func TestPrecheckStoresFilingIndustry(t *testing.T) {
 	}
 	if stored != "银行" {
 		t.Fatalf("备案行业应保留银行，实际 %q", stored)
+	}
+}
+
+// TestPrecheckModelFailureDoesNotWriteFilingIndustry 用途 核对技术缺项允许展示独立行业证据，但保留原业务写入边界。
+// 参数 t 提供隔离数据库、可独立识别行业的合成备案表及模拟模型故障。
+// 返回值 无。
+func TestPrecheckModelFailureDoesNotWriteFilingIndustry(t *testing.T) {
+	doc := filingIndustryFormDocument(t, "☑022银行 □99其他")
+	pool := isolatedPool(t)
+	const id = "00000000-0000-4000-8000-000000000006"
+	if _, err := pool.Exec(t.Context(), `INSERT INTO business_cases
+		(id,kind,number,assessment_org,level,material_revision) VALUES ($1,'filing','QA-OFFLINE','测试机构','2',1)`, id); err != nil {
+		t.Fatal(err)
+	}
+	service := New(pool, func(context.Context, string) (Snapshot, error) {
+		return Snapshot{Revision: 1}, nil
+	}, func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
+		return []filingaudit.Document{doc}, filingaudit.Unit{}, nil
+	})
+	service.WithAssessor(&assessmentStub{profile: "industry-offline-fixture", fail: true})
+	job := assertQueuedResult(t, service, id, "deepseek")
+	if !slices.ContainsFunc(job.Checks, func(check filingaudit.Result) bool {
+		return check.RuleID == filingaudit.UnitInformationRuleID && check.Industry != nil &&
+			check.Industry.Status == "verified" && check.Industry.Label == "银行"
+	}) {
+		t.Fatalf("模型故障时仍应展示原件的行业实选证据：%+v", job.Checks)
+	}
+	var stored string
+	if err := pool.QueryRow(t.Context(), `SELECT industry_type FROM business_cases WHERE id=$1`, id).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != "" {
+		t.Fatalf("无模型审核结果时应保持备案行业字段，实际 %q", stored)
 	}
 }

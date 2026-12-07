@@ -4,7 +4,20 @@
   "include_images": false,
   "vision_regions": [],
   "timeout_seconds": 180,
-  "max_tokens": 16384,
-  "max_batch_model_calls": 0,
-  "max_batch_tokens": 0
+  "max_tokens": 32768,
+  "summary_max_tokens": 32768,
+  "reuse_verified_grade_evidence": false,
+  "reuse_exact_window_work": false,
+  "require_grade_obligation_receipts": false,
+  "trial_window_output_budget": false,
+  "trial_window_relationships": false,
+  "optimize_terminal_summary": false,
+  "locate_evidence": false,
+  "require_terminal_obligation_receipts": false,
+  "global_model_concurrency": 0,
+  "independent_review_concurrency": 2,
+  "overlap_review_stages": false,
+  "reuse_stable_artifacts": false,
+  "max_batch_model_calls": 96,
+  "max_batch_tokens": 2500000
 }
