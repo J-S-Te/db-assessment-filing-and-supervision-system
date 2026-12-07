@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,6 +29,8 @@ func TestOverlapRunsMatchedComparisonWhileUnrelatedReportIsPending(t *testing.T)
 		documents[2].Lines[1].Text = "定级对象编号：26002"
 		var processing, overlapped atomic.Bool
 		var failSummary atomic.Int32
+		var signalUnrelated sync.Once
+		unrelatedStarted := make(chan struct{})
 		release := make(chan struct{}, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			data, err := io.ReadAll(r.Body)
@@ -44,11 +47,23 @@ func TestOverlapRunsMatchedComparisonWhileUnrelatedReportIsPending(t *testing.T)
 			if len(request.Messages) == 2 && strings.Contains(last, "独立合成系统") &&
 				!strings.Contains(last, "合成系统甲") {
 				processing.Store(true)
-				select {
-				case <-release:
-				case <-time.After(180 * time.Millisecond):
+				defer processing.Store(false)
+				if enabled {
+					signalUnrelated.Do(func() { close(unrelatedStarted) })
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
 				}
-				processing.Store(false)
+			} else if enabled && len(request.Messages) == 2 &&
+				strings.Contains(last, documents[1].FileName) {
+				// 先让无关报告进入在途状态，再让匹配报告的结果触发提前比较。
+				select {
+				case <-unrelatedStarted:
+				case <-r.Context().Done():
+					return
+				}
 			} else if len(request.Messages) == 4 && strings.Contains(last, "cross_check") &&
 				strings.Contains(last, "合成系统甲") && processing.Load() {
 				overlapped.Store(true)
@@ -67,7 +82,7 @@ func TestOverlapRunsMatchedComparisonWhileUnrelatedReportIsPending(t *testing.T)
 		config.GlobalModelConcurrency = 2
 		model := newDeepSeek(config, "fixture-key")
 		model.endpoint = server.URL
-		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		var usage []Usage
 		ctx = WithUsageObserver(ctx, func(_ context.Context, call Usage) {
 			usage = append(usage, call)
