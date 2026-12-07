@@ -54,10 +54,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: other-packages
+          - name: other-1/2
             scope: other
             shard: 0
-            total: 1
+            total: 2
+          - name: other-2/2
+            scope: other
+            shard: 1
+            total: 2
           - name: cases-1/2
             scope: ./internal/cases
             shard: 0
@@ -128,7 +132,10 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$TEST_SCOPE" == "other" ]]; then
-            mapfile -t pkgs < <(go list ./... | grep -v -E '/(cmd/manager|internal/cases)$')
+            mapfile -t pkgs < <(go list ./... \
+              | grep -v -E '/(cmd/manager|internal/cases)$' \
+              | awk -v s="$TEST_SHARD" -v n="$TEST_TOTAL" '(NR - 1) % n == s')
+            [[ "${#pkgs[@]}" -gt 0 ]]
             go test -race -count=1 -p 4 -timeout 15m "${pkgs[@]}"
           else
             pattern=$(go test -list '^Test' "$TEST_SCOPE" \
