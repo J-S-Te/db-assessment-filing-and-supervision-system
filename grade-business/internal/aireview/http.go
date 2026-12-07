@@ -21,6 +21,7 @@ const runsPath = "/api/v1/reports/{id}/ai-review/runs"
 // 参数：mux 为平台业务路由。
 // 返回值：无；所有子资源均再次核验报告归属，不代理任意路径。
 func (s *Service) Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET "+uploadsPath, s.listUploadsHTTP)
 	mux.HandleFunc("POST "+uploadsPath, s.uploadHTTP)
 	mux.HandleFunc("GET "+uploadsPath+"/{id}", func(w http.ResponseWriter, r *http.Request) {
 		upload, err := s.readUpload(r.Context(), r.PathValue("id"))
