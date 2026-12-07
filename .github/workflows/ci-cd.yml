@@ -16,12 +16,76 @@ permissions:
 
 concurrency:
   group: grade-business-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  test-web-and-gates:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Test release gates with isolated fixtures
+        run: |
+          bash grade-business/deploy/github-test_test.sh
+          bash grade-business/deploy/github-test-registry_test.sh
+          python3 grade-business/deploy/github-test-registry-catalog_test.py
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24.18.0'
+          package-manager-cache: false
+      - name: Test and build Vue
+        working-directory: grade-business/web
+        run: |
+          corepack pnpm install --frozen-lockfile
+          corepack pnpm test
+          corepack pnpm typecheck
+          corepack pnpm build
+          diff -qr public/review dist/review
+          compgen -G 'dist/assets/ReviewUpload-*.js'
+          compgen -G 'dist/assets/ReportAiReview-*.js'
+
+  test-go:
+    name: test-go (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: other-1/2
+            scope: other
+            shard: 0
+            total: 2
+          - name: other-2/2
+            scope: other
+            shard: 1
+            total: 2
+          - name: cases-1/2
+            scope: ./internal/cases
+            shard: 0
+            total: 2
+          - name: cases-2/2
+            scope: ./internal/cases
+            shard: 1
+            total: 2
+          - name: manager-1/4
+            scope: ./cmd/manager
+            shard: 0
+            total: 4
+          - name: manager-2/4
+            scope: ./cmd/manager
+            shard: 1
+            total: 4
+          - name: manager-3/4
+            scope: ./cmd/manager
+            shard: 2
+            total: 4
+          - name: manager-4/4
+            scope: ./cmd/manager
+            shard: 3
+            total: 4
     services:
       postgres:
         image: postgres:16-alpine
@@ -40,11 +104,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Test release gates with isolated fixtures
-        run: |
-          bash grade-business/deploy/github-test_test.sh
-          bash grade-business/deploy/github-test-registry_test.sh
-          python3 grade-business/deploy/github-test-registry-catalog_test.py
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: grade-business/go.mod
@@ -61,32 +120,35 @@ jobs:
           sudo apt-get "${apt_options[@]}" install -y --no-install-recommends \
             fonts-noto-cjk libreoffice-writer poppler-utils poppler-data \
             tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng
-      - name: Test Go with isolated PostgreSQL
+      - name: Test Go with isolated PostgreSQL (${{ matrix.name }})
         working-directory: grade-business
         env:
           GRADE_ACCESS_TEST_DSN: postgres://ci:ci@127.0.0.1:15444/grade_business_test?sslmode=disable
           GRADE_BUSINESS_TEST_DSN: postgres://ci:ci@127.0.0.1:15444/grade_business_test?sslmode=disable
           FILING_WORD_TEST_DOC: ${{ github.workspace }}/定级材料模版/附件2 网络安全等级保护备案表（2025版）.doc
-        # 真实登录联测执行完整口令派生，限制并发包数以减少资源争用。
-        run: go test -race -count=1 -p 2 -timeout 15m ./...
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with:
-          node-version: '24.18.0'
-          package-manager-cache: false
-      - name: Test and build Vue
-        working-directory: grade-business/web
+          TEST_SCOPE: ${{ matrix.scope }}
+          TEST_SHARD: ${{ matrix.shard }}
+          TEST_TOTAL: ${{ matrix.total }}
         run: |
-          corepack pnpm install --frozen-lockfile
-          corepack pnpm test
-          corepack pnpm typecheck
-          corepack pnpm build
-          diff -qr public/review dist/review
-          compgen -G 'dist/assets/ReviewUpload-*.js'
-          compgen -G 'dist/assets/ReportAiReview-*.js'
+          set -euo pipefail
+          if [[ "$TEST_SCOPE" == "other" ]]; then
+            mapfile -t pkgs < <(go list ./... \
+              | grep -v -E '/(cmd/manager|internal/cases)$' \
+              | awk -v s="$TEST_SHARD" -v n="$TEST_TOTAL" '(NR - 1) % n == s')
+            [[ "${#pkgs[@]}" -gt 0 ]]
+            go test -race -count=1 -p 4 -timeout 15m "${pkgs[@]}"
+          else
+            pattern=$(go test -list '^Test' "$TEST_SCOPE" \
+              | grep '^Test' \
+              | awk -v s="$TEST_SHARD" -v n="$TEST_TOTAL" '(NR - 1) % n == s' \
+              | paste -sd'|' -)
+            [[ -n "$pattern" ]]
+            go test -race -count=1 -timeout 15m -run "^(${pattern})$" "$TEST_SCOPE"
+          fi
 
   image:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: test
+    needs: [test-web-and-gates, test-go]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
