@@ -2,125 +2,148 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"grade-business/internal/filingaudit"
+	"grade-business/internal/wordtext"
 )
 
-// TestLegacyReportUsesAnchoredTopologyForLocalOCR 验证 DOC 的正文图题和真实内嵌图像只进入本机核验。
-// 参数 t 提供带正文图片锚点的合成 DOC 和本机 OCR 替身。
+// convertedTopologyInput 用途 为旧 DOC 入口提供固定的 LibreOffice 输出并保留原件摘要身份。
+// 参数 t 为测试上下文，root 为安放替身的独立工具目录。
+// 返回值 入库原件、转换后的内容流、大小以及解析出的带锚点正文。
+func convertedTopologyInput(t *testing.T, root string) ([]byte, io.ReaderAt, int64, []filingaudit.Line) {
+	t.Helper()
+	t.Setenv("PATH", root)
+	original, err := os.ReadFile("testdata/legacy-topology.doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `<w:p><w:r><w:t>定级报告</w:t></w:r></w:p><w:p/>
+<w:p><w:r><w:t>图 1 网络结构拓扑图</w:t></w:r></w:p>` + filingPictureParagraph("rId1") +
+		`<w:p/><w:p><w:r><w:t>其他说明</w:t></w:r></w:p><w:p/>` + filingPictureParagraph("rId2")
+	converted := filepath.Join(root, "fixture.docx")
+	if err := os.WriteFile(converted, filingWordFixture(t, body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	visionTestExecutable(t, root, "soffice", fmt.Sprintf("/bin/cp %q material.docx", converted))
+	source, size, cleanup, err := wordtext.OpenWordDOCX(t.Context(), "原件.DOC", bytes.NewReader(original), int64(len(original)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	lines, err := filingaudit.Parse(t.Context(), "副本.docx", source, size, nil)
+	if err != nil || len(lines) != 8 || lines[2].Text != "图 1 网络结构拓扑图" {
+		t.Fatalf("转换后的同一正文应保留图题和两个图片段：%v，%v", lines, err)
+	}
+	return original, source, size, lines
+}
+
+// TestLegacyReportUsesAnchoredTopologyForLocalOCR 用途 验证转换后的 DOC 仅将正文中匹配的图像用于本机 OCR。
+// 参数 t 为合成原件、DOCX 转换和本机 OCR 替身。
 // 返回值 无。
 func TestLegacyReportUsesAnchoredTopologyForLocalOCR(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("PATH", root)
+	_, source, size, lines := convertedTopologyInput(t, root)
 	visionTestExecutable(t, root, "tesseract", `if [ "$1" = "--list-langs" ]; then
   printf 'chi_sim\neng\n'
 else
   printf '核心交换机'
 fi`)
-	payload, err := os.ReadFile("testdata/legacy-topology.doc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := bytes.NewReader(payload)
-	lines, err := filingaudit.Parse(t.Context(), "原件.doc", source, int64(len(payload)), nil)
-	if err != nil || len(lines) < 8 || lines[2].Text != "图 1 网络结构拓扑图" {
-		t.Fatalf("合成原件应保留图题和两个正文图片段：%v，%v", lines, err)
-	}
 	docs := []filingaudit.Document{{Kind: "classification_report", Lines: lines}}
 	budget := 3
-	readFilingEvidence(t.Context(), docs, nil, "原件.doc", source, int64(len(payload)), nil, &budget)
+	readFilingEvidence(t.Context(), docs, lines, "原件.docx", source, size, nil, &budget)
 	got := docs[0]
 	if len(got.LocalTopologyText) != 1 || got.LocalTopologyText[0].Text != "核心交换机" ||
-		got.LocalTopologyText[0].Location != "第 4 段 · 旧版内嵌图像" || len(got.Images) != 0 || budget != 2 {
+		got.LocalTopologyText[0].Location != "第 4 段 · 内嵌图像 image1.png" || len(got.Images) != 0 || budget != 2 {
 		t.Fatalf("仅图题关联的正文图片可进行本机 OCR：%+v，剩余额度 %d", got, budget)
 	}
 }
 
-// TestLegacyVisionApprovalUsesExactEmbeddedTopology 验证审批绑定 DOC 摘要和定位后仅交付选中图片。
-// 参数 t 提供合成原件以及相符和不相符的审批。
+// TestLegacyVisionApprovalUsesExactEmbeddedTopology 用途 验证原件摘要和准确的新图片审批，旧段号保持待核。
+// 参数 t 为转换原件与匹配及不匹配的审批。
 // 返回值 无。
 func TestLegacyVisionApprovalUsesExactEmbeddedTopology(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	payload, err := os.ReadFile("testdata/legacy-topology.doc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := bytes.NewReader(payload)
-	lines, err := filingaudit.Parse(t.Context(), "原件.doc", source, int64(len(payload)), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	original, source, size, lines := convertedTopologyInput(t, t.TempDir())
 	for _, test := range []struct {
-		name      string
-		paragraph int
-		wrongHash bool
-		want      bool
+		name, media string
+		paragraph   int
+		wrongHash   bool
+		wrongImage  bool
+		want        bool
 	}{
-		{name: "原审批文件及图像", paragraph: 4, want: true},
-		{name: "同原件非拓扑图片", paragraph: 8},
-		{name: "其他原件摘要", paragraph: 4, wrongHash: true},
+		{name: "新审批绑定上传原件和图片", media: "image1.png", want: true},
+		{name: "旧段号须重审", paragraph: 4},
+		{name: "缺少可核实图片", media: "missing.png"},
+		{name: "其他原件摘要", media: "image1.png", wrongHash: true},
+		{name: "转换后同名图片摘要不同", media: "image1.png", wrongImage: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			original := payload
+			approvedSource := original
 			if test.wrongHash {
-				original = []byte("another source")
+				approvedSource = []byte("another source")
 			}
-			model := filingVisionTestModel(t, original, []filingaudit.VisionRegion{{
-				RuleID: "assets", Question: "对照报告中的网络拓扑", DOCParagraph: test.paragraph,
-				ImageWidth: 96, ImageHeight: 48, Crop: filingaudit.VisionRect{Width: 96, Height: 48},
+			var imageDigest string
+			if image, ok := filingaudit.FilingWordImage(source, size, test.media); ok {
+				imageDigest = fmt.Sprintf("%x", sha256.Sum256(image.Data))
+			}
+			if test.wrongImage {
+				imageDigest = fmt.Sprintf("%x", sha256.Sum256([]byte("other image")))
+			}
+			model := filingVisionTestModel(t, approvedSource, []filingaudit.VisionRegion{{
+				RuleID: "assets", Question: "对照报告中的网络拓扑", DOCParagraph: test.paragraph, WordImage: test.media,
+				WordImageSHA256: imageDigest,
+				ImageWidth:      24, ImageHeight: 24, Crop: filingaudit.VisionRect{Width: 24, Height: 24},
 			}})
 			docs := []filingaudit.Document{{Kind: "classification_report", Lines: lines}}
 			budget := 1
-			readFilingEvidence(t.Context(), docs, nil, "原件.doc", source, int64(len(payload)), model, &budget)
+			readFilingEvidence(t.Context(), docs, lines, "原件.docx", source, size, model, &budget)
 			images := docs[0].Images
 			if !test.want {
 				if len(images) != 0 {
-					t.Fatal("不相符的审批不得生成待送检图片")
+					t.Fatal("无效审批不得生成待发送图片")
+				}
+				if test.paragraph != 0 && (len(docs[0].VisualGaps) == 0 ||
+					!strings.Contains(docs[0].VisualGaps[0].Reason, "重新审批")) {
+					t.Fatalf("旧段号不能静默丢失：%+v", docs[0].VisualGaps)
 				}
 				return
 			}
 			if len(images) != 1 || !images[0].Approved || !images[0].Topology ||
-				!strings.HasPrefix(images[0].Location, "第 4 段 · 旧版内嵌图像") {
-				t.Fatalf("应生成原审批段落的拓扑图：%+v", images)
+				!strings.HasPrefix(images[0].Location, "第 4 段 · 内嵌图像") {
+				t.Fatalf("应生成新审批图片的拓扑图：%+v", images)
 			}
 			crop, err := png.Decode(bytes.NewReader(images[0].Data))
-			if err != nil || crop.Bounds().Dx() != 96 || crop.Bounds().Dy() != 48 {
+			if err != nil || crop.Bounds().Dx() != 24 || crop.Bounds().Dy() != 24 {
 				t.Fatalf("审批全图应保持原始像素范围：%v，%v", crop, err)
 			}
 		})
 	}
 }
 
-// TestLegacyReportLeavesTopologyGapWithoutOwnedImage 验证图题和图像来自不同范围时不会引用邻份文件的图片。
-// 参数 t 提供同一原件图题和范围被切分的测试。
+// TestLegacyReportLeavesTopologyGapWithoutOwnedImage 用途 验证转换后图题不能关联其它材料范围的图片。
+// 参数 t 为合订材料被划分为报告和备案表的测试。
 // 返回值 无。
 func TestLegacyReportLeavesTopologyGapWithoutOwnedImage(t *testing.T) {
-	payload, err := os.ReadFile("testdata/legacy-topology.doc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := bytes.NewReader(payload)
-	lines, err := filingaudit.Parse(t.Context(), "原件.doc", source, int64(len(payload)), nil)
-	if err != nil || len(lines) < 4 {
-		t.Fatalf("无法读取测试原件：%v", err)
-	}
+	_, source, size, lines := convertedTopologyInput(t, t.TempDir())
 	docs := []filingaudit.Document{
 		{Kind: "classification_report", ScopeID: "classification_report", Lines: lines[:3]},
 		{Kind: "filing_form", ScopeID: "filing_form", Lines: lines[3:]},
 	}
 	budget := 3
-	readFilingEvidence(t.Context(), docs, lines, "原件.doc", source, int64(len(payload)), nil, &budget)
+	readFilingEvidence(t.Context(), docs, lines, "原件.docx", source, size, nil, &budget)
 	got := docs[0]
 	if len(got.LocalTopologyText) != 0 || len(got.VisualGaps) != 1 || got.VisualGaps[0].Location != "第 3 段" ||
 		!strings.Contains(got.VisualGaps[0].Reason, "无法确认") || budget != 3 {
-		t.Fatalf("图题不能作为已定位图像，须保留对应待核范围：%+v", got)
+		t.Fatalf("跨材料找不到已确认图像时应保留待核：%+v", got)
 	}
 }
 

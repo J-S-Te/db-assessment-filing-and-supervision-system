@@ -11,8 +11,10 @@ import (
 
 const topologyOCRLabelPrefix = "本机 OCR 标签（仅供待核）："
 
+const topologyOCRCheck = "topology_ocr_labels"
+
 var topologyOCRLabel = regexp.MustCompile(`(?i)` +
-	`[a-z][a-z0-9._/-]{1,31}|[\p{Han}a-z0-9_-]{1,12}?(?:区域|分区|网段|机房|区)|` +
+	`[a-z][a-z0-9._/-]{1,31}|[\p{Han}]{0,9}服务器|政务云|政务外网|策略路由|坐席|座席|[\p{Han}a-z0-9_-]{1,12}?(?:区域|分区|网段|机房|区)|` +
 	`防火墙|交换机|路由器|网关|堡垒机|服务器|网闸|负载均衡|无线控制器|接入点`)
 
 var topologyOCRAbbreviation = regexp.MustCompile(`^[A-Z]{2,6}$`)
@@ -87,7 +89,7 @@ func isTopologyOCRLabel(label string) bool {
 		return true
 	}
 	switch strings.ToUpper(label) {
-	case "FW", "SW", "DMZ", "WAF", "VPN", "IDS", "IPS", "AC", "AP", "LB", "NAC", "OLT", "UTM":
+	case "WEB", "FW", "SW", "DMZ", "WAF", "VPN", "IDS", "IPS", "AC", "AP", "LB", "NAC", "OLT", "UTM":
 		return true
 	}
 	return topologyAssetIdentifier.MatchString(strings.ToLower(label))

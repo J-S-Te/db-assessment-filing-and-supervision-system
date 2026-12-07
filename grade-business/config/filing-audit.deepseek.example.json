@@ -1,9 +1,10 @@
 {
   "model": "deepseek-flash",
+  "semantic_section_bundles": true,
   "reasoning_effort": "max",
   "include_images": false,
   "vision_regions": [],
-  "timeout_seconds": 180,
+  "timeout_seconds": 75,
   "max_tokens": 32768,
   "summary_max_tokens": 32768,
   "reuse_verified_grade_evidence": false,

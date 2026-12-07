@@ -11,11 +11,15 @@ import (
 func ReconcileTerminalAuditSummary(checks []Result, coverage *Coverage, docs []Document) {
 	var receipts []AuditSubcheck
 	if coverage != nil {
+		reconcileTypedReportGrades(coverage, docs)
 		receipts = coverage.Subchecks
 	}
 	for i := range checks {
 		check := &checks[i]
 		removeFalseSubsystemClaims(check, docs)
+		if check.RuleID == "classification_date" {
+			reconcileSettledDateSummary(check, coverage, docs)
+		}
 		var publish []AuditSubcheck
 		if strategy := terminalSummaryStrategyFor(check.RuleID); strategy != nil {
 			publish = strategy(check, receipts, coverage, docs)

@@ -38,8 +38,14 @@ func similarAuditIssue(first, second Issue) bool {
 	if first.TerminalFinding || second.TerminalFinding || first.Source == "human" || second.Source == "human" {
 		return false
 	}
+	if same, known := keyedIssueMatch(first, second); known {
+		return same
+	}
 	if first.Kind == "coverage" || second.Kind == "coverage" {
-		return first.Kind == "coverage" && second.Kind == "coverage" && issueMessageSimilarity(first.Message, second.Message) >= 0.72
+		return first.Kind == "coverage" && second.Kind == "coverage" &&
+			first.RuleID == second.RuleID && first.CheckKey == second.CheckKey &&
+			sameTerminalIssueOccurrence(first, second) &&
+			issueMessageSimilarity(first.Message, second.Message) >= 0.72
 	}
 	if first.RuleID == "" || first.RuleID != second.RuleID || issueDetailConflict(first.Message, second.Message) {
 		return false
@@ -171,7 +177,7 @@ func dropDuplicateCoverageIssues(issues []Issue) []Issue {
 	}
 	out := make([]Issue, 0, len(issues))
 	for _, issue := range issues {
-		if issue.Kind == "coverage" {
+		if issue.Kind == "coverage" && issue.RuleID == "" && issue.CheckKey == "" {
 			if rule := coverageRuleHint(issue.Message); rule != "" && rules[rule] {
 				continue
 			}

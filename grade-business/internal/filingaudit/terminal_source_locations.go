@@ -54,8 +54,15 @@ func PublishTerminalAuditIssues(checks []Result, coverage *Coverage, docs []Docu
 	issues = refineTerminalIssues(issues)
 	// 问题卡同样受对象作用域约束：越对象引用整体降待核。
 	issues = guardObjectIssues(issues, docs, true)
-	// 已由本地回执证实的事项不再以待核重复发布。
-	return suppressCheckedPendingIssues(issues, coverage)
+	issues = suppressCheckedPendingIssues(issues, coverage)
+	word, pdf := newWordEvidenceIndex(docs), newPDFEvidenceIndex(docs)
+	for i, issue := range issues {
+		original := issue.Evidence
+		issue.Evidence = pdf.anchor(word.anchor(original))
+		issues[i] = identifyIssueOccurrence(issue)
+		issues[i].Evidence = original
+	}
+	return consolidateAuditIssues(issues, nil, false)
 }
 
 // attachTerminalUnitSelectionLocation 用途 为明确指向表一 12 或 13 的未定位复核提供原件入口。

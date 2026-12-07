@@ -243,7 +243,15 @@ func planFilingGradingBranches(doc Document, group filingSubcheckRows) []AuditSu
 	title := "表三 08 " + branchTitle(field.labels)
 	outcome := branchAttachmentOutcome(input, status.Evidence, "yes", title, false)
 	plan = append(plan, filingBranchCheck(doc, group, department.rule, field.key, title, input, outcome))
-	audit := filingBranchChecklist{"grading_09", "09", "审核状态|上级行业主管部门审核|上级行业主管部门审核状态|上级行业主管部门审核情况", "responsible_entity", "有|已审核|通过", "无|未审核"}
+	audit := filingBranchChecklist{"grading_09", "09", "审核状态|上级行业主管部门审核|上级行业主管部门审核状态|上级行业主管部门审核情况|上级行业主管部门审核定级情况", "responsible_entity", "有|已审核|通过", "无|未审核"}
+	auditStatus, reviewed, attachment := filingChecklistInputs(doc, group, audit)
+	if reviewed == "no" && attachment.known && branchBlank(attachment.text) && branchActualValue(input.text) {
+		auditStatus.Status = "insufficient_evidence"
+		auditStatus.Message = "备案表声明有上级行业主管部门（" + maskPersonalData(strings.TrimSpace(input.text)) +
+			"），但审核定级情况勾选为‘未审核’且无附件，请核实是否需补充主管部门审核意见。"
+		auditStatus.Evidence = slices.Concat(plan[len(plan)-1].Evidence, auditStatus.Evidence)
+		return append(plan, auditStatus)
+	}
 	return append(plan, planFilingChecklistBranch(doc, group, audit)...)
 }
 

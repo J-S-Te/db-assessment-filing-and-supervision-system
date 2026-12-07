@@ -58,3 +58,27 @@ export function wordLayoutParagraphText(paragraph: HTMLElement) {
   copy.querySelectorAll(selector).forEach(symbol => symbol.replaceWith(symbol.getAttribute(symbolAttribute) ?? ''))
   return copy.textContent ?? ''
 }
+
+/**
+ * 用途 按 Word 网格坐标找到含跨行、跨列合并的实际预览单元格。
+ * 参数 rows、row、column 为渲染表格各行及从 1 起算的原件行列。
+ * 返回值 对应实体值格，目标没有渲染时为空。
+ */
+export function wordLayoutGridCell<T extends { colSpan: number; rowSpan: number }>(
+  rows: ArrayLike<{ cells: ArrayLike<T> }>, row: number, column: number,
+) {
+  const occupied: { cell: T; through: number }[] = []
+  for (let y = 1; y <= row; y++) {
+    const current = rows[y - 1]
+    if (!current) return
+    let x = 1
+    for (const cell of Array.from(current.cells)) {
+      while ((occupied[x]?.through ?? 0) >= y) x++
+      const width = Math.max(1, cell.colSpan)
+      const through = cell.rowSpan === 0 ? rows.length : y + Math.max(1, cell.rowSpan) - 1
+      for (let offset = 0; offset < width; offset++) occupied[x + offset] = { cell, through }
+      x += width
+    }
+  }
+  return (occupied[column]?.through ?? 0) >= row ? occupied[column]?.cell : undefined
+}

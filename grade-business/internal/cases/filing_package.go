@@ -198,7 +198,7 @@ func verifyFilingPackageMember(member *zip.File, category string) error {
 		}
 		return filingPackageError(category + "的 PDF 内容损坏或不完整")
 	case ".doc":
-		if _, err := wordtext.DOC(bytes.NewReader(content.Bytes()), int64(content.Len())); err == nil {
+		if err := wordtext.ValidateDOCContainer(bytes.NewReader(content.Bytes()), int64(content.Len())); err == nil {
 			return nil
 		}
 		return filingPackageError(category + "的 Word（DOC）内容损坏、已加密或版本不受支持")

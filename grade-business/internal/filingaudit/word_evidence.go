@@ -68,32 +68,81 @@ func (index wordEvidenceIndex) anchor(refs []Evidence) []Evidence {
 	return anchored
 }
 
-// AttachWordEvidenceAnchors 用途 在终审发布边界为规则、问题及子项补充可复现的 Word 定位。
+type pdfEvidenceIndex map[materialKey]map[string][]Line
+
+// newPDFEvidenceIndex 用途 按同一物理 PDF 及页位置登记原件文字，用于发布时恢复坐标。
+// 参数 docs 为当前材料快照。
+// 返回值 每份原件各页内的实际文本行，包含没有坐标的候选以检测引文歧义。
+func newPDFEvidenceIndex(docs []Document) pdfEvidenceIndex {
+	index := make(pdfEvidenceIndex)
+	for _, doc := range docs {
+		if doc.AttachmentID == "" || !strings.HasSuffix(strings.ToLower(doc.FileName), ".pdf") {
+			continue
+		}
+		pages := make(map[string][]Line)
+		for _, line := range doc.Lines {
+			pages[line.Location] = append(pages[line.Location], line)
+		}
+		index[doc.materialKey()] = pages
+	}
+	return index
+}
+
+// anchor 用途 为已有同件同页的唯一 PDF 引文补齐可验证的矩形。
+// 参数 refs 为调用方已复制的公开证据。
+// 返回值 带同一原件坐标的证据。无可靠文本锚点时仍可按页打开。
+func (index pdfEvidenceIndex) anchor(refs []Evidence) []Evidence {
+	for i, ref := range refs {
+		lines := index[ref.materialKey()][ref.Location]
+		if len(lines) == 0 || ref.Kind != "" || ref.PDFAnchor.Page > 0 {
+			continue
+		}
+		quote := normalizedEvidenceText(ref.Quote)
+		if quote == "" {
+			continue
+		}
+		count := 0
+		var anchor PDFEvidenceAnchor
+		for _, line := range lines {
+			if strings.Contains(normalizedEvidenceText(line.Text), quote) {
+				anchor = line.PDFAnchor
+				count++
+			}
+		}
+		if count == 1 && anchor.Page > 0 {
+			refs[i].PDFAnchor = anchor
+		}
+	}
+	return refs
+}
+
+// AttachWordEvidenceAnchors 用途 为规则、问题及子项补充可复现的 Word 与 PDF 定位。
 // 参数 docs、checks、coverage、issues 为实际原件与本批公开结果。
 // 返回值 无。模型请求、续审检查点和人工使用的问题身份不依赖展示坐标。
 func AttachWordEvidenceAnchors(docs []Document, checks []Result, coverage *Coverage, issues []Issue) {
-	index := newWordEvidenceIndex(docs)
+	word, pdf := newWordEvidenceIndex(docs), newPDFEvidenceIndex(docs)
+	anchor := func(refs []Evidence) []Evidence { return pdf.anchor(word.anchor(refs)) }
 	AttachIssueReviewLocations(docs, issues, nil)
 	for i := range checks {
 		check := &checks[i]
-		check.Evidence = index.anchor(check.Evidence)
+		check.Evidence = anchor(check.Evidence)
 		for j := range check.TopologyComparisons {
 			comparison := &check.TopologyComparisons[j]
-			comparison.Evidence = index.anchor(comparison.Evidence)
+			comparison.Evidence = anchor(comparison.Evidence)
 		}
 		if check.Industry != nil && check.Industry.Evidence != nil {
 			industry := *check.Industry
-			ref := index.anchor([]Evidence{*industry.Evidence})[0]
+			ref := anchor([]Evidence{*industry.Evidence})[0]
 			industry.Evidence = &ref
 			check.Industry = &industry
 		}
 	}
 	for i := range issues {
-		issues[i].Evidence = index.anchor(issues[i].Evidence)
+		issues[i].Evidence = anchor(issues[i].Evidence)
 		issue := &issues[i]
 		for j := range issue.ReviewLocations {
 			ref := &issue.ReviewLocations[j].Evidence
-			*ref = index.anchor([]Evidence{*ref})[0]
+			*ref = anchor([]Evidence{*ref})[0]
 		}
 	}
 	if coverage != nil {
@@ -101,7 +150,7 @@ func AttachWordEvidenceAnchors(docs []Document, checks []Result, coverage *Cover
 			check := &coverage.Subchecks[i]
 			check.Title = maskPersonalData(check.Title)
 			check.Message = maskPersonalData(check.Message)
-			check.Evidence = index.anchor(check.Evidence)
+			check.Evidence = anchor(check.Evidence)
 			for j := range check.Evidence {
 				check.Evidence[j] = redactEvidence(check.Evidence[j])
 			}

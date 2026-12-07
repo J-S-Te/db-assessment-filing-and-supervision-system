@@ -33,6 +33,7 @@ type terminalIssueGroup struct {
 // 参数 issues 为已归属并合并相似项的终审问题。
 // 返回值 保留独立缺陷、补正建议和原出现顺序的问题列表。
 func refineTerminalIssues(issues []Issue) []Issue {
+	issues = consolidateAuditIssues(issues, nil, false)
 	groups := make([]terminalIssueGroup, 0, len(issues))
 	topics := make(map[string][]int)
 	var summaries []int
@@ -134,6 +135,9 @@ func compatibleTerminalIssueLabels(first, second Issue) bool {
 // 参数 first、second 为同规则的终审候选问题。
 // 返回值 结构化标识相容且双方原件引文的实际位置对应时为真。
 func sameTerminalIssueOccurrence(first, second Issue) bool {
+	if same, known := keyedIssueMatch(first, second); known {
+		return same
+	}
 	if !compatibleTerminalIssueLabels(first, second) {
 		return false
 	}
@@ -162,6 +166,7 @@ func mergeTerminalIssue(first, second Issue, preferSecond bool) Issue {
 		preferred, other = second, first
 	}
 	preferred.ID = first.ID
+	preferred.OccurrenceKey = cmp.Or(preferred.OccurrenceKey, other.OccurrenceKey)
 	preferred.TerminalFinding = first.TerminalFinding || second.TerminalFinding
 	preferred.CheckKey = cmp.Or(preferred.CheckKey, other.CheckKey)
 	preferred.Code = cmp.Or(preferred.Code, other.Code)

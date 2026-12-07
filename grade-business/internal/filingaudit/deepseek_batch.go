@@ -171,6 +171,7 @@ func (batch BatchResult) RecoverableReviewGap() error { return batch.recoverable
 type BatchProgress func(stage string, reviews []MaterialReview, total int) error
 
 type reviewedDocument struct {
+	semanticOwner    string
 	doc              Document
 	checks           []Result
 	industryType     string
@@ -217,17 +218,28 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	batchModel.gradeWork = &exactReviewWork[gradeDependencyDecision]{}
 	batchModel.ocrWork = &exactReviewWork[string]{}
 	batchModel.auditSubcheckPlan = PlanAuditSubchecks(scopeDocs, unit)
+	if d.config.PruneLocalRules || d.config.SemanticSectionBundles {
+		batchModel.auditSubcheckPlan = phase2LocalPlan(docs, batchModel.auditSubcheckPlan)
+		batchModel.board = newCheckpointBoard(batchModel.auditSubcheckPlan, docs)
+		if batchModel.provider == nil {
+			batchModel.provider = newProviderAdmissionForCase(0, 2)
+		}
+	}
 	batchModel.localAuditPlan = settledLocalAuditPlan(batchModel.auditSubcheckPlan)
 	docs = suppressIndustryRemarksForModel(docs)
 	d = &batchModel
+	if d.board != nil {
+		defer func() { publishPhase2GradeCoverage(&published, d.auditSubcheckPlan) }()
+	}
 	ctx = d.providerJobContext(ctx)
+	if d.board != nil {
+		ctx = withProviderRequestLimit(ctx, d.semanticSlots())
+	}
 	ctx = serializedModelUsage(ctx)
 	ctx = withAuditDependencyCapture(ctx)
 	if d.config.ReuseVerifiedGradeEvidence || d.config.RequireGradeObligationReceipts {
 		ctx = withGradePairing(ctx, docs)
 	}
-	ctx, closeOverlap := d.withComparisonOverlap(ctx, docs)
-	defer closeOverlap()
 	// 超时和直接复用检查点时也须使用当前来源范围复核。
 	objectScopeChecked := false
 	defer func() {
@@ -239,12 +251,23 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		defer func() {
 			ApplyProvenDateSubchecks(published.Checks, d.auditSubcheckPlan, docs)
 			ApplyProvenFieldSubchecks(published.Checks, d.auditSubcheckPlan)
+			if d.board != nil {
+				publishCheckpointPending(published.Checks, d.auditSubcheckPlan, d.board)
+			}
+			if d.config.SemanticSectionBundles {
+				enforceSemanticCoverage(published.Checks, published.Coverage, docs)
+			}
 		}()
 	}
 	store = serializeReviewCheckpoints(store)
 	if progress == nil {
 		progress = func(string, []MaterialReview, int) error { return nil }
 	}
+	if d.config.SemanticSectionBundles {
+		return d.assessSemanticBundles(ctx, docs, unit, progress, store)
+	}
+	ctx, closeOverlap := d.withComparisonOverlap(ctx, docs)
+	defer closeOverlap()
 	var batchKey string
 	var docKeys []string
 	if store != nil {
@@ -252,6 +275,12 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		batchKey, docKeys, err = d.checkpointKeys(docs, unit)
 		if err != nil {
 			return batch, err
+		}
+		if d.board != nil {
+			batchKey, docKeys, err = checkpointBoardKeys(batchKey, docKeys)
+			if err != nil {
+				return batch, err
+			}
 		}
 		cached, hit, err := store.Load(ctx, batchKey)
 		if err != nil {
@@ -444,6 +473,9 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 	}()
 	store = serializeReviewCheckpoints(store)
 	configuredLimit := d.independentReviewLimit()
+	if d.board != nil && configuredLimit > 2 {
+		configuredLimit = 2
+	}
 	limit := configuredLimit
 	if limit <= 0 {
 		// 未配置固定名额时，每份材料的全部规则组可同时启动。
@@ -756,6 +788,7 @@ func applyDocumentReview(result documentReviewResult, docs []Document,
 // 返回值 该文档适用的核验结果、可选行业或模型错误。
 func (d *DeepSeek) reviewDocument(ctx context.Context, doc Document, unit Unit, retry bool) (BatchResult, error) {
 	sources, truncated := prepareAISources(doc)
+	sources = d.phase2Sources(sources)
 	if len(sources) == 0 {
 		checks, err := unreadableTextChecks(doc)
 		return BatchResult{Checks: checks}, err
@@ -836,7 +869,9 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	})
 	reviews, sources := summarySources(readable)
 	sources = appendSummaryTopologyAssetSources(readable, sources)
-	sources = d.appendLocalAuditSummarySources(readable, sources)
+	if d.board == nil {
+		sources = d.appendLocalAuditSummarySources(readable, sources)
+	}
 	requestFindings := redactSummaryCertificateNumbers(files, reviews, sources, confirmed)
 	plan := d.planTerminalSummary(files, Rules())
 	rules, reused := plan.semantic, plan.deterministic
@@ -915,7 +950,8 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 		})
 	}
 	input := newSummaryInput("", rules, unit, reviews, sources, confirmed)
-	input.LocalChecks = d.localAuditPromptChecks(sources, rules)
+	sources = d.phase2SummarySources(&input, sources)
+	input.LocalChecks = d.phase2PromptLocalChecks(sources, rules)
 	input.PendingChecks = d.pendingAuditChecks(sources, rules, pendingSummary, nil, nil)
 	ctx = withExpectedCheckKeys(ctx, pendingCheckKeys(input.PendingChecks))
 	if len(input.LocalChecks) != 0 {
@@ -933,7 +969,7 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 		return nil, err
 	}
 	inputSpec := completionInput{d.config.Model, d.config.ReasoningEffort, d.outputBudget(SummarizingReview),
-		[]aiMessage{{"system", instructions}, {"user", string(original)}},
+		[]aiMessage{{"system", d.phase2ModelPrompt(instructions)}, {"user", string(original)}},
 		map[string]string{"type": "json_object"}}
 	// 按原配置计算指纹，让新档位继续复用同一证据的历史终审检查点。
 	scopeWire, err := json.Marshal(inputSpec)
@@ -1302,7 +1338,8 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 	sources = appendBusinessSources(files, sources, index)
 	sources = appendDateSources(files, sources, index)
 	sources = appendReportGradeSources(files, sources, index)
-	return reports, appendSummaryReportDataSources(files, sources, index)
+	sources = appendSummaryReportDataSources(files, sources, index)
+	return reports, bindSemanticSummarySources(files, sources)
 }
 
 // appendDateSources 补充定位明确的日期，供终审核对同一对象及表内日期顺序。

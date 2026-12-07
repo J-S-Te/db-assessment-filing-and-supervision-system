@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { api, errorText, isAbort } from '../lib/api'
 import { filingIssuesPath, getFilingIssuePage, putFilingIssueReview } from '../lib/useFilingAuditIssues'

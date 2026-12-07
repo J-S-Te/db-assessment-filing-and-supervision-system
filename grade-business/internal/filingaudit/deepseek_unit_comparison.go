@@ -150,7 +150,7 @@ func unitComparisonNameKey(name string) string {
 // 返回值 只有唯一的定级责任单位全称和名录完全一致时发布已核结果。
 func plannedUnitReportCheck(reportDoc Document, unit Unit, sources []preparedSource) (Result, bool) {
 	names, refs := valuesFor(unitComparisonReadings(reportDoc), unitComparisonNameKey)
-	name := unitComparisonNameKey(unit.Name)
+	name := unitComparisonNameKey(unit.directoryName())
 	if name == "" || len(names) != 1 || len(refs) == 0 || names[0] != name ||
 		len(localAuditSourceIDs(refs[:1], sources)) != 1 {
 		return Result{}, false

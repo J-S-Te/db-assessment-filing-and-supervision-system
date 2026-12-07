@@ -97,6 +97,7 @@ type Job struct {
 	Fallback             string                       `json:"fallbackReason,omitempty"`
 	Failure              string                       `json:"failure,omitempty"`
 	Stage                string                       `json:"progressStage,omitempty"`
+	PreparingMaterials   bool                         `json:"preparingMaterials,omitempty"`
 	StageDurationsMS     map[string]int64             `json:"stageDurationsMs,omitempty"`
 	StageStartedAt       *time.Time                   `json:"stageStartedAt,omitempty"`
 	CreatedAt            *time.Time                   `json:"createdAt,omitempty"`
@@ -116,15 +117,19 @@ type Job struct {
 	Integrity            []PrecheckVerification       `json:"integrityProblems,omitempty"`
 	GapCodes             []string                     `json:"gapCodes,omitempty"`
 	CompletedWithGaps    bool                         `json:"completedWithGaps,omitempty"`
+	CheckedRuleCount     *int                         `json:"checked_rule_count,omitempty"`
+	PassedRules          *[]string                    `json:"passed_rules,omitempty"`
+	ElapsedMS            *int64                       `json:"elapsed_ms,omitempty"`
 	ResultSHA256         string                       `json:"resultSha256,omitempty"`
 }
 type Service struct {
-	pool          *pgxpool.Pool
-	source        Source
-	content       ContentSource
-	unit          func(context.Context, string) (filingaudit.Unit, error)
-	assessor      Assessor
-	cancellations sync.Map
+	pool           *pgxpool.Pool
+	source         Source
+	content        ContentSource
+	prepareContent ContentSource
+	unit           func(context.Context, string) (filingaudit.Unit, error)
+	assessor       Assessor
+	cancellations  sync.Map
 }
 
 // New 创建负责持久化备案预审任务的服务。
@@ -236,7 +241,7 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
 	var unitKey string
 	var storedMaterials []Material
 	err = s.pool.QueryRow(ctx, `SELECT id::text,CASE WHEN cancelled_at IS NOT NULL THEN 'cancelled' ELSE status END,
- revision<>$2 OR policy_version<>(SELECT version FROM filing_material_policy WHERE singleton) OR check_profile<>$4,
+ revision<>$2 OR policy_version<>(SELECT version FROM filing_material_policy WHERE singleton) OR (check_profile<>$4 AND NOT ($6 AND status IN ('queued','running') AND cancelled_at IS NULL)),
  findings,check_results,check_source,fallback_reason,failure,
  CASE WHEN waiting_since IS NULL THEN progress_stage ELSE '' END,material_reviews,material_review_total,
  unit_fingerprint,stage_durations_ms,
@@ -254,7 +259,7 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
    SELECT `+readBatchFields+`,NULL::timestamptz,NULL::timestamptz,initial_review,materials FROM filing_precheck_history WHERE filing_id=$1
  ) AS batches
  WHERE filing_id=$1 AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY created_at DESC,id DESC LIMIT 1`,
-		id, snapshot.Revision, wanted, s.profile(), stageDetail).
+		id, snapshot.Revision, wanted, s.profile(), stageDetail, s.prepareContent != nil).
 		Scan(&job.ID, &job.Status, &job.Stale, &job.Findings, &job.Checks,
 			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal,
 			&unitKey, &job.StageDurationsMS, &job.StageStartedAt, &job.Coverage, &job.Issues, &job.IndustryType,
@@ -276,6 +281,10 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
 	job.Issues = filingaudit.ConsolidateAuditIssues(job.Issues, nil)
 	// 读取路径统一做一次只读自洽校验，HTTP 与其他调用方拿到同一份结果。
 	job.Integrity = VerifyPrecheck(job)
+	job.setAuditReport()
+	if err == nil {
+		err = s.setPreparationStatus(ctx, s.pool.QueryRow, &job)
+	}
 	return job, err
 }
 
@@ -397,6 +406,10 @@ func (s *Service) getHTTP(w http.ResponseWriter, r *http.Request) {
 func reply(w http.ResponseWriter, status int, job Job, err error) {
 	if errors.Is(err, errPrecheckEnded) {
 		httpx.Error(w, http.StatusConflict, "precheck_already_ended", "本次预审已结束，请查看最新状态")
+		return
+	}
+	if errors.Is(err, errAIInputSuperseded) {
+		httpx.Error(w, http.StatusConflict, "precheck_input_changed", "备案材料或关联信息已更新，请重新发起预审")
 		return
 	}
 	if errors.Is(err, errPrecheckInProgress) {
@@ -853,6 +866,9 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			result.checks, complete && result.source == "deepseek")
 		filingaudit.RecordUnexecutedModelRules(result.coverage, unexecutedModelRules)
 		filingaudit.ReconcileTerminalAuditSummary(result.checks, result.coverage, docs)
+		if s.prepareContent != nil {
+			filingaudit.EnforcePreparedCrossAnchors(result.checks, result.coverage, docs)
+		}
 		result.issues = filingaudit.PublishTerminalAuditIssues(result.checks, result.coverage, docs)
 		// 表五要求三级及以上、表六要求二级及以上，不适用的问题不发布。
 		result.issues = filingaudit.ApplyTableApplicability(result.issues, tableLevel)
@@ -1063,4 +1079,26 @@ func evaluate(materials []Material) []Finding {
 		results = append(results, result)
 	}
 	return results
+}
+
+// setAuditReport 用途 发布已核覆盖、通过规则及从入队到最终落库的实际耗时。
+// 参数 无，接收者为当前可读取的已完成批次。
+// 返回值 无，尚在处理的任务不输出终态指标。
+func (job *Job) setAuditReport() {
+	if job.FinishedAt == nil || job.CreatedAt == nil || job.Status != "succeeded" || job.Coverage == nil {
+		return
+	}
+	checked := 0
+	passed := []string{}
+	for _, rule := range job.Coverage.RuleExecutions {
+		if rule.Status != "checked" && rule.Status != "issue_found" && rule.Status != "not_applicable" {
+			continue
+		}
+		checked++
+		if rule.Status == "checked" {
+			passed = append(passed, rule.RuleID)
+		}
+	}
+	elapsed := max(int64(0), job.FinishedAt.Sub(*job.CreatedAt).Milliseconds())
+	job.CheckedRuleCount, job.PassedRules, job.ElapsedMS = &checked, &passed, &elapsed
 }

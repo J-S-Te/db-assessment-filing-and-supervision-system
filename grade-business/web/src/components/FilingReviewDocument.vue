@@ -5,7 +5,7 @@ import { api, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import type { Attachment } from '../lib/domain'
 import PdfPageCanvasViewer from './aireview/PdfPageCanvasViewer.vue'
 import FilingWordOriginal from './FilingWordOriginal.vue'
-import { canPreviewWord, wordParagraphKey, wordPreviewParagraph,
+import { canPreviewWord, wordParagraphKey, wordTextCitationParagraph,
   type FilingTextDocument, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 
 const props = defineProps<{
@@ -14,7 +14,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ selectAttachment: [id: string]; returnToCitation: []; geometry: [] }>()
 const attachmentId = computed(() => props.attachment?.id ?? '')
-const member = computed(() => props.target?.attachment.id === attachmentId.value ? props.target?.member : undefined)
+const activeTarget = computed(() => props.target?.attachment.id === attachmentId.value ? props.target : undefined)
+const member = computed(() => activeTarget.value?.member)
 const textPreviews = shallowReactive(new Map<string, {
   request: AbortController; items?: FilingTextDocument[]; failure?: string
 }>())
@@ -38,13 +39,14 @@ const pageCount = ref(0)
 const layoutChoices = computed(() => documents.value.filter(document => document.member &&
   /\.docx?$/i.test(document.fileName)))
 const originalURL = computed(() => attachmentId.value ? attachmentURL(props.path, attachmentId.value) : '')
-const isPDF = computed(() => /\.pdf$/i.test(props.attachment?.fileName ?? ''))
-const evidencePage = computed(() => isPDF.value && props.target?.attachment.id === attachmentId.value
-  ? props.target.page : undefined)
+const isPDF = computed(() => /\.pdf$/i.test(member.value ?? props.attachment?.fileName ?? ''))
+const evidencePage = computed(() => isPDF.value ? activeTarget.value?.page : undefined)
+let revealedPDF: WordEvidenceTarget | undefined
 const layoutURL = computed(() => {
   const attachment = props.attachment
   if (!attachment) return ''
-  if (isPDF.value) return originalURL.value
+  if (isPDF.value) return member.value
+    ? originalURL.value + '/text' + params({ layout: 'pdf', member: member.value }) : originalURL.value
   if (attachment.kind === 'filing_package') {
     const selected = member.value ?? (layoutMember.value || layoutChoices.value[0]?.member)
     return selected && /\.docx?$/i.test(selected)
@@ -56,14 +58,19 @@ const showLayout = computed(() => format.value === 'layout' && Boolean(layoutURL
 const activeWordLayout = computed(() => showLayout.value && !isPDF.value ? layoutURL.value : '')
 const targetDocument = computed(() => documents.value.find(document => document.member === member.value))
 const layoutCitation = computed(() => {
-  const target = props.target?.attachment.id === attachmentId.value ? props.target : undefined
-  const document = targetDocument.value
-  return target?.paragraph && document
-    ? { document, paragraph: target.paragraph, quote: target.quote, pictureName: target.pictureName } : undefined
+  const target = activeTarget.value
+  return target && (target.paragraph || target.quote || target.pictureName)
+    ? { document: targetDocument.value, paragraph: target.paragraph ?? 0, quote: target.quote,
+        pictureName: target.pictureName, wordCell: target.wordCell }
+    : undefined
 })
-const located = computed(() => props.target?.attachment.id === attachmentId.value &&
-  props.target?.paragraph && targetDocument.value &&
-  wordPreviewParagraph(targetDocument.value, props.target.paragraph) !== undefined)
+const locatedParagraph = computed(() => {
+  const target = activeTarget.value
+  const document = targetDocument.value
+  return target && (target.paragraph || target.quote) && document
+    ? wordTextCitationParagraph(document, target.paragraph ?? 0, target.quote, true) : undefined
+})
+const located = computed(() => locatedParagraph.value !== undefined)
 
 /**
  * 用途 读取并复用当前审阅页的文字预览和进行中的请求。
@@ -128,7 +135,7 @@ function onWordFailed(url: string) {
  * 返回值 该段可以当作连线锚点时为真。
  */
 function isAnchor(document: FilingTextDocument, paragraph?: number) {
-  return Boolean(located.value && document === targetDocument.value && paragraph === props.target?.paragraph)
+  return Boolean(located.value && document === targetDocument.value && paragraph === locatedParagraph.value)
 }
 
 /**
@@ -137,6 +144,7 @@ function isAnchor(document: FilingTextDocument, paragraph?: number) {
  * 返回值 段落被可见批注引用时为真。
  */
 function isLinked(document: FilingTextDocument, paragraph?: number) {
+  if (/\.doc$/i.test(document.fileName)) return isAnchor(document, paragraph)
   const key = wordParagraphKey(document.member, paragraph)
   return key !== undefined && props.linkedAnchors.has(key)
 }
@@ -147,13 +155,13 @@ function isLinked(document: FilingTextDocument, paragraph?: number) {
  * 返回值 页面完成渲染后的滚动任务。
  */
 async function revealAnchor() {
+  const requested = activeTarget.value
   await nextTick()
+  if (showLayout.value || requested !== activeTarget.value) return
   const viewport = paper.value
   const anchor = viewport?.querySelector<HTMLElement>('[data-review-anchor]')
   if (anchor && viewport) {
-    const offset = anchor.getBoundingClientRect().top - viewport.getBoundingClientRect().top
-    viewport.scrollTop += offset - viewport.clientHeight / 3
-    if (matchMedia('(max-width: 860px)').matches) anchor.scrollIntoView({ block: 'nearest' })
+    anchor.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
   } else if (viewport && props.target?.reviewRange && !props.target.paragraph && !props.target.page) {
     viewport.scrollTop = 0
   }
@@ -162,12 +170,30 @@ async function revealAnchor() {
 
 /**
  * 用途 在版式无法定位时自动显示已知的文字出处。
- * 参数 found 表示本次原文版式内是否已定位。
+ * 参数 url 为渲染完成的原件地址，found 表示是否找到引文。
  * 返回值 无，手动打开原文时保留版式以便浏览。
  */
-function onWordLocated(found: boolean) {
+function onWordLocated(url: string, found: boolean) {
+  if (url !== activeWordLayout.value) return
   layoutUnlocated.value = !found
   if (!found && located.value && !layoutRequested.value) format.value = 'text'
+}
+
+/**
+ * 用途 仅在当前 PDF 所需页渲染完毕后滚动至对应框或页。
+ * 参数 url、renderedPage、anchor 为实际挂载的原件、物理页及高亮元素。
+ * 返回值 DOM 更新后的滚动和定位连接线刷新任务。
+ */
+async function onPDFPageRendered(url: string, renderedPage: number, anchor: Element) {
+  const citation = activeTarget.value
+  if (!citation || citation === revealedPDF || url !== layoutURL.value ||
+    renderedPage !== evidencePage.value || renderedPage !== page.value) return
+  await nextTick()
+  if (citation !== activeTarget.value || url !== layoutURL.value || renderedPage !== page.value ||
+    renderedPage !== evidencePage.value || !anchor.isConnected) return
+  revealedPDF = citation
+  anchor.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+  emit('geometry')
 }
 
 watch([() => props.path, attachmentId], () => { layoutMember.value = '' })
@@ -220,7 +246,7 @@ onBeforeUnmount(() => {
       <button type="button" class="text-action" :aria-pressed="!showLayout"
         @click="format = 'text'">文字定位</button>
       <span v-if="!loading && target?.paragraph && layoutUnlocated && !showLayout"
-        class="muted" role="status">已跳转到文字出处。</span>
+        class="muted" role="status">{{ located ? '已跳转到文字出处。' : '原文已打开，未能可靠定位该批注。' }}</span>
       <span v-else-if="showLayout && !loading && target?.paragraph && (!layoutCitation || layoutUnlocated)"
         class="muted" role="status">原文版式中未能可靠定位此段。</span>
       <select v-if="showLayout && !member && layoutChoices.length > 1" aria-label="预览归档成员"
@@ -250,13 +276,16 @@ onBeforeUnmount(() => {
               : `依据位于第 ${evidencePage} 页，可结合右侧摘录核对。` }}
         </p>
         <PdfPageCanvasViewer :key="layoutURL" :url="layoutURL" :page="page" :zoom="0" :rotation="0"
+          :highlight="evidencePage === page ? activeTarget?.pdfBBox : undefined"
+          :normalized-highlight="evidencePage === page ? activeTarget?.pdfNormalizedBBox : undefined"
+          :citation-key="activeTarget" @page-rendered="onPDFPageRendered"
           @update:page="page = $event" @update:total="pageCount = $event" @failed="layoutFailure = true" />
       </template>
       <div v-for="url in wordLayouts" v-show="url === activeWordLayout" :key="url">
         <FilingWordOriginal :url="url" :active="url === activeWordLayout"
           :citation="url === activeWordLayout ? layoutCitation : undefined"
           :review-at-start="Boolean(target?.reviewRange && !target.paragraph)"
-          @located="onWordLocated" @geometry="emit('geometry')" @failed="onWordFailed(url)" />
+          @located="onWordLocated(url, $event)" @geometry="emit('geometry')" @failed="onWordFailed(url)" />
       </div>
       <p v-if="layoutFailure && format === 'layout'" class="muted" role="status">
         版式预览暂不可用，{{ supported ? '已切换至文字定位。' : '可下载原件核对。' }}
@@ -329,7 +358,9 @@ onBeforeUnmount(() => {
   white-space: pre-wrap; line-height: 1.65; }
 .word-review-paper h5 { font-size: 1rem; color: #244668; }
 .citation-linked, [data-review-anchor] { background: #e8f3ff; border-radius: 6px; box-shadow: inset 3px 0 #2387ac; }
-[data-review-anchor] { background: #dcecff; box-shadow: inset 3px 0 #285bb5; }
+[data-review-anchor] { background: #dcecff; box-shadow: inset 3px 0 #285bb5; animation: citation-pulse 1.4s ease-out; }
+@keyframes citation-pulse { 0%, 40% { outline: 3px solid #2e69b9; } 100% { outline: 3px solid transparent; } }
+@media (prefers-reduced-motion: reduce) { [data-review-anchor] { animation: none; } }
 .return-to-citation { display: none; }
 .word-preview-controls, .word-preview-pages { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem;
   padding: .4rem .9rem; }

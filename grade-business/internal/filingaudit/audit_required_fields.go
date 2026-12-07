@@ -177,6 +177,13 @@ func recordRequiredFieldGaps(coverage *Coverage) {
 			continue
 		}
 		target := check.target
+		if slices.ContainsFunc(coverage.Gaps, func(gap CoverageGap) bool {
+			return gap.SubcheckRuleID == check.RuleID && gap.SubcheckKey == check.Key &&
+				gap.SubcheckScopeKey == check.ScopeKey && gap.AttachmentID == target.AttachmentID &&
+				gap.ScopeID == target.ScopeID && gap.FileName == maskPersonalData(target.FileName)
+		}) {
+			continue
+		}
 		location := target.Location
 		if location == "" {
 			location = check.Title
@@ -184,7 +191,8 @@ func recordRequiredFieldGaps(coverage *Coverage) {
 		reason := check.Title + "待人工核验"
 		if check.Status == "execution_failed" && check.Message != "" {
 			reason = check.Title + "：" + check.Message
-		} else if strings.HasPrefix(check.Key, filingTableCountPrefix) || check.Key == reportConclusionNameField {
+		} else if strings.HasPrefix(check.Key, filingTableCountPrefix) || check.Key == reportConclusionNameField ||
+			check.Key == filingUnitNameSpec.key || check.Key == filingBranchPrefix+"grading_09_status" {
 			reason = check.Message
 		}
 		coverage.recordGap(CoverageGap{Kind: GapKindFieldUnverified, AttachmentID: target.AttachmentID, FileName: target.FileName,

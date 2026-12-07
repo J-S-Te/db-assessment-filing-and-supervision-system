@@ -18,12 +18,23 @@ const archiveBatchFields = readBatchFields +
 
 const insertCurrentBatch = `INSERT INTO filing_prechecks AS current
 	(filing_id,revision,materials,policy_version,policy_rules,check_profile,force_ai,initial_review,
-	 authorized_by,authorized_at)
-	VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9::text,''),CASE WHEN $9::text<>'' THEN clock_timestamp() END)
+	 authorized_by,authorized_at,unit_fingerprint)
+	VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9::text,''),CASE WHEN $9::text<>'' THEN clock_timestamp() END,$10)
 	ON CONFLICT (filing_id,revision,policy_version) DO UPDATE SET force_ai=
 		CASE WHEN current.status='queued' AND current.visual_recheck IS NULL THEN current.force_ai OR EXCLUDED.force_ai ELSE current.force_ai END,
-		initial_review=CASE WHEN current.status IN ('queued','running') AND current.visual_recheck IS NULL
-			THEN COALESCE(current.initial_review,EXCLUDED.initial_review) ELSE current.initial_review END
+		(initial_review,unit_fingerprint)=(SELECT
+			CASE WHEN (current.status='queued' OR (current.status='running' AND current.unit_fingerprint=''))
+				AND current.visual_recheck IS NULL AND current.materials=EXCLUDED.materials
+				AND EXCLUDED.unit_fingerprint<>''
+				THEN EXCLUDED.initial_review
+				WHEN current.status IN ('queued','running') AND current.visual_recheck IS NULL
+				THEN COALESCE(current.initial_review,EXCLUDED.initial_review) ELSE current.initial_review END,
+			CASE WHEN (current.status='queued' OR (current.status='running' AND current.unit_fingerprint=''))
+				AND current.visual_recheck IS NULL AND current.materials=EXCLUDED.materials
+				AND EXCLUDED.unit_fingerprint<>''
+				THEN EXCLUDED.unit_fingerprint ELSE current.unit_fingerprint END)
+		WHERE current.status<>'running' OR current.unit_fingerprint='' OR EXCLUDED.unit_fingerprint=''
+			OR current.unit_fingerprint=EXCLUDED.unit_fingerprint
 	RETURNING id::text,status,findings,check_results,check_source,fallback_reason,failure,
 		CASE WHEN (` + resumeWaitStartSQL + `) IS NULL THEN progress_stage ELSE '' END,
 		material_reviews,material_review_total,stage_durations_ms,force_ai,
@@ -40,6 +51,8 @@ const insertCurrentBatch = `INSERT INTO filing_prechecks AS current
 func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapshot,
 	policy filingpolicy.Policy, force bool, authorizedBy string,
 ) (Job, error) {
+	rules := policy.For(filingpolicy.Initial)
+	initial, unitKey := s.queuedReviewForSnapshot(ctx, filing, snapshot, evaluateWithPolicy(snapshot.Materials, rules))
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Job{}, err
@@ -48,11 +61,24 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(`+filingLockKey+`)`, filing); err != nil {
 		return Job{}, err
 	}
-	rules := policy.For(filingpolicy.Initial)
-	initial := queuedInitialReview(evaluateWithPolicy(snapshot.Materials, rules))
+	if s.prepareContent != nil {
+		var current int64
+		err := tx.QueryRow(ctx, `SELECT material_revision FROM business_cases
+			WHERE id=$1 AND discarded_at IS NULL FOR SHARE`, filing).Scan(&current)
+		if err == pgx.ErrNoRows || err == nil && current != snapshot.Revision {
+			return Job{}, errAIInputSuperseded
+		}
+		if err != nil {
+			return Job{}, err
+		}
+	}
 	args := []any{filing, snapshot.Revision, snapshot.Materials, policy.Version,
-		rules, s.profile(), force, initial, authorizedBy}
+		rules, s.profile(), force, initial, authorizedBy, unitKey}
 	job, activeForce, err := scanBatch(tx.QueryRow(ctx, insertCurrentBatch, args...))
+	if err == pgx.ErrNoRows {
+		// 当前运行批次仍绑定上一版单位事实，不返回它的首版。
+		return Job{}, errAIInputSuperseded
+	}
 	if err != nil {
 		return Job{}, err
 	}
@@ -67,6 +93,9 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 	}
 	if (job.Status == "running" || job.Status == "queued") && force && !activeForce {
 		return Job{}, errPrecheckInProgress
+	}
+	if err := s.setPreparationStatus(ctx, tx.QueryRow, &job); err != nil {
+		return Job{}, err
 	}
 	return job, tx.Commit(ctx)
 }

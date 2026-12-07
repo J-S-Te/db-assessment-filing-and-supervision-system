@@ -21,7 +21,7 @@ var checkedProtectionOption = regexp.MustCompile(`[√☑■▣●◉✓]`)
 var standaloneProtectionExample = regexp.MustCompile(`^(?:填写示例|填表示例|示例|样例|例如)\s*[:：]?$`)
 var protectionFieldDeclaration = regexp.MustCompile(`^(.+?)\s*(?:确定为|定级为|填报为|填写为|评定为|为|[:：\t]| {2,})\s*(.*)$`)
 var narrativeGradeDeclaration = regexp.MustCompile(
-	`(业务信息安全保护等级|系统服务安全保护等级|定级对象安全保护等级|最终安全保护等级|最终等级|安全保护等级)(?:确定为|定级为|评定为|为|是)(第?[一二三四五1-5]级)(?:$|[）)])`)
+	`(业务信息安全保护等级|系统服务安全保护等级|定级对象安全保护等级|最终安全保护等级|最终等级|安全保护等级)(?:确定为|定级为|评定为|为|是)(第?[一二三四五1-5]级)(?:$|[（(）)])`)
 var otherPeriodGrade = regexp.MustCompile(`历史|上次|原先|此前|既有等级|之前定级|拟定为|拟确定|建议定为|最低为|至少为|不得低于|不低于|可以定为`)
 
 var protectionFieldKeys = func() map[string]string {

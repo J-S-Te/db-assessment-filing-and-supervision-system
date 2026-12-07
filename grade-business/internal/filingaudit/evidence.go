@@ -39,6 +39,7 @@ type TopologyText struct {
 // Line 指向原件的物理页、文档段落或表格行。
 type Line struct {
 	Location              string
+	PDFAnchor             PDFEvidenceAnchor `json:"pdfAnchor,omitzero"`
 	Text                  string
 	Matrix                *matrixCell
 	FormRow               *filingFormRow
@@ -53,6 +54,17 @@ type Line struct {
 // Unit 是业务名录中的在册责任单位。
 type Unit struct {
 	Name, Code, District string
+	DirectoryUnbound     bool `json:"directoryUnbound,omitempty"`
+}
+
+// directoryName 用途 只返回已绑定的审核名录名称。
+// 参数 无，接收者为当前办件的单位上下文。
+// 返回值 已绑定名称；只有案卷登记名称时为空。
+func (u Unit) directoryName() string {
+	if u.DirectoryUnbound {
+		return ""
+	}
+	return u.Name
 }
 
 // Evidence 返回可打开原件的定位和实际命中的文字。
@@ -66,6 +78,7 @@ type Evidence struct {
 	// VisualRegionID 是已批准裁切图像的内容摘要。
 	VisualRegionID     string             `json:"visualRegionId,omitempty"`
 	WordAnchor         WordEvidenceAnchor `json:"wordAnchor,omitzero"`
+	PDFAnchor          PDFEvidenceAnchor  `json:"pdfAnchor,omitzero"`
 	VerificationStatus string             `json:"verificationStatus,omitempty"`
 }
 
@@ -75,6 +88,19 @@ type WordEvidenceAnchor struct {
 	Table     int `json:"table,omitempty"`
 	Row       int `json:"row,omitempty"`
 	Column    int `json:"column,omitempty"`
+}
+
+// PDFEvidenceAnchor 是同版本原件的物理页和 PDF 用户坐标矩形。
+type PDFEvidenceAnchor struct {
+	Page       int                         `json:"page"`
+	BBox       [4]float64                  `json:"bbox"`
+	Normalized PDFNormalizedEvidenceAnchor `json:"normalized,omitzero"`
+}
+
+// PDFNormalizedEvidenceAnchor 使用左上角为原点，按页宽高归一为 [ymin,xmin,ymax,xmax]。
+type PDFNormalizedEvidenceAnchor struct {
+	Page int        `json:"page_num"`
+	BBox [4]float64 `json:"bbox"`
 }
 
 type materialKey struct {
@@ -127,6 +153,7 @@ func redactEvidence(ref Evidence) Evidence {
 
 // Result 保存一条规则的独立结论、理由和出处。
 type Result struct {
+	structuredOnly      bool
 	RuleID              string               `json:"ruleId"`
 	Status              string               `json:"status"`
 	Message             string               `json:"message"`

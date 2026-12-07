@@ -111,6 +111,9 @@ func (d *DeepSeek) pendingAuditChecks(sources []preparedSource, rules []Rule, ph
 		}
 	}
 	for _, check := range d.auditSubcheckPlan {
+		if d.board != nil && d.board.entries[phase2CheckpointInstance(check)] != checkpointNeedAI {
+			continue
+		}
 		if !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == check.RuleID }) {
 			continue
 		}

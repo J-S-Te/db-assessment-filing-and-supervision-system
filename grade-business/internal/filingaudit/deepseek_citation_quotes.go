@@ -13,7 +13,11 @@ const minLooseCitationRunes = 6
 // 返回值 原文中可直接定位的连续片段及是否找到。完全一致时原样返回；只有空白、
 // 全半角标点或勾选符号的写法不同时返回原文对应的片段，其余情况不算找到。
 func modelCitationQuote(citation aiCitation, source preparedSource) (string, bool) {
-	quote := strings.Join(strings.Fields(citation.Quote), " ")
+	quote := strings.TrimSpace(citation.Quote)
+	if quote != "" && strings.Contains(source.Prompt.Text, quote) {
+		return quote, true
+	}
+	quote = strings.Join(strings.Fields(quote), " ")
 	if quote == "" {
 		return "", false
 	}

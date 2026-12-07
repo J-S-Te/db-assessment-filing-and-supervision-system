@@ -28,11 +28,13 @@ source "$source_dir/lan-database.sh"
 # 参数 无，检查发布服务器的 soffice，缺失时从发行版仓库安装 Writer。
 # 返回值 转换程序启动成功时返回 0，否则中止发布。
 ensure_word_preview_runtime() {
-  if ! command -v soffice >/dev/null; then
-    echo '服务器缺少 soffice，安装 LibreOffice Writer'
+  if ! command -v soffice >/dev/null ||
+    ! dpkg-query -W -f='${Status}' libreoffice-writer 2>/dev/null | grep -qx 'install ok installed' ||
+    ! dpkg-query -W -f='${Status}' fonts-noto-cjk 2>/dev/null | grep -qx 'install ok installed'; then
+    echo '安装 DOC 转换所需的 LibreOffice Writer 与 Noto CJK 中文字体'
     apt-get -o Acquire::Retries=2 update || fail '无法更新 LibreOffice Writer 的软件包索引'
     DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y \
-      --no-install-recommends libreoffice-writer || fail '无法安装 LibreOffice Writer'
+      --no-install-recommends libreoffice-writer fonts-noto-cjk || fail '无法安装 LibreOffice Writer'
   fi
   soffice --version || fail 'LibreOffice Writer 的 soffice 无法启动'
 }

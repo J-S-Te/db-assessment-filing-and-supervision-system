@@ -92,9 +92,13 @@ func readFilingTableInventory(docs []Document, unit Unit) filingTableInventory {
 func filingInventoryBounds(doc Document, groups []filingSubcheckRows) (Evidence, [7]int, bool) {
 	var cover Evidence
 	var captions [7]int
-	docx := strings.EqualFold(path.Ext(doc.FileName), ".docx")
+	ext := strings.ToLower(path.Ext(doc.FileName))
+	// 转换后的 DOC 具有相同的物理单元格，按真实结构采用完整范围清点。
+	structuredWord := ext == ".docx" || ext == ".doc" && slices.ContainsFunc(doc.Lines, func(line Line) bool {
+		return line.Structure != nil && line.Structure.Table > 0
+	})
 	legacy := legacyTextFilingForm(doc)
-	uncertain := !(docx || legacy) || doc.UnreadableReason != "" || len(groups) == 0 ||
+	uncertain := !(structuredWord || legacy) || doc.UnreadableReason != "" || len(groups) == 0 ||
 		containsOne(path.Base(doc.FileName), []string{"节选", "摘录", "片段", "部分表"})
 	knownTables := make(map[int]bool, len(groups))
 	firstTable := math.MaxInt

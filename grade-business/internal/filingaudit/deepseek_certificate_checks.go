@@ -601,9 +601,12 @@ func reportCertificateAdoption(doc Document, refs []Evidence, technology string)
 // 返回值 明示 yes 或 no，描述仅涉及平台、计划或假设时为空。
 func reportTechnologyChoice(text, technology string) string {
 	var choice string
-	label := "云计算"
-	if technology == "bigdata" {
-		label = "大数据"
+	label := map[string]string{
+		"cloud": "云计算", "bigdata": "大数据", "mobile": "移动互联",
+		"iot": "物联网", "industrial": "工业控制",
+	}[technology]
+	if label == "" {
+		return ""
 	}
 	for _, part := range auditFactClauses(text) {
 		plain := comparable(part)
@@ -618,7 +621,7 @@ func reportTechnologyChoice(text, technology string) string {
 		if actual == "" && containsOne(plain, []string{"未采用" + label, "不采用" + label,
 			"未使用" + label, "不使用" + label, "未涉及" + label, "不涉及" + label}) {
 			actual = "no"
-		} else if actual == "" && containsOne(plain, []string{"采用" + label, "使用" + label}) {
+		} else if actual == "" && containsOne(plain, []string{"采用" + label, "采用了" + label, "使用" + label, "使用了" + label}) {
 			actual = "yes"
 		} else if actual == "" && technology == "cloud" && containsOne(plain,
 			[]string{"部署在公有云", "部署于公有云", "部署在政务云", "部署于政务云", "部署在私有云", "部署于私有云"}) {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { errorText, isAbort } from '../lib/api'
+import { localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
 import { filingIssueDecisionLabels as decisionLabels, filingIssueSourceLabels as sourceLabels,
   filingIssueStatusLabels } from '../lib/domain'
 import type { FilingAuditIssue, FilingIssueDecision } from '../lib/domain'
@@ -8,12 +9,13 @@ import type { FilingAuditIssue, FilingIssueDecision } from '../lib/domain'
 const props = defineProps<{
   issue: FilingAuditIssue
   disabled?: boolean
+  locate?: () => void
   review?: (issue: FilingAuditIssue, decision: FilingIssueDecision, remark: string) => Promise<void>
 }>()
 const coverage = computed(() => props.issue.kind === 'coverage')
 const position = computed(() => {
   const { code, place } = props.issue
-  return code && place && code !== place ? `${code} · ${place}` : place || code
+  return [...new Set([code, place].flatMap(value => value ? [localizeAuditCheckpointText(value)] : []))].join(' · ')
 })
 const remark = defineModel<string>('remark', { default: '' })
 const status = ref<'idle' | 'saving' | 'saved'>('idle')
@@ -62,7 +64,9 @@ onScopeDispose(() => { attempt++ })
       <small class="muted">{{ sourceLabels[issue.source] }}</small>
       <small v-if="position" class="muted">{{ position }}</small>
     </header>
-    <p class="issue-message">{{ issue.message }}</p>
+    <button v-if="locate" type="button" class="issue-message issue-origin" title="查看原件出处"
+      @click="locate">{{ localizeAuditCheckpointText(issue.message) }}</button>
+    <p v-else class="issue-message">{{ localizeAuditCheckpointText(issue.message) }}</p>
     <slot name="evidence" />
     <p v-if="issue.review" class="issue-review-record">
       <strong>{{ decisionLabels[issue.review.decision] }}</strong>
@@ -111,6 +115,9 @@ onScopeDispose(() => { attempt++ })
 .issue-status[data-status="confirmed"] { color: #9b2437; background: #fff0f0; }
 .issue-message, .issue-review-record, .issue-review-actions .form-message { margin: 0; }
 .issue-message { line-height: 1.55; }
+.issue-origin { background: none; border: 0; padding: 0; text-align: start; color: inherit;
+  font: inherit; cursor: pointer; overflow-wrap: anywhere; text-decoration: underline dotted; }
+.issue-origin:hover, .issue-origin:focus-visible { color: var(--review-accent, #22519a); }
 .issue-review-record { font-size: .84rem; color: var(--muted); }
 .issue-review summary { cursor: pointer; width: fit-content; font-size: .84rem; font-weight: 600; }
 .issue-review-actions { display: grid; gap: .4rem; padding-block-start: .42rem; }

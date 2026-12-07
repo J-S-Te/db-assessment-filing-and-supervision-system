@@ -19,6 +19,9 @@ func plannedCrossMaterialChecks(docs []Document) []AuditSubcheck {
 	multiple := len(forms) > 1 || len(reports) > 1
 	for _, formDoc := range forms {
 		reportDoc := identityReportForForm(formDoc, forms, reports)
+		if reportDoc.Kind == "" {
+			reportDoc = semanticPairedReport(formDoc, forms, reports)
+		}
 		object := dateComparisonObject(formDoc, reportDoc)
 		if object == "" ||
 			!separateMaterialSources(formDoc.evidenceAt("", ""), reportDoc.evidenceAt("", "")) {

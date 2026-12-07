@@ -1,9 +1,9 @@
 package wordtext
 
 import (
-	"bytes"
-	"encoding/binary"
 	"encoding/xml"
+	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -13,27 +13,15 @@ import (
 // 参数 t 为模拟另存旧版 Word 的文本及字符属性测试上下文。
 // 返回值 无。
 func TestLegacyWordKeepsFontEncodedCheckboxes(t *testing.T) {
-	document := make([]byte, 1024)
-	for i, code := range []uint16{0x0030, 0xf052, 0xf052} {
-		binary.LittleEndian.PutUint16(document[80+i*2:], code)
+	part := `<w:document xmlns:w="` + wordNamespace + `"><w:body><w:p>
+<w:r><w:rPr><w:rFonts w:ascii="Wingdings 2"/></w:rPr><w:t>0R</w:t></w:r>
+<w:r><w:t>&#xF052;</w:t></w:r></w:p></w:body></w:document>`
+	normalized, err := normalizeLegacyCheckboxRuns([]byte(part))
+	if err != nil {
+		t.Fatal(err)
 	}
-	page := document[512:]
-	for i, offset := range []uint32{80, 84, 86} {
-		binary.LittleEndian.PutUint32(page[i*4:], offset)
-	}
-	page[511], page[12] = 2, 200
-	copy(page[400:], []byte{8, 0x4f, 0x4a, 0, 0, 0x51, 0x4a, 0, 0})
-	formats := []byte{80, 0, 0, 0, 86, 0, 0, 0, 1, 0, 0, 0}
-	fonts := make([]byte, 68)
-	fonts[0], fonts[4] = 1, 63
-	for i, char := range "Wingdings 2" {
-		binary.LittleEndian.PutUint16(fonts[44+i*2:], uint16(char))
-	}
-	pieces := make([]byte, 16)
-	pieces[4], pieces[10] = 3, 80
-	runs := legacyCharacterRuns(document, formats, fonts, false)
-	got, err := decodePieces(document, pieces, 3, runs, nil)
-	if err != nil || string(got) != "□☑\uf052" {
+	got, err := readParagraphs(normalized, nil, nil)
+	if err != nil || len(got) != 1 || got[0] != "□☑" {
 		t.Fatalf("只应还原有对应字体的方框，得到 %q，错误 %v", got, err)
 	}
 }
@@ -46,11 +34,9 @@ func TestLegacyFilingFormKeepsCheckboxes(t *testing.T) {
 	if template == "" {
 		t.Skip("未提供用于联验的旧版 Word 备案表")
 	}
-	data, err := os.ReadFile(template)
-	if err != nil {
-		t.Fatal(err)
-	}
-	paragraphs, err := DOC(bytes.NewReader(data), int64(len(data)))
+	reader, size, cleanup := convertedIntegrationWord(t, template)
+	defer cleanup()
+	paragraphs, err := DOCX(reader, size)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,4 +76,30 @@ func TestDOCXKeepsCheckboxesInText(t *testing.T) {
 	if err != nil || len(result) != 1 || result[0] != want || len(structure[0].Symbols) != 3 {
 		t.Fatalf("符号应随原选项保留且不误识别其他字体，得到 %+v，错误 %v", result, err)
 	}
+}
+
+// convertedIntegrationWord 用途 为可选的实物 Word 集成测试打开同一转换产物。
+// 参数 t、source 为测试上下文和已指定的本地 DOC 路径。
+// 返回值 可解析的 DOCX、大小与清理函数。
+func convertedIntegrationWord(t *testing.T, source string) (io.ReaderAt, int64, func()) {
+	t.Helper()
+	name, cleanup, err := ConvertDocToTempDocx(t.Context(), source)
+	if errors.Is(err, ErrDOCConverterUnavailable) {
+		t.Skip("未安装 LibreOffice Writer，使用转换替身的单测覆盖默认链路")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(name)
+	if err != nil {
+		cleanup()
+		t.Fatal(err)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		cleanup()
+		t.Fatal(err)
+	}
+	return file, info.Size(), func() { file.Close(); cleanup() }
 }

@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"grade-business/internal/creditcode"
 )
 
 type identityFieldSpec struct {
@@ -116,9 +118,9 @@ func evaluateIdentityField(doc Document, spec identityFieldSpec, unit Unit) eval
 	items := []value{{text: readings[0].text, source: outcome.Evidence[0]}}
 	switch spec.field {
 	case "unit":
-		outcome.matchDirectory("单位名称", items, unit.Name, comparable)
+		outcome.matchDirectory("单位名称", items, unit.directoryName(), comparable)
 	case "credit":
-		compareFilingCreditCode(&outcome, items, unit.Code)
+		compareFilingCreditCode(&outcome, items, unit)
 	case "district_code":
 		districtCodeCheck(&outcome, items)
 	case "relation":
@@ -146,20 +148,26 @@ func filingCreditCodeValue(text string) string {
 }
 
 // compareFilingCreditCode 用途 对明确填写的信用代码比对同一备案绑定的名录。
-// 参数 out 为核验结果，items 为原件实填项，registered 为可信名录值。
-// 返回值 无。原文缺失与名录未绑定分别说明，差异保留各自来源和实填值，证据只引用原件。
-func compareFilingCreditCode(out *evaluation, items []value, registered string) {
+// 参数 out、items、unit 为核验结果、原件实填项和名录绑定状态。
+// 返回值 无。未绑定名录时只校验编码规则，名录差异仍保留实际依据。
+func compareFilingCreditCode(out *evaluation, items []value, unit Unit) {
 	candidates := out.read(items, filingCreditCodeValue)
-	known := filingCreditCodeValue(registered)
+	known := filingCreditCodeValue(unit.Code)
 	switch {
 	case len(candidates) == 0:
 		out.Manual = append(out.Manual, "备案表统一社会信用代码缺少可定位的实填原文")
+	case unit.DirectoryUnbound && len(candidates) == 1 && creditcode.Valid(candidates[0]):
+		out.Notes = append(out.Notes, "18位信用代码编码规则校验通过（未绑定名录库）")
+	case unit.DirectoryUnbound && len(candidates) == 1:
+		out.Failed = append(out.Failed, "表一 02 统一社会信用代码的字符、登记区划段或校验位不符合编码规则")
+	case unit.DirectoryUnbound:
+		out.Manual = append(out.Manual, "备案表填写了多个不同的统一社会信用代码，请核对表一 02")
 	case known == "":
 		out.Manual = append(out.Manual, "备案表统一社会信用代码已填写，本备案未绑定单位名录，暂不能比对")
 	case len(candidates) > 1 || candidates[0] != known:
 		actual, refs := valuesFor(items, strings.TrimSpace)
 		message := "统一社会信用代码与本地单位名录不一致（备案表实填 " +
-			evidenceQuote(strings.Join(actual, "、")) + "，名录 " + evidenceQuote(registered) + "）"
+			evidenceQuote(strings.Join(actual, "、")) + "，名录 " + evidenceQuote(unit.Code) + "）"
 		out.Failed = append(out.Failed, message)
 		out.findings = append(out.findings, reviewFinding{Kind: "defect", Text: message,
 			Source: "local_rules", Evidence: refs})

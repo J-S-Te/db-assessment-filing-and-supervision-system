@@ -7,7 +7,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"strings"
 )
 
 type paragraphAnchor struct {
@@ -21,27 +20,7 @@ type paragraphAnchor struct {
 // 返回值 可用于浏览器版式的副本、文档书签前缀或提取错误。
 func AnchoredDOCX(source io.ReaderAt, size int64) ([]byte, string, error) {
 	return rewriteDOCX(source, size, func(part []byte) (string, []byte, error) {
-		return anchorParagraphs(part, nil)
-	})
-}
-
-// LegacyDOCXPreview 用途 规范转换版式中的旧式勾选符号，并写入可确认的原段号。
-// 参数 source、size 为已校验的 DOCX 副本，original 为 DOC 按原顺序提取的正文。
-// 返回值 转换预览及书签前缀。无法确认段号时只返回版式。
-func LegacyDOCXPreview(source io.ReaderAt, size int64, original []string) ([]byte, string, error) {
-	return rewriteDOCX(source, size, func(part []byte) (string, []byte, error) {
-		part, err := normalizeLegacyCheckboxRuns(part)
-		if err != nil {
-			return "", nil, err
-		}
-		if original == nil {
-			return "", part, nil
-		}
-		prefix, anchored, err := anchorParagraphs(part, original)
-		if err != nil {
-			return "", part, nil
-		}
-		return prefix, anchored, nil
+		return anchorParagraphs(part)
 	})
 }
 
@@ -85,14 +64,14 @@ func rewriteDOCX(source io.ReaderAt, size int64, rewrite func([]byte) (string, [
 }
 
 // anchorParagraphs 用途为按提取器的段序插入不占版面的零长度书签。
-// 参数 part 为版式副本的正文 XML，original 为可选的旧版原文段落。
+// 参数 part 为版式副本的正文 XML。
 // 返回值 稳定的版本前缀、带书签的 XML 或原件结构错误。
-func anchorParagraphs(part []byte, original []string) (string, []byte, error) {
+func anchorParagraphs(part []byte) (string, []byte, error) {
 	digest := sha256.Sum256(part)
 	prefix := fmt.Sprintf("filing_review_%x_", digest[:8])
 	var anchors []paragraphAnchor
 	used := make(map[string]bool)
-	paragraphs, err := readParagraphs(part, nil, func(token xml.Token, state *paragraphReader, start, end int) {
+	_, err := readParagraphs(part, nil, func(token xml.Token, state *paragraphReader, start, end int) {
 		switch node := token.(type) {
 		case xml.StartElement:
 			if isWordName(node.Name) && (node.Name.Local == "bookmarkStart" || node.Name.Local == "bookmarkEnd") {
@@ -111,75 +90,7 @@ func anchorParagraphs(part []byte, original []string) (string, []byte, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if original != nil {
-		numbers, err := legacyAnchorNumbers(original, paragraphs)
-		if err != nil {
-			return "", nil, err
-		}
-		matched := anchors[:0]
-		for _, anchor := range anchors {
-			anchor.paragraph = numbers[anchor.paragraph-1]
-			if anchor.paragraph != 0 {
-				matched = append(matched, anchor)
-			}
-		}
-		anchors = matched
-	}
 	return prefix, writeParagraphAnchors(part, prefix, anchors, used), nil
-}
-
-// legacyAnchorNumbers 用途 核对全部非空段落的相同顺序并映射 DOC 原段号。
-// 参数 original 和 converted 分别为 DOC 与转换后 DOCX 按原始段号提取的文字。
-// 返回值 每个 DOCX 段落对应的 DOC 原段号，遇到文字或顺序变化时返回错误。
-func legacyAnchorNumbers(original, converted []string) ([]int, error) {
-	numbers := make([]int, len(converted))
-	next := 0
-	for i, paragraph := range original {
-		paragraph = strings.Join(strings.Fields(paragraph), "")
-		if paragraph == "" {
-			continue
-		}
-		for next < len(converted) && strings.TrimSpace(converted[next]) == "" {
-			next++
-		}
-		if next == len(converted) {
-			return nil, ErrInvalid
-		}
-		if legacyAnchorTextMatches(paragraph, converted[next]) {
-			numbers[next] = i + 1
-		} else if strings.Join(strings.Fields(converted[next]), "") != paragraph+paragraph {
-			return nil, ErrInvalid
-		}
-		// 某些转换器同时导出浮动文本框及其备选内容。重复段不生成书签。
-		next++
-	}
-	for _, paragraph := range converted[next:] {
-		if strings.TrimSpace(paragraph) != "" {
-			return nil, ErrInvalid
-		}
-	}
-	return numbers, nil
-}
-
-// legacyAnchorTextMatches 用途 比较版式转换前后的段落文字和已识别的旧版符号占位。
-// 参数 original 为去空白的 DOC 原段，converted 为 DOCX 中的对应候选段。
-// 返回值 全部字符相符时为真。
-func legacyAnchorTextMatches(original, converted string) bool {
-	source := []rune(original)
-	target := []rune(strings.Join(strings.Fields(converted), ""))
-	if len(source) != len(target) {
-		return false
-	}
-	for i, char := range target {
-		// 旧 DOC 文字流可留下 ASCII 占位。仅在转换文件明确为勾选框的位置兼容它。
-		if source[i] == char ||
-			char == '□' && strings.ContainsRune("(0£☐\uf030\uf0a3", source[i]) ||
-			char == '☑' && strings.ContainsRune("(R\uf052", source[i]) {
-			continue
-		}
-		return false
-	}
-	return true
 }
 
 // writeParagraphAnchors 用途为保留正文与既有书签，只增加预览所需的标记。

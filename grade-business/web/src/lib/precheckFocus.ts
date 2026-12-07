@@ -18,7 +18,7 @@ export function precheckGapReview(job: Precheck, gapIndex: number) {
     if (!relevant || item.status !== 'insufficient_evidence') return []
     const citations = (item.evidence ?? []).flatMap((evidence, evidenceIndex) =>
       evidence.attachmentId === gap.attachmentId && evidence.fileName === gap.fileName &&
-      evidence.scopeId === gap.scopeId && evidence.wordAnchor?.paragraph ? [{ evidence, evidenceIndex }] : [])
+      evidence.scopeId === gap.scopeId && (evidence.wordAnchor?.paragraph || evidence.pdfAnchor?.page) ? [{ evidence, evidenceIndex }] : [])
     if (!citations.length) return []
     const best = item.key.startsWith('filing_table_') && citations.filter(ref => ref.evidence.wordAnchor?.table).at(-1) ||
       citations.find(ref => ref.evidence.location === gap.location) || citations[0]

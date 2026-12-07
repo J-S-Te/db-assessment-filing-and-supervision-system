@@ -151,7 +151,7 @@ func TestFilingWordPreviewKeepsCitationPositions(t *testing.T) {
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	preview, err := parseFilingWord(bytes.NewReader(file.Bytes()), int64(file.Len()), "备案表.docx", filingPackageForm)
+	preview, err := parseFilingWord(t.Context(), bytes.NewReader(file.Bytes()), int64(file.Len()), "备案表.docx", filingPackageForm)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,14 +182,14 @@ func TestFilingWordPreviewSelectsExactMember(t *testing.T) {
 		filingPackageFixtureMember{"乙/意见.docx", word("乙案出处")},
 	)
 	item := Attachment{FileName: "备案材料.zip", Size: int64(len(archive))}
-	preview, err := filingTextDocuments(bytes.NewReader(archive), item, true, "乙/意见.docx")
+	preview, err := filingTextDocuments(t.Context(), bytes.NewReader(archive), item, true, "乙/意见.docx")
 	if err != nil || len(preview) != 1 || preview[0].Member != "乙/意见.docx" {
 		t.Fatalf("未选中归档成员: %+v, %v", preview, err)
 	}
 	if got := preview[0].Sections[0].Paragraphs[0]; got != "乙案出处" {
 		t.Fatalf("选中了同名的错误附件: %q", got)
 	}
-	_, err = filingTextDocuments(bytes.NewReader(archive), item, true, "意见.docx")
+	_, err = filingTextDocuments(t.Context(), bytes.NewReader(archive), item, true, "意见.docx")
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("仅提供文件名时应返回不存在: %v", err)
 	}
@@ -248,7 +248,7 @@ func TestFilingWordPreviewReads2025Templates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := parseFilingWord(bytes.NewReader(data), int64(len(data)), filepath.Base(fixture.path), fixture.category)
+		result, err := parseFilingWord(t.Context(), bytes.NewReader(data), int64(len(data)), filepath.Base(fixture.path), fixture.category)
 		if err != nil || result.Truncated {
 			t.Fatalf("%s preview: %v", fixture.category, err)
 		}

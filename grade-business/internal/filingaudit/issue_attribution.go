@@ -20,7 +20,9 @@ var (
 // 返回值 违反时返回应归属的规则标识；符合约定时返回空字符串。
 func IssueScopeViolation(issue Issue) string {
 	if resolve := issueScopeResolverFor(issue.RuleID); resolve != nil {
-		return resolve(issue.Message)
+		if actual := resolve(issue.Message); actual != issue.RuleID {
+			return actual
+		}
 	}
 	return ""
 }

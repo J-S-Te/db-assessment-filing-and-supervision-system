@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -89,7 +90,6 @@ type filingVisualTarget struct {
 	index    int
 	location string
 	reason   string
-	legacy   wordtext.EmbeddedPicture
 }
 
 // readFilingEvidence 用途为在原件仍打开时按已分类范围补充本机标签和已批准的视觉区域。
@@ -102,29 +102,38 @@ func readFilingEvidence(ctx context.Context, docs []filingaudit.Document, origin
 	if len(docs) == 0 {
 		return
 	}
+	original, originalSize, converted := wordtext.OriginalWordSource(source, size)
 	restricted := filingEvidenceNeedsAnchors(docs)
 	format := strings.ToLower(filepath.Ext(name))
-	var legacySites [][]filingaudit.LegacyTopologySite
-	if format == ".doc" {
-		legacySites = readLegacyReportTopologies(ctx, docs, source, size, remaining)
-	}
 	for index := range docs {
 		doc := &docs[index]
-		if restricted && (format == ".docx" || format == ".doc") {
-			filingaudit.LimitWordEvidenceToScope(doc.Lines)
+		if restricted && format == ".docx" {
+			if converted {
+				filingaudit.LimitConvertedWordEvidenceToScope(doc.Lines)
+			} else {
+				filingaudit.LimitWordEvidenceToScope(doc.Lines)
+			}
 		}
 		if doc.Kind == "classification_report" && format == ".docx" {
 			doc.LocalTopologyText = readLocalTopologyText(ctx, doc.Lines, source, size, remaining)
+			if converted {
+				doc.VisualGaps = append(doc.VisualGaps, filingaudit.WordTopologyGaps(doc.Lines)...)
+			}
 		}
 	}
 	// 每个回调串行处理同一批准区域，裁切完成后只写回读取时已核实的范围。
 	var target filingVisualTarget
-	model.VisitApprovedVisualImages(ctx, source, size,
+	model.VisitApprovedVisualImages(ctx, original, originalSize,
 		func(ctx context.Context, region filingaudit.VisionRegion) (filingaudit.Image, bool) {
 			if region.DOCParagraph != 0 {
-				target = locateLegacyTopologyTarget(docs, originalLines, format, region.DOCParagraph, legacySites, restricted)
-			} else {
-				target = locateFilingVisualTarget(docs, originalLines, format, region, restricted)
+				target = filingVisualTarget{index: -1,
+					location: fmt.Sprintf("旧版 Word 第 %d 段", region.DOCParagraph),
+					reason:   "旧段号审批待人工复核，请按转换后的 DOCX 图片位置重新审批"}
+				return filingaudit.Image{}, false
+			}
+			target = locateFilingVisualTarget(docs, originalLines, format, region, restricted)
+			if converted && region.WordImageSHA256 == "" {
+				target.reason = "转换图片须按当前位置和图片摘要重新审批"
 			}
 			if target.reason != "" {
 				return filingaudit.Image{}, false
@@ -136,104 +145,6 @@ func readFilingEvidence(ctx context.Context, docs []filingaudit.Document, origin
 			}
 			recordFilingApprovedRegion(docs, target, image, ok)
 		})
-}
-
-// readLegacyReportTopologies 从同一旧版原件读取可验证的正文配图并在本机识别标签。
-// 参数 ctx、docs、source、size、remaining 为任务、各范围、原件内容、大小和本机 OCR 额度。
-// 返回值 每个材料范围按原段号索引的拓扑图位置，可供精确审批匹配使用。
-func readLegacyReportTopologies(ctx context.Context, docs []filingaudit.Document, source io.ReaderAt,
-	size int64, remaining *int,
-) [][]filingaudit.LegacyTopologySite {
-	if !slices.ContainsFunc(docs, func(doc filingaudit.Document) bool {
-		return doc.Kind == "classification_report" && slices.ContainsFunc(doc.Lines, func(line filingaudit.Line) bool {
-			return filingaudit.FilingLegacyTopologyCaption(line.Text)
-		})
-	}) {
-		return nil
-	}
-	_, pictures, err := wordtext.DOCWithPictures(source, size, true)
-	sites := make([][]filingaudit.LegacyTopologySite, len(docs))
-	for index := range docs {
-		doc := &docs[index]
-		if doc.Kind != "classification_report" {
-			continue
-		}
-		sites[index] = filingaudit.FilingLegacyTopologySites(doc.Lines, pictures)
-		for _, site := range sites[index] {
-			if site.Location == "" {
-				reason := "无法确认与此图题对应的正文内嵌拓扑图或图像归属"
-				if err != nil {
-					reason = "旧版 Word 原件图像读取失败，无法确认与此图题对应的拓扑图"
-				}
-				doc.VisualGaps = append(doc.VisualGaps, filingaudit.CoverageGap{Location: site.Caption, Reason: reason})
-				continue
-			}
-			text, failure := readLegacyTopologyLabels(ctx, site.Picture, remaining)
-			doc.LocalTopologyText = append(doc.LocalTopologyText, filingaudit.TopologyText{
-				Location: site.Location, Text: text, Failure: failure,
-			})
-		}
-	}
-	return sites
-}
-
-// readLegacyTopologyLabels 识别旧版正文配图中的文字标签，区分未读、不可解码和工具失败。
-// 参数 ctx、picture、remaining 为任务、原段落的已验证图片和本批 OCR 图片余量。
-// 返回值 可读文字或未读取的明确原因。
-func readLegacyTopologyLabels(ctx context.Context, picture wordtext.EmbeddedPicture, remaining *int) (string, string) {
-	if err := ctx.Err(); err != nil {
-		return "", reportextract.FilingImageTextFailure(err)
-	}
-	if len(picture.Data) == 0 {
-		return "", "旧版 Word 内嵌图像无法解码为本机 OCR 支持的栅格图"
-	}
-	if *remaining <= 0 {
-		return "", "本批拓扑图 OCR 已达到图片数量上限，此图未读取"
-	}
-	*remaining -= 1
-	return readTopologyPixels(ctx, picture.Data)
-}
-
-// locateLegacyTopologyTarget 按原件段号查找审批指定的唯一旧版 Word 拓扑图。
-// 参数 docs、original、format、paragraph、sites、restricted 为各范围、原稿、类型、审批段号和已验证图片归属。
-// 返回值 可读取的原件图像与范围，或归属及原图不可用的原因。
-func locateLegacyTopologyTarget(docs []filingaudit.Document, original []filingaudit.Line, format string,
-	paragraph int, sites [][]filingaudit.LegacyTopologySite, restricted bool,
-) filingVisualTarget {
-	position := fmt.Sprintf("第 %d 段", paragraph)
-	target := filingVisualTarget{index: -1, location: position + " · 旧版内嵌图像"}
-	if format != ".doc" {
-		target.reason = "批准的图像位置与原件格式不匹配"
-		return target
-	}
-	for index, candidates := range sites {
-		for _, site := range candidates {
-			if site.Picture.Paragraph == paragraph && site.Location == target.location {
-				target.index, target.legacy = index, site.Picture
-			}
-		}
-	}
-	if restricted && !uniqueLegacyTopologyScope(docs, original, position) {
-		target.index, target.reason = -1, "旧版内嵌图像的段落无法唯一归属到已确认的原件范围"
-	} else if target.index < 0 {
-		target.reason = "批准的段落缺少与图题唯一对应的旧版 Word 正文内嵌拓扑图"
-	} else if len(target.legacy.Data) == 0 {
-		target.reason = "已定位的原件拓扑图无法解码为受支持的栅格图"
-	}
-	return target
-}
-
-// uniqueLegacyTopologyScope 检查审批段号在完整原件及持有范围内均唯一存在。
-// 参数 docs、original、position 为材料范围、拆分前原文及真实段号。
-// 返回值 原件和已识别范围都仅有一处匹配时为真。
-func uniqueLegacyTopologyScope(docs []filingaudit.Document, original []filingaudit.Line, position string) bool {
-	_, originalCount := filingVisualAnchors(original, "", position)
-	var scopeCount int
-	for _, doc := range docs {
-		_, count := filingVisualAnchors(doc.Lines, "", position)
-		scopeCount += count
-	}
-	return originalCount == 1 && scopeCount == 1
 }
 
 // filingEvidenceNeedsAnchors 用途为区分完整分件和只保留了部分原件的读取范围。
@@ -320,10 +231,7 @@ func readFilingApprovedRegion(ctx context.Context, source io.ReaderAt, size int6
 ) (filingaudit.Image, bool) {
 	var image filingaudit.Image
 	var ok bool
-	if region.DOCParagraph != 0 {
-		image = filingaudit.Image{Topology: true, MIME: target.legacy.MIME, Data: target.legacy.Data}
-		ok = len(image.Data) != 0
-	} else if region.WordImage == "" {
+	if region.WordImage == "" {
 		image, ok = reportextract.FilingPDFPageImage(ctx, io.NewSectionReader(source, 0, size), region.PDFPage)
 	} else {
 		image, ok = filingaudit.FilingWordImage(source, size, region.WordImage)
@@ -331,6 +239,10 @@ func readFilingApprovedRegion(ctx context.Context, source io.ReaderAt, size int6
 	if !ok {
 		target.reason = "已批准的原件图像无法读取、解码或渲染"
 		return image, false
+	}
+	if region.WordImageSHA256 != "" && fmt.Sprintf("%x", sha256.Sum256(image.Data)) != region.WordImageSHA256 {
+		target.reason = "转换图片已变化，需核对并重新审批"
+		return filingaudit.Image{}, false
 	}
 	image.Location = target.location
 	if doc.Kind == "classification_report" && region.RuleID == "assets" {

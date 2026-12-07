@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"slices"
 	"testing"
 
 	"grade-business/internal/wordtext"
@@ -10,7 +11,7 @@ import (
 // 参数 t 提供真实段号、已确认内嵌图片及报告正文的合成输入。
 // 返回值 无。
 func TestLegacyTopologyLinksExplicitFigureReferenceAcrossBlankParagraph(t *testing.T) {
-	const pictureLocation = "第 10 段 · 旧版内嵌图像"
+	const pictureLocation = "第 10 段"
 	for _, test := range []struct {
 		name, caption, within string
 		want                  string
@@ -26,12 +27,11 @@ func TestLegacyTopologyLinksExplicitFigureReferenceAcrossBlankParagraph(t *testi
 				{Location: "第 9 段", Text: test.within},
 				{Location: "第 10 段"},
 			}
-			pictures := []wordtext.EmbeddedPicture{{Paragraph: 10, MIME: "image/png"}}
+			pictures := []wordtext.Picture{{Paragraph: 2, Name: "topology.png", VerifiedImage: true}}
+			attachTopologyPictures(lines, pictures, true)
 			var got string
-			for _, site := range FilingLegacyTopologySites(lines, pictures) {
-				if site.Picture.Paragraph == 10 {
-					got = site.Location
-				}
+			if slices.Contains(lines[2].TopologyImages, "topology.png") {
+				got = lines[2].Location
 			}
 			if got != test.want {
 				t.Fatalf("拓扑图片定位为 %q，期望 %q", got, test.want)
@@ -48,10 +48,37 @@ func TestLegacyTopologyLinksSameParagraphFigureReference(t *testing.T) {
 		{Location: "第 10 段", Text: "系统网络拓扑图如下图所示："},
 		{Location: "第 11 段", Text: "正文详细介绍网络安全边界和设备部署情况。"},
 	}
-	picture := wordtext.EmbeddedPicture{Paragraph: 10, MIME: "image/png"}
-	sites := FilingLegacyTopologySites(lines, []wordtext.EmbeddedPicture{picture})
-	if len(sites) != 1 || sites[0].Caption != "第 10 段" || sites[0].Location != "第 10 段 · 旧版内嵌图像" ||
-		sites[0].Picture.Paragraph != 10 {
-		t.Fatalf("同段落内的明确引语应定位已确认的原件图片：%+v", sites)
+	picture := wordtext.Picture{Paragraph: 0, Name: "topology.png", VerifiedImage: true}
+	attachTopologyPictures(lines, []wordtext.Picture{picture}, true)
+	if len(lines[0].TopologyImages) != 1 || lines[0].TopologyImages[0] != "topology.png" {
+		t.Fatalf("同段的明确图引语应定位真实内嵌图片：%+v", lines)
+	}
+}
+
+// TestWordTopologyCaptionKeepsNativeRecognition 用途 验证 DOCX 原有的标题识别范围。
+// 参数 t 为带自由业务名称的合成原生 DOCX 段落。
+// 返回值 无。
+func TestWordTopologyCaptionKeepsNativeRecognition(t *testing.T) {
+	lines := []Line{{Location: "第 1 段", Text: "某某业务专网拓扑图"}, {Location: "第 2 段"}}
+	pictures := []wordtext.Picture{{Paragraph: 1, Name: "native.png", VerifiedImage: true}}
+	attachTopologyPictures(lines, pictures, false)
+	if !slices.Contains(lines[1].TopologyImages, "native.png") {
+		t.Fatal("原生 DOCX 的业务图题仍应识别为拓扑图")
+	}
+}
+
+// TestConvertedWordTopologyRejectsSharedCaptionPicture 用途 验证同图涉及两个图题时都保留待核。
+// 参数 t 为包含两处明确图题和一张图片的合成转换正文。
+// 返回值 无。
+func TestConvertedWordTopologyRejectsSharedCaptionPicture(t *testing.T) {
+	lines := []Line{
+		{Location: "第 1 段", Text: "图 1 网络拓扑图"},
+		{Location: "第 2 段", WordImages: []string{"shared.png"}},
+		{Location: "第 3 段", Text: "图 2 网络拓扑图"},
+	}
+	pictures := []wordtext.Picture{{Paragraph: 1, Name: "shared.png", VerifiedImage: true}}
+	attachTopologyPictures(lines, pictures, true)
+	if len(lines[1].TopologyImages) != 0 || len(WordTopologyGaps(lines)) != 2 {
+		t.Fatalf("图题归属不唯一时不能关联正文图像：%+v", lines)
 	}
 }

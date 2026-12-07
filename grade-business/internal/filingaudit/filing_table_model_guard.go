@@ -31,7 +31,7 @@ func releaseFilingTableCountsToLocal(item aiItem) aiItem {
 			removed = true
 			continue
 		}
-		remaining, changed := removeFilingWholeTableClaims(finding.Text)
+		remaining, changed := splitLegacyTableReviewMessage(finding.Text)
 		removed = removed || changed
 		if changed && !hasRemainingFilingModelDefect(remaining, nil) &&
 			(finding.Kind == "defect" || finding.Kind == "cross_defect") {
@@ -44,7 +44,7 @@ func releaseFilingTableCountsToLocal(item aiItem) aiItem {
 			findings = append(findings, finding)
 		}
 	}
-	remaining, changed := removeFilingWholeTableClaims(item.Message)
+	remaining, changed := splitLegacyTableReviewMessage(item.Message)
 	if !removed && !changed {
 		return item
 	}
@@ -59,10 +59,10 @@ func releaseFilingTableCountsToLocal(item aiItem) aiItem {
 	return item
 }
 
-// removeFilingWholeTableClaims 用途 去掉整表推断，保留同句中可独立核验的其他栏位。
+// splitLegacyTableReviewMessage 用途 去掉整表推断，保留同句中可独立核验的其他栏位。
 // 参数 message 为模型返回的案语或结构化发现文本。
 // 返回值 去除推断后的句子和是否发生删除。
-func removeFilingWholeTableClaims(message string) ([]string, bool) {
+func splitLegacyTableReviewMessage(message string) ([]string, bool) {
 	var remaining []string
 	removed := false
 	for _, line := range strings.FieldsFunc(message, func(r rune) bool {

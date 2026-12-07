@@ -103,3 +103,27 @@ func legacySymbolsFromText(decoder *xml.Decoder, node xml.StartElement) ([]byte,
 	}
 	return symbols.Bytes(), nil
 }
+
+// checkboxGlyph 用途 把 Word 常用的旧式选择符号还原成普通文本字形。
+// 参数 font 为符号字体名，code 为在该字体中保存的字符码。
+// 返回值 对应的空框或勾选字形，无法确认时为零。
+func checkboxGlyph(font string, code uint16) rune {
+	font = strings.ToLower(font)
+	// 2025 版备案表和既有转换预览中的这两种字形表示空选项。
+	if font == "wingdings 2" && (code == 0x0030 || code == 0xf030) {
+		return '□'
+	}
+	if code >= 0xf020 && code <= 0xf0ff {
+		code -= 0xf000
+	}
+	switch {
+	case font == "wingdings 2" && code == 0xa3, font == "wingdings" && code == 0x6f:
+		return '□'
+	case font == "wingdings 2" && code == 0x52, font == "wingdings" && code == 0xfe:
+		return '☑'
+	case font == "wingdings 2" && code == 0x50, font == "wingdings" && code == 0xfc:
+		return '✓'
+	default:
+		return 0
+	}
+}
