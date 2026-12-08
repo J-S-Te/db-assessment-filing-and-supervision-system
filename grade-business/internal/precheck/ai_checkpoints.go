@@ -38,6 +38,7 @@ type aiExecution struct {
 	attempt                   int
 	// authorized 表示本批次已在发起时确认过外部模型处理。
 	authorized        bool
+	targetImages      bool
 	modelStoreTimings *[modelStoreOperationCount]modelStoreTiming
 	err               error
 }

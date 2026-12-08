@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,8 @@ import (
 
 // DeepSeekConfig 承载可调整的 DeepSeek 预审参数，不含凭据。
 type DeepSeekConfig struct {
+	BaseURL                           string         `json:"-"`
+	VisionModel                       string         `json:"-"`
 	Model                             string         `json:"model"`
 	ReasoningEffort                   string         `json:"reasoning_effort"`
 	DocumentReasoningEffort           string         `json:"document_reasoning_effort"`
@@ -98,7 +101,36 @@ func LoadDeepSeek(path, key string) (*DeepSeek, error) {
 	if strings.ContainsAny(key, "\r\n\x00") {
 		return nil, errors.New("DeepSeek API Key 包含非法字符")
 	}
+	endpoint, err := configuredDeepSeekEndpoint(os.Getenv("DEEPSEEK_BASE_URL"))
+	if err != nil {
+		return nil, err
+	}
+	config.BaseURL = endpoint
+	config.VisionModel = strings.TrimSpace(os.Getenv("DEEPSEEK_VISION_MODEL"))
+	if strings.ContainsAny(config.VisionModel, "\r\n\x00") {
+		return nil, errors.New("DEEPSEEK_VISION_MODEL 包含非法字符")
+	}
 	return newDeepSeek(config.DeepSeekConfig, key), nil
+}
+
+// configuredDeepSeekEndpoint 用途 校验同账号的 OpenAI 兼容端点并补齐 Chat Completions 路径。
+// 参数 base 为空值、HTTPS 基址或完整的 Chat Completions 端点。
+// 返回值 受信部署配置中解析出的请求地址或配置错误。
+func configuredDeepSeekEndpoint(base string) (string, error) {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		return "", nil
+	}
+	endpoint, err := url.Parse(base)
+	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" ||
+		endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		return "", errors.New("DEEPSEEK_BASE_URL 必须为不含凭据、查询参数和片段的 HTTPS 地址")
+	}
+	endpoint.Path = strings.TrimRight(endpoint.Path, "/")
+	if !strings.HasSuffix(endpoint.Path, "/chat/completions") {
+		endpoint.Path += "/chat/completions"
+	}
+	return endpoint.String(), nil
 }
 
 // checkDeepSeekConfigPath 校验部署方显式指定的预审配置文件位置。
@@ -256,7 +288,8 @@ func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	if config.SemanticSectionBundles {
 		prompts += "\x00" + semanticBundlePrompt
 		if d.productionSemantic {
-			prompts += "\x00" + semanticCompactPrompt
+			prompts += "\x00" + semanticCompactPrompt + "\x00" + string(embeddedAuditMatrix) + "\x00" +
+				d.config.BaseURL + "\x00" + d.config.VisionModel
 		}
 	}
 	raw, _ := json.Marshal(reviewProfileInput{Config: config, Rules: rules, Prompts: prompts})

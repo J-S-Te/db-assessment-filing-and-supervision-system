@@ -82,7 +82,42 @@ func readFilingTableInventory(docs []Document, unit Unit) filingTableInventory {
 	inventory.multipleUnits = len(units) > 1
 	inventory.unitKnown = inventory.unitKnown || len(units) == 1
 	inventory.complete = inventory.complete && !blocked && !inventory.multipleUnits
+	assignSubmittedTableThree(&inventory, docs)
 	return inventory
+}
+
+// sameSubmittedFilingObject 用途 以已提交的唯一表二、表三及报告名称和单位认定对象范围。
+// 参数 filing、reportDoc 为不同物理来源的备案表和报告。
+// 返回值 两张物理表能归属于同一实交对象且报告身份一致时为真。
+func sameSubmittedFilingObject(filing, reportDoc Document) bool {
+	if !separateMaterialSources(filing.evidenceAt("", ""), reportDoc.evidenceAt("", "")) ||
+		!semanticSameNamedUnit(filing, reportDoc) {
+		return false
+	}
+	objectTables, gradeTables := filingSubcheckTables(filing, 2), filingSubcheckTables(filing, 3)
+	if len(objectTables) != 1 || len(gradeTables) != 1 ||
+		objectTables[0].table.page >= gradeTables[0].table.page {
+		return false
+	}
+	object := filingBranchObjectAt(filing, objectTables[0])
+	return object.name != "" && gradeTableMatchesObject(filing, gradeTables[0], object)
+}
+
+// assignSubmittedTableThree 用途 用已配对的报告确认同一备案表内未重复标注对象的表三。
+// 参数 inventory 为表格清单，docs 为同批原件。
+// 返回值 无。仍使用表一数量独立核算未提交的表格。
+func assignSubmittedTableThree(inventory *filingTableInventory, docs []Document) {
+	forms, reports := splitFormReports(docs)
+	for i := range inventory.sheets[3] {
+		sheet := &inventory.sheets[3][i]
+		if len(sheet.object.evidence) != 0 {
+			continue
+		}
+		doc := *sheet.doc
+		if paired := semanticPairedReport(doc, forms, reports); sameSubmittedFilingObject(doc, paired) {
+			sheet.object = filingBranchObjectAt(doc, filingSubcheckTables(doc, 2)[0])
+		}
+	}
 }
 
 // filingInventoryBounds 用途 核实清点使用的是可读的正式备案范围和已辨认的物理表。

@@ -432,7 +432,7 @@ func identityNameSubcheck(formDoc, reportDoc Document) AuditSubcheck {
 		Source: "local_rules", Evidence: []Evidence{reportNames[0].source},
 		Text: "待核对定级报告 R14 实填名称",
 	}
-	compareReportConclusionName(&finding, formDoc, reportDoc, comparable(reportNames[0].text))
+	compareReportConclusionName(&finding, formDoc, reportDoc, dateObjectName(reportNames[0].text))
 	switch finding.Kind {
 	case "checked":
 		outcome.Notes = append(outcome.Notes, finding.Text)

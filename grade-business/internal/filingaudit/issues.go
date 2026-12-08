@@ -11,26 +11,28 @@ import (
 
 // Issue 是可逐条定位、确认或驳回的一项审核记录。
 type Issue struct {
-	OccurrenceKey   string                `json:"occurrenceKey,omitempty"`
-	CheckKey        string                `json:"checkKey,omitempty"`
-	FindingType     string                `json:"findingType,omitempty"`
-	Expected        string                `json:"expected,omitempty"`
-	Actual          string                `json:"actual,omitempty"`
-	Wrong           string                `json:"wrong,omitempty"`
-	Correct         string                `json:"correct,omitempty"`
-	TerminalFinding bool                  `json:"terminalFinding,omitempty"`
-	ID              string                `json:"issueId"`
-	RuleID          string                `json:"ruleId,omitempty"`
-	Code            string                `json:"code,omitempty"`
-	Field           string                `json:"field,omitempty"`
-	Subject         string                `json:"subject,omitempty"`
-	Place           string                `json:"place,omitempty"`
-	Kind            string                `json:"kind"`
-	Status          string                `json:"status"`
-	Message         string                `json:"message"`
-	Source          string                `json:"source"`
-	Evidence        []Evidence            `json:"evidence,omitempty"`
-	ReviewLocations []IssueReviewLocation `json:"reviewLocations,omitempty"`
+	PublicationKey   string `json:"publicationKey,omitempty"`
+	publicationScope string
+	OccurrenceKey    string                `json:"occurrenceKey,omitempty"`
+	CheckKey         string                `json:"checkKey,omitempty"`
+	FindingType      string                `json:"findingType,omitempty"`
+	Expected         string                `json:"expected,omitempty"`
+	Actual           string                `json:"actual,omitempty"`
+	Wrong            string                `json:"wrong,omitempty"`
+	Correct          string                `json:"correct,omitempty"`
+	TerminalFinding  bool                  `json:"terminalFinding,omitempty"`
+	ID               string                `json:"issueId"`
+	RuleID           string                `json:"ruleId,omitempty"`
+	Code             string                `json:"code,omitempty"`
+	Field            string                `json:"field,omitempty"`
+	Subject          string                `json:"subject,omitempty"`
+	Place            string                `json:"place,omitempty"`
+	Kind             string                `json:"kind"`
+	Status           string                `json:"status"`
+	Message          string                `json:"message"`
+	Source           string                `json:"source"`
+	Evidence         []Evidence            `json:"evidence,omitempty"`
+	ReviewLocations  []IssueReviewLocation `json:"reviewLocations,omitempty"`
 }
 
 var issueNumber = regexp.MustCompile(`^(?:[0-9]+[、.)．]|[（(][0-9]+[）)])\s*`)
@@ -56,6 +58,9 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 	issues := make([]Issue, 0)
 	seen := make(map[string]Issue)
 	appendIssue := func(issue Issue) {
+		if isGenericSummaryIssue(issue) {
+			return
+		}
 		if unitSelectionNeedsProof(issue) {
 			issue.Kind, issue.Status = "pending", "pending"
 		}
@@ -117,19 +122,40 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 			if topologyGapRepresented(gap, coverage.Gaps, issues) {
 				continue
 			}
-			issue := Issue{Kind: "coverage", Status: "pending", Source: "coverage", Message: gap.Reason}
+			issue := Issue{publicationScope: gap.SubcheckScopeKey, Kind: "coverage", Status: "pending", Source: "coverage", Message: gap.Reason}
 			if gap.SubcheckRuleID != "" && gap.SubcheckKey != "" {
 				issue.RuleID, issue.CheckKey = gap.SubcheckRuleID, gap.SubcheckKey
 				issue.Place = gap.Location
 			}
 			if gap.AttachmentID != "" {
-				issue.Evidence = []Evidence{{AttachmentID: gap.AttachmentID, FileName: gap.FileName,
-					ScopeID: gap.ScopeID, Location: gap.Location, VisualRegionID: gap.visualRegion}}
+				issue.Evidence = []Evidence{coverageGapEvidence(gap, coverage.Subchecks)}
 			}
 			appendIssue(issue)
 		}
 	}
 	return consolidateAuditIssues(issues, nil, true)
+}
+
+// coverageGapEvidence 用途 为覆盖待核复用同一字段和原件位置已保存的导航证据。
+// 参数 gap、subchecks 为已发布的缺口和当批子项回执。
+// 返回值 该处实际摘录与结构坐标，缺少摘录时保留原覆盖范围。
+func coverageGapEvidence(gap CoverageGap, subchecks []AuditSubcheck) Evidence {
+	target := Evidence{AttachmentID: gap.AttachmentID, FileName: gap.FileName,
+		ScopeID: gap.ScopeID, Location: gap.Location, VisualRegionID: gap.visualRegion}
+	if gap.SubcheckScopeKey == "" || target.VisualRegionID != "" || !hasPhysicalReviewLocation(target) {
+		return target
+	}
+	for _, check := range subchecks {
+		if check.RuleID != gap.SubcheckRuleID || check.Key != gap.SubcheckKey || check.ScopeKey != gap.SubcheckScopeKey {
+			continue
+		}
+		for _, ref := range check.Evidence {
+			if ref.materialKey() == target.materialKey() && ref.Location == target.Location && ref.Quote != "" {
+				return ref
+			}
+		}
+	}
+	return target
 }
 
 // validIssueIdentifier 用途 判断问题标识是否为已发布的 64 位十六进制摘要。
@@ -508,7 +534,7 @@ func issuesForCheck(check Result) []Issue {
 			source = "deepseek"
 		}
 		issue := Issue{RuleID: check.RuleID, Code: finding.Code, Field: finding.Field,
-			CheckKey: finding.CheckKey, FindingType: finding.FindingType, Expected: finding.Expected,
+			CheckKey: finding.CheckKey, publicationScope: finding.AuditScope, FindingType: finding.FindingType, Expected: finding.Expected,
 			Actual: finding.Actual, Wrong: finding.Wrong, Correct: finding.Correct,
 			Subject: finding.Subject, Place: finding.Place, Kind: kind, Status: status, Message: finding.Text,
 			Source: source, Evidence: finding.Evidence}

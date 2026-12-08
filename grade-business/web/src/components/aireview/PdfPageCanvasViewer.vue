@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { findFilingPdfQuote } from '../../lib/filingReviewEvidence'
 import { loadPdfModule, pdfAssetRoot, pdfFailureText } from '../../lib/pdfAssets'
 
 const props = defineProps<{
@@ -11,6 +12,8 @@ const props = defineProps<{
   highlight?: [number, number, number, number]
   normalizedHighlight?: [number, number, number, number]
   citationKey?: object
+  quote?: string
+  quotePage?: number
 }>()
 const emit = defineEmits<{
   'update:page': [page: number]
@@ -18,6 +21,7 @@ const emit = defineEmits<{
   'update:scale': [scale: number]
   failed: [message: string, error?: unknown]
   pageRendered: [url: string, page: number, anchor: Element]
+  quoteLocated: [page: number | undefined]
 }>()
 
 const paper = ref<HTMLElement>()
@@ -31,6 +35,10 @@ let renderTask: any
 let frame = 0
 let documentRevision = 0
 let prefetchFrame = 0
+let quoteRevision = 0
+let quoteMatch: Awaited<ReturnType<typeof findFilingPdfQuote>>
+const quoteStatus = ref('')
+const pageText = new Map<number, ReturnType<Parameters<typeof findFilingPdfQuote>[2]>>()
 
 /**
  * 用途 按容器宽度绘制当前物理页，快速翻页时取消上一次绘制。
@@ -71,7 +79,8 @@ async function draw() {
     const sheet = canvasHost.ownerDocument.createElement('div')
     sheet.className = 'ar-canvas-page'
     sheet.append(canvas)
-    const anchor = page === props.page ? drawCitationBox(sheet, viewport) : undefined
+    const anchor = page === props.page ? drawCitationBox(sheet, viewport, quoteMatch?.page === page
+      ? quoteMatch.bbox : undefined) : undefined
     canvasHost.replaceChildren(sheet)
     rendered.value = true
     status.value = ''
@@ -91,20 +100,62 @@ async function draw() {
 }
 
 /**
+ * 用途 在当前 PDF 文本层检索同一引文并翻到命中页。
+ * 参数 无，引用和可能已有的页码来自当前附件。
+ * 返回值 搜索和触发绘制的异步任务，切换原件或引文后丢弃旧结果。
+ */
+async function locateQuote() {
+  const own = ++quoteRevision
+  const document = pdfDocument
+  const quote = props.quote
+  const previous = quoteMatch
+  quoteMatch = undefined
+  quoteStatus.value = ''
+  emit('quoteLocated', undefined)
+  if (!document || !quote) {
+    if (previous) void draw()
+    return
+  }
+  quoteStatus.value = '正在查找引文所在页…'
+  const current = () => own === quoteRevision && pdfDocument === document
+  try {
+    const found = await findFilingPdfQuote(document.numPages, quote, page => {
+      const cached = pageText.get(page)
+      if (cached) return cached
+      const loaded = document.getPage(page).then(async (source: any) =>
+        (await source.getTextContent()).items.filter((item: any) => typeof item.str === 'string'))
+      pageText.set(page, loaded)
+      return loaded
+    }, props.quotePage, current)
+    if (!current()) return
+    quoteMatch = found
+    quoteStatus.value = found ? '' : 'PDF 文字层未能唯一定位该引文。'
+    if (found) {
+      emit('quoteLocated', found.page)
+      if (props.page !== found.page) emit('update:page', found.page)
+      else void draw()
+    } else if (previous) void draw()
+  } catch {
+    if (current()) quoteStatus.value = 'PDF 文字层暂时无法检索。'
+  }
+}
+
+/**
  * 用途 用 SVG 在当前物理页上标出已核验原文。
- * 参数 sheet、viewport 分别为画布容器及对应页的视图坐标系。
+ * 参数 sheet、viewport、textBox 为画布容器、视图坐标系及文本搜索命中的原始页框。
  * 返回值 已插入的矩形元素。不合法的定位不绘制高亮。
  */
 function drawCitationBox(sheet: HTMLElement, viewport: {
   width: number
   height: number
   convertToViewportPoint: (x: number, y: number) => number[]
-}) {
+}, textBox?: [number, number, number, number]) {
+  const original = props.highlight ?? textBox
   const box = props.normalizedHighlight
     ? normalizedBoxPoints(props.normalizedHighlight, viewport)
-    : props.highlight
-      ? [...viewport.convertToViewportPoint(props.highlight[0], props.highlight[1]),
-          ...viewport.convertToViewportPoint(props.highlight[2], props.highlight[3])]
+    : original
+      ? [...viewport.convertToViewportPoint(original[0], original[1]),
+          ...viewport.convertToViewportPoint(original[2], original[3])]
       : undefined
   if (!box || box.length !== 4 || !box.every(Number.isFinite)) return
   const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = box
@@ -156,6 +207,10 @@ function normalizedBoxPoints(box: NonNullable<typeof props.normalizedHighlight>,
 function close() {
   frame += 1
   documentRevision += 1
+  quoteRevision += 1
+  quoteMatch = undefined
+  quoteStatus.value = ''
+  pageText.clear()
   cancelAnimationFrame(prefetchFrame)
   renderTask?.cancel()
   renderTask = undefined
@@ -211,6 +266,7 @@ async function open() {
     total.value = loaded.numPages
     emit('update:total', loaded.numPages)
     if (props.page > loaded.numPages) emit('update:page', loaded.numPages)
+    void locateQuote()
     await draw()
   } catch (error) {
     if (own === documentRevision) {
@@ -247,6 +303,7 @@ function observeResize() {
 watch(() => props.url, () => void open(), { immediate: true })
 watch(() => [props.page, props.zoom, props.rotation, props.highlight, props.normalizedHighlight, props.citationKey],
   () => void draw(), { flush: 'post' })
+watch(() => [props.quote, props.quotePage, props.citationKey], () => void locateQuote(), { flush: 'post' })
 onMounted(() => {
   observeResize()
   if (pdfDocument && !rendered.value) void draw()
@@ -262,6 +319,7 @@ onBeforeUnmount(() => {
   <div class="ar-page-canvas" :class="{ 'ar-page-fill': fill }">
     <p v-if="failure" class="ar-canvas-state" role="alert">{{ failure }}</p>
     <p v-else-if="status" class="ar-canvas-state" :class="{ floating: rendered }" role="status">{{ status }}</p>
+    <p v-if="quoteStatus" class="ar-canvas-state" role="status">{{ quoteStatus }}</p>
     <div ref="paper" class="ar-canvas-paper"></div>
   </div>
 </template>
@@ -271,9 +329,9 @@ onBeforeUnmount(() => {
 .ar-canvas-paper { overflow: auto; min-height: 240px; max-height: calc(100vh - 245px); padding: 4px; box-sizing: border-box; }
 .ar-canvas-paper :deep(.ar-canvas-page) { position: relative; width: max-content; margin-inline: auto; flex: none; }
 .ar-canvas-paper :deep(.ar-pdf-overlay) { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
-.ar-canvas-paper :deep(.ar-pdf-overlay rect) { fill: #ffd87555; stroke: #a65712; stroke-width: 2; vector-effect: non-scaling-stroke;
+.ar-canvas-paper :deep(.ar-pdf-overlay rect) { fill: #fda29b44; stroke: #b42318; stroke-width: 2; vector-effect: non-scaling-stroke;
   animation: pdf-citation-pulse 1.4s ease-out; }
-@keyframes pdf-citation-pulse { 0%, 45% { fill: #ffc665a0; stroke-width: 4; } 100% { fill: #ffd87555; stroke-width: 2; } }
+@keyframes pdf-citation-pulse { 0%, 45% { fill: #fda29b99; stroke-width: 4; } 100% { fill: #fda29b44; stroke-width: 2; } }
 @media (prefers-reduced-motion: reduce) { .ar-canvas-paper :deep(.ar-pdf-overlay rect) { animation: none; } }
 .ar-canvas-paper :deep(canvas) { display: block; margin-inline: auto; background: white; }
 .ar-canvas-state { margin: 0; padding: 10px; color: #526780; }

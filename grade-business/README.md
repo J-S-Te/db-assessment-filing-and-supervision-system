@@ -186,6 +186,9 @@ PDF 文字提取需要应用进程的 `PATH` 包含 Poppler 的 `pdfinfo`、`pdf
 ## 备案详情的 DeepSeek 预审
 
 服务从运行环境的 `DEEPSEEK_API_KEY` 读取密钥，默认使用内置模型参数。如需调整参数，可复制 `config/filing-audit.deepseek.example.json` 为 `config/filing-audit.deepseek.local.json`，或用 `GRADE_BUSINESS_FILING_AI_CONFIG` 指定自定义参数文件的绝对路径。GitHub 测试部署通过同名仓库 Actions Secret 注入密钥。
+同一账号的视觉核验沿用当前 DeepSeek 端点，可通过 `DEEPSEEK_BASE_URL` 指定 HTTPS 兼容基址。视觉型号默认使用主模型，可用 `DEEPSEEK_VISION_MODEL` 覆盖，设为 `off` 关闭完整目标图核验。预审弹窗单独征得本次授权后，后台只发送已定位的定级报告网络拓扑图和备案表表四云平台备案证明；无法读取、缺少双边依据或服务不支持视觉时保留待核。当前批次授权随任务存档。
+
+审核检查点、章节包、适用条件与证据类型由 `internal/filingaudit/audit_matrix.yaml` 登记，启动时校验与 12 项规则及报告目录的覆盖关系。地方子项可以在所属规则内复用已登记的执行方式、适用条件和可选取证说明。
 
 - `semantic_section_bundles` 在管理服务加载有效密钥后默认启用。首次受理或材料换版时，后台先生成同版预提取特征，工作台显示「正在准备审核材料」。特征就绪后自动进入严格审核，重复审核可复用同版特征。同版特征就绪时，提交响应直接携带确定性首版及待核清单，热路径以 1 秒内展示为目标。语义包和终审在后台继续，页面自动刷新。严格通道单案最多并行 5 个语义包，A–E 各包及终审的单请求超时为 75 秒，仍受全局名额和整案调用预算约束。模型不可达、额度耗尽或单包超时时，保留有证据的已核项，未验证项进入人工复核。显式配置为 `false` 可切回兼容审核路径，兼容路径使用下方的通用超时和并发配置。材料预提取超时会结束排队并提示重新提交。
 - `model` 使用 `deepseek-flash`，对应 DeepSeek-V4.1-Flash。

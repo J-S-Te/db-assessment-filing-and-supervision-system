@@ -107,7 +107,7 @@ func verifyReportConclusionName(finding reviewFinding, index map[string]prepared
 	if !ok {
 		return finding, false
 	}
-	names, refs := valuesFor(reportConclusionNames(reportDoc), comparable)
+	names, refs := valuesFor(reportConclusionNames(reportDoc), dateObjectName)
 	formDoc, hasForm := reportNameReviewDocument(form, docs, index)
 	compare := hasForm || finding.Kind == "compare" || finding.Kind == "cross_defect" || strings.Contains(finding.Text, "备案表")
 	finding.Field, finding.Code, finding.Place = reportConclusionNameField, "R14", "R14 结论表"
@@ -164,7 +164,7 @@ func compareReportConclusionName(finding *reviewFinding, formDoc, reportDoc Docu
 	if !known {
 		names = formFields["system"]
 	}
-	left, refs := valuesFor(names, comparable)
+	left, refs := valuesFor(names, dateObjectName)
 	counts, _ := valuesFor(formFields[filingCurrentCount], objectCountValue)
 	reportRef := finding.Evidence[0]
 	formNumber, reportNumber := identityObjectNumber(formDoc), identityObjectNumber(reportDoc)

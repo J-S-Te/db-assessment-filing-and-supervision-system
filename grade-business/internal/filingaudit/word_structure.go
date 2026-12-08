@@ -8,7 +8,7 @@ import (
 )
 
 var wordCertificateLabel = regexp.MustCompile(
-	`^(?:[0-9]{1,2}[\t 　]*)?(云(?:计算)?|大数据)平台(?:的)?备案证明(?:[：:\s　]+|$)`)
+	`^(?:[0-9０-９]{1,2}[.．、\s　]*)?(云(?:计算)?|大数据)平台(?:的)?备案证明(?:[：:（(\s　]+|$)`)
 
 type wordCertificateSlot struct {
 	technology string
@@ -23,6 +23,12 @@ func attachCertificatePictures(lines []Line, pictures []int, structured bool) {
 		return
 	}
 	slots := make(map[int]wordCertificateSlot)
+	tables := make(map[int]int)
+	for _, line := range lines {
+		if line.FormRow != nil && line.Structure != nil {
+			tables[line.Structure.Table] = line.FormRow.Table
+		}
+	}
 	for i, line := range lines {
 		match := wordCertificateLabel.FindStringSubmatch(strings.TrimSpace(line.Text))
 		if match == nil {
@@ -33,7 +39,15 @@ func attachCertificatePictures(lines []Line, pictures []int, structured bool) {
 			technology = "bigdata"
 		}
 		if structured {
-			addStructuredCertificateSlot(lines, slots, i, technology)
+			if line.Structure == nil {
+				continue
+			}
+			switch tables[line.Structure.Table] {
+			case 4:
+				addStructuredCertificateSlot(lines, slots, i, technology, true)
+			case 0:
+				addStructuredCertificateSlot(lines, slots, i, technology, false)
+			}
 		} else {
 			addLegacyCertificateSlot(lines, slots, i, technology)
 		}
@@ -46,22 +60,38 @@ func attachCertificatePictures(lines []Line, pictures []int, structured bool) {
 	}
 }
 
-// addStructuredCertificateSlot 用途 关联标题单元格及同一表格行内紧邻的内容单元格。
-// 参数 lines、slots 为原件段落和证明栏映射，start、technology 为标题位置及其技术类别。
-// 返回值 无，未能核实表格位置或栏位有冲突时不标注图片。
-func addStructuredCertificateSlot(lines []Line, slots map[int]wordCertificateSlot, start int, technology string) {
-	label := lines[start].Structure
+// addStructuredCertificateSlot 用途 关联表四证明题干所在实际行中的所有附图。
+// 参数 lines、slots 为原件段落和证明栏映射，heading、technology、wholeRow 为题干位置、技术类别和是否已确认表四。
+// 返回值 无，缺少题签的旧表仅保留题干及右邻格的保守定位。
+func addStructuredCertificateSlot(lines []Line, slots map[int]wordCertificateSlot,
+	heading int, technology string, wholeRow bool,
+) {
+	label := lines[heading].Structure
 	if label == nil || label.Table == 0 || label.Row == 0 || label.Column == 0 {
 		return
+	}
+	start := heading
+	if wholeRow {
+		for start > 0 && sameWordTableRow(label, lines[start-1].Structure) {
+			start--
+		}
 	}
 	nextColumn := label.Column + max(label.ColumnSpan, 1)
 	for i := start; i < len(lines); i++ {
 		cell := lines[i].Structure
-		if cell == nil || cell.Table != label.Table || cell.Row != label.Row || cell.Column > nextColumn {
+		if !sameWordTableRow(label, cell) || !wholeRow && cell.Column > nextColumn {
 			break
 		}
-		setWordCertificateSlot(slots, i, wordCertificateSlot{technology, lines[start].Location})
+		setWordCertificateSlot(slots, i, wordCertificateSlot{technology, lines[heading].Location})
 	}
+}
+
+// sameWordTableRow 用途 比较两个 Word 段落是否属于同一个实际表格行。
+// 参数 first、second 为两个原件段落的物理结构。
+// 返回值 两处均有真实行列坐标且物理表号和行号相同时为真。
+func sameWordTableRow(first, second *wordLocation) bool {
+	return first != nil && second != nil && first.Table > 0 && first.Row > 0 &&
+		first.Column > 0 && second.Column > 0 && first.Table == second.Table && first.Row == second.Row
 }
 
 // addLegacyCertificateSlot 用途 从旧 Word 证明标题相邻的附件表项定位原件附图。

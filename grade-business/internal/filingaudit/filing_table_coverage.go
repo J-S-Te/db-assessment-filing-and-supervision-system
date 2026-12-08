@@ -295,6 +295,11 @@ func filingTableCoverageCheck(inventory filingTableInventory, number int,
 	observed := len(sheets)
 	complete := inventory.complete && !inventory.unrecognized[number]
 	outcome := evaluation{Failed: slices.Clone(req.issues)}
+	var caption Evidence
+	if number == 6 {
+		caption = filingTableSixCaption(inventory)
+		outcome.addEvidence(caption)
+	}
 	outcome.addEvidence(inventory.cover)
 	outcome.addEvidence(req.refs...)
 	for _, sheet := range sheets {
@@ -327,12 +332,55 @@ func filingTableCoverageCheck(inventory filingTableInventory, number int,
 	if location := filingTableCoverageLocation(inventory, sheets); location != "" {
 		setFieldOccurrence(&check, *inventory.primary, location)
 	}
+	if caption.Location != "" {
+		check.target = caption
+	}
 	if req.exact && req.minimum == 0 && len(outcome.Failed) == 0 && len(check.Evidence) != 0 {
 		check.Status, check.Message = "not_applicable", name+"不适用。"+req.basis
 	} else if len(check.Evidence) == 0 && len(outcome.Manual) != 0 {
 		check.Message = description
 	}
 	return check
+}
+
+// filingTableSixCaption 用途 为表六清点选择主备案原件中的正式标题。
+// 参数 inventory 为本批已定位的备案表及表六格位。
+// 返回值 与已定位表体对应的原件题签；仅发现题签时保留该导航位置。
+func filingTableSixCaption(inventory filingTableInventory) Evidence {
+	doc := inventory.primary
+	captions := filingFormCaptions(doc.Lines)
+	for _, sheet := range inventory.sheets[6] {
+		if sheet.doc != doc {
+			continue
+		}
+		body := slices.IndexFunc(doc.Lines, func(line Line) bool {
+			return line.Location == sheet.group.first
+		})
+		for _, caption := range slices.Backward(captions) {
+			if caption.end >= body {
+				continue
+			}
+			if caption.number == 6 {
+				return anchoredFilingLine(*doc, doc.Lines[caption.end])
+			}
+			break
+		}
+	}
+	for _, caption := range captions {
+		if caption.number == 6 {
+			return anchoredFilingLine(*doc, doc.Lines[caption.end])
+		}
+	}
+	return Evidence{}
+}
+
+// anchoredFilingLine 用途 为真实原件段落保存可点击的结构坐标和摘录。
+// 参数 doc、line 为同份原件及其中的已识别段落。
+// 返回值 供定位使用的真实出处，保留可读段号及已有页框。
+func anchoredFilingLine(doc Document, line Line) Evidence {
+	ref := filingLineEvidence(doc, line, line.Text)
+	ref.WordAnchor, ref.PDFAnchor = originalWordAnchor(line), line.PDFAnchor
+	return ref
 }
 
 // filingTableCoverageLocation 用途 为整表回执在主备案原件内选择可打开的位置。

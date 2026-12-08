@@ -74,7 +74,7 @@ onBeforeUnmount(() => request?.abort())
       这处证据链接已失效，请从当前预审结果重新打开原文。
     </p>
     <FilingMaterialReview :path="path" :revision="revision" :filing-title="record.systemName" :attachments="attachments"
-      :checks="precheck.checks" :source="precheck.job?.checkSource" :coverage="precheck.job?.coverage"
+      :checks="precheck.checks" :source="precheck.job?.checkSource" :coverage="precheck.coverage"
       :focus-evidence="precheckFocusEvidence(precheck.job, route.query.focus)?.evidence"
       :focus-review-range="precheckFocusEvidence(precheck.job, route.query.focus)?.reviewRange"
       :job-id="precheck.job?.status === 'succeeded' ? precheck.job?.id : undefined"

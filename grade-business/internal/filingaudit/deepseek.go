@@ -141,12 +141,13 @@ type aiCitation struct {
 }
 
 type aiItem struct {
-	RuleID   string       `json:"ruleId"`
-	CheckKey string       `json:"checkKey,omitempty"`
-	Status   string       `json:"status"`
-	Message  string       `json:"message"`
-	Evidence []aiCitation `json:"evidence"`
-	Findings []aiFinding  `json:"findings,omitempty"`
+	RuleID   string               `json:"ruleId"`
+	CheckKey string               `json:"checkKey,omitempty"`
+	Status   string               `json:"status"`
+	Message  string               `json:"message"`
+	Evidence []aiCitation         `json:"evidence"`
+	Findings []aiFinding          `json:"findings,omitempty"`
+	Causal   *causalEvidenceSlots `json:"causal,omitempty"`
 }
 
 // newDeepSeek 用途 建立不经代理及重定向向官方端点发送请求的客户端。
@@ -164,7 +165,11 @@ func newDeepSeek(config DeepSeekConfig, key string) *DeepSeek {
 	if config.ReuseStableArtifacts {
 		parseCache = &reviewParseCache{}
 	}
-	return &DeepSeek{config: config, key: key, endpoint: deepSeekEndpoint,
+	endpoint := config.BaseURL
+	if endpoint == "" {
+		endpoint = deepSeekEndpoint
+	}
+	return &DeepSeek{config: config, key: key, endpoint: endpoint,
 		provider:      newProviderAdmissionForCase(config.GlobalModelConcurrency, config.CaseModelConcurrency),
 		parseCache:    parseCache,
 		responseCache: newModelResponseCache(),
@@ -444,7 +449,10 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		request, sentAt = observeModelRequestWrite(request)
 		usage.Trace = modelCallTrace(ctx, body, stage, time.Now())
 		usage.Trace.MaxTokens = requestSettings.MaxTokens
-		usage.Content = captureModelCallRequest(body, d.key)
+		// 整图回执可能包含原图中未能在发送前遮盖的实填信息。
+		if usage.Trace.RuleGroup != targetVisionGroup {
+			usage.Content = captureModelCallRequest(body, d.key)
+		}
 		defer func() {
 			if d.key != "" && strings.Contains(usage.RequestID, d.key) {
 				usage.RequestID = ""

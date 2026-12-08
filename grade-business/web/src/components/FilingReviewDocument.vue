@@ -32,8 +32,6 @@ const loading = computed(() => Boolean(textURL.value) && !textPreview.value?.ite
 const format = ref<'layout' | 'text'>('layout')
 const layoutMember = ref('')
 const layoutFailure = ref(false)
-const layoutUnlocated = ref(false)
-const layoutRequested = ref(false)
 const page = ref(1)
 const pageCount = ref(0)
 const layoutChoices = computed(() => documents.value.filter(document => document.member &&
@@ -41,6 +39,9 @@ const layoutChoices = computed(() => documents.value.filter(document => document
 const originalURL = computed(() => attachmentId.value ? attachmentURL(props.path, attachmentId.value) : '')
 const isPDF = computed(() => /\.pdf$/i.test(member.value ?? props.attachment?.fileName ?? ''))
 const evidencePage = computed(() => isPDF.value ? activeTarget.value?.page : undefined)
+const searchedPage = ref<number>()
+const pdfQuote = computed(() => isPDF.value && !activeTarget.value?.pdfBBox && !activeTarget.value?.pdfNormalizedBBox
+  ? activeTarget.value?.quote : undefined)
 let revealedPDF: WordEvidenceTarget | undefined
 const layoutURL = computed(() => {
   const attachment = props.attachment
@@ -54,12 +55,12 @@ const layoutURL = computed(() => {
   }
   return /\.docx?$/i.test(attachment.fileName) ? originalURL.value + '/text?layout=word&anchors=1' : ''
 })
-const showLayout = computed(() => format.value === 'layout' && Boolean(layoutURL.value) && !layoutFailure.value)
-const activeWordLayout = computed(() => showLayout.value && !isPDF.value ? layoutURL.value : '')
+const showLayout = computed(() => Boolean(layoutURL.value) && (isPDF.value || format.value === 'layout'))
+const activeWordLayout = computed(() => showLayout.value && !isPDF.value && !layoutFailure.value ? layoutURL.value : '')
 const targetDocument = computed(() => documents.value.find(document => document.member === member.value))
 const layoutCitation = computed(() => {
   const target = activeTarget.value
-  return target && (target.paragraph || target.quote || target.pictureName)
+  return target && (target.paragraph || target.quote || target.pictureName || target.wordCell)
     ? { document: targetDocument.value, paragraph: target.paragraph ?? 0, quote: target.quote,
         pictureName: target.pictureName, wordCell: target.wordCell }
     : undefined
@@ -169,17 +170,6 @@ async function revealAnchor() {
 }
 
 /**
- * 用途 在版式无法定位时自动显示已知的文字出处。
- * 参数 url 为渲染完成的原件地址，found 表示是否找到引文。
- * 返回值 无，手动打开原文时保留版式以便浏览。
- */
-function onWordLocated(url: string, found: boolean) {
-  if (url !== activeWordLayout.value) return
-  layoutUnlocated.value = !found
-  if (!found && located.value && !layoutRequested.value) format.value = 'text'
-}
-
-/**
  * 用途 仅在当前 PDF 所需页渲染完毕后滚动至对应框或页。
  * 参数 url、renderedPage、anchor 为实际挂载的原件、物理页及高亮元素。
  * 返回值 DOM 更新后的滚动和定位连接线刷新任务。
@@ -187,21 +177,17 @@ function onWordLocated(url: string, found: boolean) {
 async function onPDFPageRendered(url: string, renderedPage: number, anchor: Element) {
   const citation = activeTarget.value
   if (!citation || citation === revealedPDF || url !== layoutURL.value ||
-    renderedPage !== evidencePage.value || renderedPage !== page.value) return
+    renderedPage !== (searchedPage.value ?? evidencePage.value) || renderedPage !== page.value) return
   await nextTick()
   if (citation !== activeTarget.value || url !== layoutURL.value || renderedPage !== page.value ||
-    renderedPage !== evidencePage.value || !anchor.isConnected) return
+    renderedPage !== (searchedPage.value ?? evidencePage.value) || !anchor.isConnected) return
   revealedPDF = citation
   anchor.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
   emit('geometry')
 }
 
 watch([() => props.path, attachmentId], () => { layoutMember.value = '' })
-watch([() => props.path, attachmentId, () => props.target], () => {
-  format.value = 'layout'
-  layoutRequested.value = false
-}, { immediate: true })
-watch([() => props.target, layoutURL], () => { layoutUnlocated.value = false })
+watch(activeTarget, () => { searchedPage.value = undefined })
 watch(layoutURL, () => {
   page.value = 1
   pageCount.value = 0
@@ -242,13 +228,9 @@ onBeforeUnmount(() => {
     </header>
     <div v-if="layoutURL && supported" class="word-preview-controls" aria-label="材料显示方式">
       <button type="button" class="text-action" :aria-pressed="showLayout"
-        @click="format = 'layout'; layoutFailure = false; layoutRequested = true">原文版式</button>
+        @click="format = 'layout'; layoutFailure = false">原文版式</button>
       <button type="button" class="text-action" :aria-pressed="!showLayout"
         @click="format = 'text'">文字定位</button>
-      <span v-if="!loading && target?.paragraph && layoutUnlocated && !showLayout"
-        class="muted" role="status">{{ located ? '已跳转到文字出处。' : '原文已打开，未能可靠定位该批注。' }}</span>
-      <span v-else-if="showLayout && !loading && target?.paragraph && (!layoutCitation || layoutUnlocated)"
-        class="muted" role="status">原文版式中未能可靠定位此段。</span>
       <select v-if="showLayout && !member && layoutChoices.length > 1" aria-label="预览归档成员"
         :value="layoutMember || layoutChoices[0]?.member"
         @change="layoutMember = ($event.target as HTMLSelectElement).value">
@@ -264,31 +246,32 @@ onBeforeUnmount(() => {
         <span>归档成员 · {{ member }}</span>
         <button type="button" class="text-action" @click="emit('selectAttachment', attachmentId)">查看整个材料包</button>
       </div>
-      <template v-if="showLayout && isPDF">
+      <template v-if="showLayout && isPDF && !layoutFailure">
         <div v-if="pageCount" class="word-preview-pages" aria-label="材料分页">
           <button type="button" class="button neutral small" :disabled="page <= 1" @click="page--">上一页</button>
           <span aria-live="polite">第 {{ page }} / {{ pageCount }} 页</span>
           <button type="button" class="button neutral small" :disabled="page >= pageCount" @click="page++">下一页</button>
         </div>
-        <p v-if="evidencePage && pageCount" class="muted" role="status">
-          {{ evidencePage > pageCount ? '依据所指页码超出当前原件范围，请核对原件。'
+        <p v-if="(searchedPage || evidencePage) && pageCount" class="muted" role="status">
+          {{ (evidencePage ?? 0) > pageCount ? '依据所指页码超出当前原件范围，请核对原件。'
             : target?.reviewRange ? `复核范围位于第 ${evidencePage} 页。`
-              : `依据位于第 ${evidencePage} 页，可结合右侧摘录核对。` }}
+              : `依据位于第 ${searchedPage ?? evidencePage} 页，可结合右侧摘录核对。` }}
         </p>
         <PdfPageCanvasViewer :key="layoutURL" :url="layoutURL" :page="page" :zoom="0" :rotation="0"
           :highlight="evidencePage === page ? activeTarget?.pdfBBox : undefined"
           :normalized-highlight="evidencePage === page ? activeTarget?.pdfNormalizedBBox : undefined"
-          :citation-key="activeTarget" @page-rendered="onPDFPageRendered"
+          :citation-key="activeTarget" :quote="pdfQuote" :quote-page="evidencePage"
+          @quote-located="searchedPage = $event" @page-rendered="onPDFPageRendered"
           @update:page="page = $event" @update:total="pageCount = $event" @failed="layoutFailure = true" />
       </template>
       <div v-for="url in wordLayouts" v-show="url === activeWordLayout" :key="url">
         <FilingWordOriginal :url="url" :active="url === activeWordLayout"
           :citation="url === activeWordLayout ? layoutCitation : undefined"
           :review-at-start="Boolean(target?.reviewRange && !target.paragraph)"
-          @located="onWordLocated(url, $event)" @geometry="emit('geometry')" @failed="onWordFailed(url)" />
+          @geometry="emit('geometry')" @failed="onWordFailed(url)" />
       </div>
-      <p v-if="layoutFailure && format === 'layout'" class="muted" role="status">
-        版式预览暂不可用，{{ supported ? '已切换至文字定位。' : '可下载原件核对。' }}
+      <p v-if="layoutFailure && showLayout" class="muted" role="status">
+        版式预览暂不可用。
         <button type="button" class="text-action" @click="layoutFailure = false">重试版式预览</button>
       </p>
       <template v-if="!showLayout">
@@ -310,13 +293,14 @@ onBeforeUnmount(() => {
             <p v-if="document.message" class="muted">{{ document.message }}</p>
             <p v-if="document.truncated" class="muted">当前展示部分文字，完整内容请查看原件。</p>
             <section v-for="(section, index) in document.sections" :key="index" class="word-section">
-              <h5 :data-review-paragraph="wordParagraphKey(document.member, section.titleParagraph)"
+              <h5 :data-paragraph-index="section.titleParagraph"
+                :data-review-paragraph="wordParagraphKey(document.member, section.titleParagraph)"
                 :class="{ 'citation-linked': isLinked(document, section.titleParagraph) }"
                 :data-review-anchor="isAnchor(document, section.titleParagraph) ? '' : undefined">
                 {{ section.title }}
               </h5>
               <p v-for="(paragraph, number) in section.paragraphs" :key="number"
-                :data-review-paragraph="wordParagraphKey(document.member, section.paragraphNumbers?.[number])"
+                :data-paragraph-index="section.paragraphNumbers?.[number]" :data-review-paragraph="wordParagraphKey(document.member, section.paragraphNumbers?.[number])"
                 :class="{ 'citation-linked': isLinked(document, section.paragraphNumbers?.[number]) }"
                 :data-review-anchor="isAnchor(document, section.paragraphNumbers?.[number]) ? '' : undefined">
                 {{ paragraph }}

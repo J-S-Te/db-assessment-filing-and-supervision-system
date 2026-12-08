@@ -7,7 +7,7 @@ import (
 
 const finalProtectionComparisonField = "form_report_final_level"
 
-// plannedCrossMaterialChecks 用途 按实际对象归属前置日期、姓名和明确最终等级的核对。
+// plannedCrossMaterialChecks 用途 按实际对象归属前置日期、姓名、最终等级和矩阵实勾的核对。
 // 参数 docs 为本轮已解析的原件，包含所有候选主件。
 // 返回值 每个可定位对象独立登记的跨材料回执，配对不明时保留待核。
 func plannedCrossMaterialChecks(docs []Document) []AuditSubcheck {
@@ -23,11 +23,15 @@ func plannedCrossMaterialChecks(docs []Document) []AuditSubcheck {
 			reportDoc = semanticPairedReport(formDoc, forms, reports)
 		}
 		object := dateComparisonObject(formDoc, reportDoc)
+		matrixApplicable := protectionMatrixAlignmentApplicable(formDoc, reportDoc)
 		if object == "" ||
 			!separateMaterialSources(formDoc.evidenceAt("", ""), reportDoc.evidenceAt("", "")) {
 			reportDoc = Document{}
 		}
 		checks = append(checks, crossDateSubchecks(formDoc, reportDoc, multiple)...)
+		if len(reports) != 0 && matrixApplicable {
+			checks = append(checks, plannedProtectionMatrixPairs(formDoc, reportDoc, object)...)
+		}
 		if check, ok := plannedPersonnelContact(formDoc, reportDoc); ok {
 			checks = append(checks, check)
 		}

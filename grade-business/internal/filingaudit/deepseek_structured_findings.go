@@ -247,6 +247,13 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 		finding.Text = objectReviewMessage(finding.Text, crossObjectReviewNote)
 		return finding, true
 	}
+	if kind := checkpointEvidenceKinds[finding.CheckKey]; kind != "" && kind != "causal" &&
+		(finding.Kind == "cross_defect" || finding.Kind == "compare") &&
+		(finding.Expected != "" || finding.Actual != "") &&
+		!typedComparisonEvidence(kind, finding.Expected, finding.Actual, finding.Evidence) {
+		finding.Kind, finding.Text = "pending", "请核对双方原件中可定位的实填值。"
+		return finding, true
+	}
 	if rule == carriedDataRuleID && isCarriedDataPairField(finding.Field) {
 		return verifyCarriedDataPairFinding(finding, index), true
 	}

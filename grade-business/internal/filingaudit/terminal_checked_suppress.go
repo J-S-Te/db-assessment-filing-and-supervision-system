@@ -16,17 +16,14 @@ var (
 
 // suppressCheckedPendingIssues 用途 丢弃已被本地已检查子项证实、却仍以待核发布的重复事项。
 // 参数 issues 为归并后的终审问题，coverage 为同批子项回执。
-// 返回值 不再包含与已检查回执矛盾的事项；明确缺陷与人工意见保持不变。
-// suppressCheckedPendingIssues 用途 丢弃已被本地已检查子项证实、却仍以待核发布的重复事项。
-// 参数 issues 为归并后的终审问题，coverage 为同批子项回执。
 // 返回值 不再包含与已检查回执矛盾的事项；不同对象的待核、明确缺陷与人工意见保持不变。
 func suppressCheckedPendingIssues(issues []Issue, coverage *Coverage) []Issue {
 	if coverage == nil || len(coverage.Subchecks) == 0 {
 		return issues
 	}
-	checked := make(map[string]map[materialKey]bool)
+	checked := make(map[string][]Evidence)
 	for _, subcheck := range coverage.Subchecks {
-		if subcheck.Status != "checked" {
+		if subcheck.Status != "checked" || subcheck.partial {
 			continue
 		}
 		topic := checkedSubcheckTopic(subcheck)
@@ -34,14 +31,7 @@ func suppressCheckedPendingIssues(issues []Issue, coverage *Coverage) []Issue {
 			continue
 		}
 		key := suppressionTopicKey(subcheck.RuleID, topic)
-		if _, exists := checked[key]; !exists {
-			checked[key] = make(map[materialKey]bool)
-		}
-		for _, ref := range subcheck.Evidence {
-			if ref.AttachmentID != "" {
-				checked[key][ref.materialKey()] = true
-			}
-		}
+		checked[key] = append(checked[key], subcheck.Evidence...)
 	}
 	if len(checked) == 0 {
 		return issues
@@ -55,27 +45,15 @@ func suppressCheckedPendingIssues(issues []Issue, coverage *Coverage) []Issue {
 		if topic == "" || !covered {
 			return false
 		}
-		// 已检查回执没有材料身份时维持原抑制口径。
-		if len(refs) == 0 {
-			return true
-		}
-		// 回执有材料身份、待核没有任何材料线索时无法证明同对象，保留待核，宁可重复也不跨对象漏审。
-		if len(issue.Evidence) == 0 {
+		// 有检查点的待核全部由位置字典处理，标题相近不能证明职责一致。
+		if issue.CheckKey != "" || issue.Field != "" {
 			return false
 		}
-		// 只有待核的全部可识别材料都已被同一回执覆盖时才可按重复抑制；
-		// 混入另一对象材料时保留待核，避免把跨对象缺口当作重复事项丢弃。
-		matched := false
-		for _, ref := range issue.Evidence {
-			if ref.AttachmentID == "" {
-				continue
-			}
-			if !refs[ref.materialKey()] {
-				return false
-			}
-			matched = true
+		// 无原件的历史回执只代表同样无原件的旧主题摘要。
+		if len(refs) == 0 {
+			return len(issue.Evidence) == 0
 		}
-		return matched
+		return len(issue.Evidence) != 0 && issueEvidenceMatches(issue.Evidence, refs, false)
 	})
 }
 

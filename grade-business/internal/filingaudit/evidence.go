@@ -20,6 +20,7 @@ type Document struct {
 	ScopeID           string `json:"scopeId,omitempty"`
 	Lines             []Line
 	Images            []Image
+	TargetImages      []Image        `json:"-"`
 	LocalTopologyText []TopologyText `json:"-"`
 	VisualGaps        []CoverageGap  `json:"-"`
 	UnreadableReason  string         `json:",omitempty"`
@@ -245,6 +246,9 @@ func collect(docs []Document) entries {
 		var structured map[string][]value
 		if doc.Kind == form {
 			structured = filingObjectFields(doc)
+			if dates, known := filingStructuredCommissionDates(doc); known {
+				structured["commission_date"] = dates
+			}
 			// 表二 01 的实填名称只在结构化行里，普通段落没有“系统名称”标签。
 			if names, known := filingTableTwoNames(doc); known {
 				structured["system"] = append(structured["system"], names...)

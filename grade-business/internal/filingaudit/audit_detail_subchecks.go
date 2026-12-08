@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,13 +44,18 @@ func planFilingDetailSubchecks(docs []Document) []AuditSubcheck {
 		for _, line := range doc.Lines {
 			texts[line.Location] = line.Text
 		}
+		dataTables := slices.DeleteFunc(slices.Clone(tables), func(group filingSubcheckRows) bool {
+			return group.table.number != 6
+		})
 		for _, group := range tables {
-			plan = append(plan, planDetailTableSubchecks(doc, group, texts)...)
+			fields := planDetailTableSubchecks(doc, group, texts)
 			if group.table.number == 2 {
-				plan = append(plan, planNetworkFilingConditions(doc, group)...)
+				fields = append(fields, planNetworkFilingConditions(doc, group)...)
 			} else {
-				plan = append(plan, planDataFilingConditions(doc, group)...)
+				fields = append(fields, planDataFilingConditions(doc, group)...)
+				labelDetailDataTable(doc, dataTables, group, fields)
 			}
+			plan = append(plan, fields...)
 		}
 		var captions evaluation
 		captions.Evidence = checkFilingDataCaptions(doc, &captions)
@@ -59,6 +65,41 @@ func planFilingDetailSubchecks(docs []Document) []AuditSubcheck {
 		}
 	}
 	return plan
+}
+
+// labelDetailDataTable 用途 在多张表六中显示当前实填字段所属的题签编号。
+// 参数 doc 为原件，tables、group 为整组表六和当前物理表，fields 为本表独立回执。
+// 返回值 无。题签页码缺失时以案件内第几张表表示物理顺序。
+func labelDetailDataTable(doc Document, tables []filingSubcheckRows, group filingSubcheckRows, fields []AuditSubcheck) {
+	if len(tables) < 2 {
+		return
+	}
+	ordinal := slices.IndexFunc(tables, func(table filingSubcheckRows) bool { return table.table == group.table }) + 1
+	first := slices.IndexFunc(doc.Lines, func(line Line) bool { return line.Location == group.first })
+	label := fmt.Sprintf("[表六 第%d张] ", ordinal)
+	captions := filingFormCaptions(doc.Lines)
+	for i := len(captions) - 1; i >= 0; i-- {
+		caption := captions[i]
+		if caption.end >= first {
+			continue
+		}
+		if caption.number == 6 && (ordinal == 1 ||
+			!slices.ContainsFunc(doc.Lines[caption.end+1:first], func(line Line) bool {
+				return line.Location == tables[ordinal-2].first
+			})) {
+			parts := filingCaptionPage.FindStringSubmatch(fieldText(caption.text))
+			if len(parts) == 3 && parts[1] != "" && parts[2] != "" {
+				label = "[表六 " + parts[1] + "/" + parts[2] + "] "
+			}
+		}
+		break
+	}
+	for i := range fields {
+		fields[i].Title = label + fields[i].Title
+		if fields[i].finding.Text != "" {
+			fields[i].finding.Text = label + fields[i].finding.Text
+		}
+	}
 }
 
 // planLegacyFilingServiceSubchecks 用途 为文字层可定位的旧版表二登记两项填写回执。

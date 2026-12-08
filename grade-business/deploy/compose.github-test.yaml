@@ -26,6 +26,8 @@ services:
       GRADE_BUSINESS_AUTH_TRUSTED_PROXY: 127.0.0.1
       GRADE_BUSINESS_RUN_MIGRATIONS: "false"
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-}
+      DEEPSEEK_VISION_MODEL: ${DEEPSEEK_VISION_MODEL:-}
       GRADE_BUSINESS_DSN: postgres://grade_business:${GRADE_TEST_DB_PASSWORD}@127.0.0.1:15446/grade_business?sslmode=disable
     cap_drop:
       - ALL

@@ -232,7 +232,7 @@ func checkCumulativeObjectCount(out *evaluation, current, total []string) {
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateSystemInformation(out *evaluation, in auditInput) {
-	out.compare("系统名称", true, comparable, in.entries[form]["system"], in.entries[report]["system"])
+	out.compare("系统名称", true, dateObjectName, in.entries[form]["system"], in.entries[report]["system"])
 	for _, doc := range in.docs {
 		if doc.Kind != report {
 			continue
@@ -385,12 +385,17 @@ func evaluateResponsiblePerson(out *evaluation, in auditInput) {
 	evaluateResponsibilityContact(out, in.docs)
 }
 
-// evaluateLevels 核对两份材料的三项保护等级以及报告中的受侵害客体说明。
+// evaluateLevels 用途 核对两份材料的保护等级、报告矩阵选中格及备案表实际勾选。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateLevels(out *evaluation, in auditInput) {
 	formGrades, reportGrades := make(map[string][]value), make(map[string][]value)
 	var forms, reports []Document
+	for _, defect := range carriedFinalGradeFindings(in.docs) {
+		out.Failed = append(out.Failed, defect.Text)
+		out.findings = append(out.findings, defect)
+		out.addEvidence(defect.Evidence...)
+	}
 	for _, doc := range in.docs {
 		switch doc.Kind {
 		case form:
@@ -405,9 +410,21 @@ func evaluateLevels(out *evaluation, in auditInput) {
 			}
 		}
 	}
-	comparablePair := len(forms) == 1 && len(reports) == 1 &&
-		sameDateComparisonObject(forms[0], reports[0]) &&
-		separateMaterialSources(forms[0].evidenceAt("", ""), reports[0].evidenceAt("", ""))
+	var object string
+	if len(forms) == 1 && len(reports) == 1 &&
+		separateMaterialSources(forms[0].evidenceAt("", ""), reports[0].evidenceAt("", "")) {
+		object = dateComparisonObject(forms[0], reports[0])
+		if protectionMatrixAlignmentApplicable(forms[0], reports[0]) {
+			for _, outcome := range protectionMatrixPairOutcomes(forms[0], reports[0], object) {
+				out.addEvidence(outcome.Evidence...)
+				out.Failed = append(out.Failed, outcome.Failed...)
+				out.Manual = append(out.Manual, outcome.Manual...)
+				out.Notes = append(out.Notes, outcome.Notes...)
+				out.findings = append(out.findings, outcome.findings...)
+			}
+		}
+	}
+	comparablePair := object != ""
 	if !comparablePair && len(forms) > 0 && len(reports) > 0 {
 		out.Manual = append(out.Manual, "请按同一定级对象配对备案表与定级报告后核对各项等级")
 	}
@@ -448,10 +465,15 @@ func evaluateAssets(out *evaluation, in auditInput) {
 	out.Manual = append(out.Manual, "请核对网络拓扑图与同对象的网络拓扑描述中的资产名称和数量")
 }
 
-// evaluateCarriedData 用途 对齐数据类型并分别核对表六外部单位流转与外部处理者交互。
+// evaluateCarriedData 用途 对照实填数据级别与类型，并分别核对表六单位间流转及处理者交互。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateCarriedData(out *evaluation, in auditInput) {
+	for _, defect := range localCarriedGradeConflicts(in.docs) {
+		out.Failed = append(out.Failed, defect.Text)
+		out.findings = append(out.findings, defect)
+		out.addEvidence(defect.Evidence...)
+	}
 	a, b := in.entries[report], in.entries[form]
 	out.require("定级报告承载数据", a["data"])
 	var formDetails []map[string][]value

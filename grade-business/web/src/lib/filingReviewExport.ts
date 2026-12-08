@@ -4,9 +4,9 @@ import {
   filingRuleCheckLabels, filingRuleExecutionLabels, filingRuleReviewLabels, formatTime,
 } from './domain.ts'
 import type {
-  FilingAuditCoverage, FilingAuditIssue, FilingRuleEvidence, FilingRuleReview,
+  FilingAuditCoverage, FilingAuditIssue, FilingAuditSubcheck, FilingRuleEvidence, FilingRuleReview,
 } from './domain.ts'
-import { issueReviewCitations, sameFilingCitationPosition } from './filingReviewEvidence.ts'
+import { filingReviewRuleId, hasPhysicalFilingLocation, issueReviewCitations, sameFilingCitationPosition } from './filingReviewEvidence.ts'
 import type { reviewRows } from './filingReviewEvidence.ts'
 
 type ExportRow = ReturnType<typeof reviewRows>[number]
@@ -17,12 +17,176 @@ type ExportContext = {
   source?: 'deepseek' | 'local_rules'
   legacyReview?: FilingRuleReview
   coverage?: FilingAuditCoverage
+  compact?: boolean
 }
 
 const header = [
   '备案对象', '批注范围', '材料版本', '审核项', '记录类型', '状态', '来源',
   '批注内容', '原件出处', '人工结论', '人工备注', '审核人', '审核时间',
 ]
+
+type ReviewAttention = {
+  ruleId?: string
+  kind: 'receipt' | 'pending' | 'gap'
+  label?: string
+  message: string
+  status?: FilingAuditSubcheck['status']
+  evidence: FilingRuleEvidence[]
+}
+
+type PassedEntry = { label: string; details: Set<string>; evidence: FilingRuleEvidence[] }
+
+/**
+ * 用途 从同一批结果整理供审阅卡片和 CSV 共用的通过、问题及待核记录。
+ * 参数 rows、unassigned、coverage 为当前范围的规则、独立问题及原子回执。
+ * compact 为整批结果的展示口径，缩小附件范围时沿用。
+ * 返回值 按业务规则归属并保留同一回执原件依据的展示数据。
+ */
+export function filingReviewPublication<Row extends ExportRow>(rows: readonly Row[], unassigned: readonly FilingAuditIssue[],
+  coverage?: FilingAuditCoverage,
+  compact = Boolean(coverage?.subchecks?.some(item => item.key.startsWith('core_')) ||
+    coverage?.gaps?.some(gap => gap.subcheckKey && gap.subcheckScopeKey)),
+) {
+  const titles = new Map(coverage?.ruleExecutions?.map(rule => [rule.ruleId, rule.title]))
+  for (const { item } of rows) titles.set(item.ruleId, item.title)
+  const allIssues = mergeExportIssues([...rows.flatMap(row => row.issues), ...unassigned])
+  const { subchecks, gaps, issues, locationOf } = settleFilingReviewCheckpoints(
+    coverage?.subchecks ?? [], coverage?.gaps ?? [], allIssues,
+  )
+  const passed = subchecks.filter(item => item.status === 'checked')
+  const visibleIssues = issues.filter(issue => issue.review || issue.source !== 'coverage' ||
+    !gaps.some(gap => locationOf(gap) === locationOf(issue) && locationOf(gap) || matchesGapIssue(gap, issue)))
+  const attention: ReviewAttention[] = []
+  const additionalEvidence = new Map<FilingAuditIssue, FilingRuleEvidence[]>()
+  const ruleTitle = (ruleId?: string) => titles.get(ruleId ?? '') ??
+    (ruleId === 'carried_data' ? '承载数据准确性' : '未归属到具体规则的事项')
+
+  for (const item of subchecks) {
+    if (compact && item.status === 'checked') continue
+    const ruleId = filingReviewRuleId(item.ruleId, item.key)
+    const location = locationOf(item)
+    const located = visibleIssues.filter(issue => location && locationOf(issue) === location)
+    const owner = item.status === 'issue_found' ? confirmedReceiptOwner(item, located, visibleIssues, location) :
+      located.find(issue => item.message && equalNote(issue.message, item.message)) ?? located[0] ??
+      visibleIssues.find(issue => !issueCheckpointId(issue) && issue.ruleId === ruleId && !!item.message &&
+        equalNote(issue.message, item.message) && Boolean(item.evidence?.length) &&
+        sameEvidenceRange(issue.evidence, item.evidence))
+    if (owner) {
+      const refs = additionalEvidence.get(owner) ?? [...(owner.evidence ?? [])]
+      for (const ref of item.evidence ?? []) {
+        if (!refs.some(existing => samePublicationEvidence(existing, ref) && existing.quote === ref.quote)) refs.push(ref)
+      }
+      additionalEvidence.set(owner, refs)
+      continue
+    }
+    const label = auditCheckpointLabel(item.key, item.title)
+    if (!compact || item.status === 'issue_found' || item.status === 'not_applicable') {
+      attention.push({ ruleId, kind: 'receipt', label, message: localizeAuditCheckpointText(item.message ?? ''),
+        status: item.status, evidence: item.evidence ?? [] })
+      continue
+    }
+    const gap = gaps.find(entry => location && locationOf(entry) === location ||
+      !location && entry.subcheckRuleId === item.ruleId && entry.subcheckKey === item.key &&
+      !!entry.subcheckScopeKey && entry.subcheckScopeKey === item.scopeKey &&
+      !item.evidence?.some(ref => ref.attachmentId !== entry.attachmentId))
+    if (gap && visibleIssues.some(issue => matchesGapIssue(gap, issue))) continue
+    attention.push({ ruleId, kind: 'pending', label,
+      message: localizeAuditCheckpointText(gap?.reason ?? item.message ?? '未完成'), status: item.status,
+      evidence: item.evidence?.length ? item.evidence : gapEvidence(gap) })
+  }
+  for (const gap of gaps) {
+    const location = locationOf(gap)
+    const represented = subchecks.some(item => location && locationOf(item) === location ||
+      !location && item.ruleId === gap.subcheckRuleId && item.key === gap.subcheckKey &&
+      !!gap.subcheckScopeKey && gap.subcheckScopeKey === item.scopeKey &&
+      !item.evidence?.some(ref => ref.attachmentId !== gap.attachmentId))
+    if (represented || visibleIssues.some(issue => location && locationOf(issue) === location ||
+      matchesGapIssue(gap, issue))) continue
+    attention.push({ ruleId: filingReviewRuleId(gap.subcheckRuleId, gap.subcheckKey),
+      kind: compact ? 'pending' : 'gap', label: compact && gap.subcheckKey ? auditCheckpointLabel(gap.subcheckKey) : undefined,
+      message: localizeAuditCheckpointText(gap.reason), evidence: gapEvidence(gap) })
+  }
+  const tableSixNotes = [
+    ...issues.filter(issue => (issue.checkKey || issue.field) === 'filing_table_6_count').map(issue => issue.message),
+    ...subchecks.filter(item => item.key === 'filing_table_6_count').map(item => item.message ?? ''),
+    ...gaps.filter(gap => gap.subcheckKey === 'filing_table_6_count').map(gap => gap.reason),
+  ].map(ruleSummaryLineKey).filter(Boolean)
+  const summaries = new Map<string, { message: string; show: boolean }>()
+  for (const { item, check } of rows) {
+    const represented = passed.filter(subcheck => filingReviewRuleId(subcheck.ruleId, subcheck.key) === item.ruleId)
+      .map(subcheck => ruleSummaryLineKey(subcheck.message ?? '')).filter(Boolean)
+    if (item.ruleId === 'object_number') represented.push(...tableSixNotes)
+    const message = filingRuleSummaryText(check?.message ?? '', represented, check?.status === 'manual')
+    const detail = visibleIssues.some(issue => filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) === item.ruleId) ||
+      attention.some(entry => entry.ruleId === item.ruleId && entry.status !== 'checked')
+    const savedLegacySummary = !compact && check?.status !== 'manual' && hasSavedFilingRuleReview(item.review)
+    const show = Boolean(check && message && (check.status === 'pass' ? !compact : !detail || savedLegacySummary))
+    summaries.set(item.ruleId, { message, show })
+  }
+  const passedGroups = filingReviewPassedGroups(rows, passed, ruleTitle)
+  const publishedIssues = visibleIssues.map(issue => {
+    const evidence = additionalEvidence.get(issue)
+    return evidence ? { ...issue, evidence } : issue
+  })
+  const cards = filingReviewCards(rows, publishedIssues, attention, summaries, passedGroups, ruleTitle)
+  return { compact, visibleIssues: publishedIssues, attention, titles, ruleTitle, summaries, passedGroups, cards }
+}
+
+/**
+ * 用途 用已发布的逐条问题和待核回执补全大类卡片，并识别已收入通过汇总的空卡。
+ * 参数 rows、issues、attention 为当前范围的规则与已发布事项，summaries、passedGroups、title 为规则摘要、通过汇总及标题查询。
+ * 返回值 带分组、处理优先级和原件引用的卡片。历史事项可以独立显示。
+ */
+function filingReviewCards<Row extends ExportRow>(rows: readonly Row[], issues: readonly FilingAuditIssue[],
+  attention: readonly ReviewAttention[], summaries: ReadonlyMap<string, { show: boolean; message: string }>,
+  passedGroups: readonly { ruleId: string }[], title: (ruleId?: string) => string,
+) {
+  const rowsByRule = new Map(rows.map(row => [row.item.ruleId, row]))
+  const pending = attention.filter(entry => entry.status !== 'checked')
+  const issueRuleIds = issues.map(issue => filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field))
+  const passed = new Set(passedGroups.map(group => group.ruleId))
+  const ruleIds = new Set([...rowsByRule.keys(), ...issueRuleIds, ...pending.map(entry => entry.ruleId)])
+  return [...ruleIds].flatMap(ruleId => {
+    const row = ruleId === undefined ? undefined : rowsByRule.get(ruleId)
+    const ruleIssues = issues.filter((_, index) => issueRuleIds[index] === ruleId)
+    const ruleAttention = pending.filter(entry => entry.ruleId === ruleId)
+    const summary = ruleId === undefined ? undefined : summaries.get(ruleId)
+    const check = row?.check
+    const substantiveReview = hasSavedFilingRuleReview(row?.item.review)
+    const hasPassed = passed.has(ruleId ?? '')
+    const topologyWork = check?.topologyComparisons?.some(comparison => comparison.status !== 'matched')
+    const actionableReceipt = ruleAttention.some(entry => entry.status !== 'not_applicable')
+    const hasNoWork = !substantiveReview && !ruleIssues.length && !actionableReceipt && !topologyWork
+    const notApplicableOnly = hasNoWork && !hasPassed &&
+      (check?.status === 'not_applicable' || !check && ruleAttention.length > 0)
+    const emptySummary = check && !summary?.message
+    if (emptySummary && !notApplicableOnly && !substantiveReview && !ruleIssues.length &&
+      !ruleAttention.length && !hasPassed && !check.topologyComparisons?.length) return []
+    const passedOnly = Boolean(row && (hasPassed || emptySummary) && hasNoWork && !notApplicableOnly && !summary?.show)
+    const priority = filingReviewCardPriority(row, ruleIssues, ruleAttention, Boolean(summary?.show))
+    return [{ ruleId, title: title(ruleId), row, issues: ruleIssues, attention: ruleAttention,
+      passedOnly, notApplicableOnly, priority }]
+  })
+}
+
+/**
+ * 用途 决定工作台优先处理明确缺陷、待核事项或其他人工记录的次序。
+ * 参数 row 为原规则及已保存意见，issues、attention 为公开事项，hasSummary 表示规则结论可见。
+ * 返回值 从 0 开始的展示优先级，数值越小越优先。
+ */
+function filingReviewCardPriority(row: ExportRow | undefined, issues: readonly FilingAuditIssue[],
+  attention: readonly ReviewAttention[], hasSummary: boolean,
+) {
+  const check = row?.check
+  if (row?.item.review?.status === 'fail' || hasSummary && check?.status === 'fail' ||
+    issues.some(issue => issue.review ? issue.review.decision === 'confirmed' : issue.status === 'confirmed') ||
+    attention.some(entry => entry.status === 'issue_found') ||
+    check?.topologyComparisons?.some(comparison => comparison.status === 'different')) return 0
+  if (hasSummary && check?.status === 'manual' || issues.some(issue => !issue.review && issue.status === 'pending') ||
+    attention.some(entry => entry.status !== 'not_applicable') ||
+    check?.topologyComparisons?.some(comparison => comparison.status === 'pending')) return 1
+  return 2
+}
 
 /**
  * 用途 将当前可见的审核结论和已保存意见整理为可下载的 CSV。
@@ -34,88 +198,42 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
 ) {
   const records: string[][] = []
   const ruleSource = context.source === 'deepseek' ? 'AI 规则级预审' : '规则预审'
-  const titles = new Map(rows.map(({ item }) => [item.ruleId, item.title]))
-  const subchecks = context.coverage?.subchecks ?? []
-  const gaps = context.coverage?.gaps ?? []
-  const compact = subchecks.some(item => item.key.startsWith('core_')) ||
-    gaps.some(gap => gap.subcheckKey && gap.subcheckScopeKey)
-  const passed = subchecks.filter(item => item.status === 'checked')
-  const issues = mergeExportIssues([...rows.flatMap(row => row.issues), ...unassigned]).filter(issue =>
-    issue.review || !matchesDateSubcheck(issue, subchecks) &&
-      (issue.source !== 'summary' || !passed.some(item =>
-        item.ruleId === issue.ruleId && item.message && equalNote(item.message, issue.message))))
-  const visibleIssues = issues.filter(issue => issue.review || issue.source !== 'coverage' ||
-    !gaps.some(gap => matchesGapIssue(gap, issue)))
-  const ruleTitle = (ruleId?: string) => titles.get(ruleId ?? '') ??
-    (ruleId === 'carried_data' ? '承载数据准确性' : '未归属到具体规则的事项')
-  const pending = new Map<string, { title: string; notes: Map<string, Set<string>>; anchors: Set<string> }>()
-  const needReview = (ruleId: string | undefined, message: string, anchor: string, label?: string) => {
-    const title = ruleTitle(ruleId)
-    message = localizeAuditCheckpointText(message)
-    const key = ruleId ?? ''
-    const entry = pending.get(key) ?? { title, notes: new Map(), anchors: new Set() }
-    const labels = entry.notes.get(message) ?? new Set<string>()
-    if (label) labels.add(label)
-    entry.notes.set(message, labels)
-    if (anchor) entry.anchors.add(anchor)
-    pending.set(key, entry)
-  }
-
+  const model = filingReviewPublication(rows, unassigned, context.coverage, context.compact)
+  const { compact, visibleIssues, titles, ruleTitle } = model
   for (const { item, check, citations } of rows) {
-    const detail = visibleIssues.some(issue => exportRuleId(issue.ruleId, issue.checkKey || issue.field) === item.ruleId) ||
-      subchecks.some(subcheck => exportRuleId(subcheck.ruleId, subcheck.key) === item.ruleId && subcheck.status !== 'checked') ||
-      gaps.some(gap => exportRuleId(gap.subcheckRuleId, gap.subcheckKey) === item.ruleId)
-    if (item.review || check && (check.status === 'pass' ? !compact : !detail)) {
+    const summary = model.summaries.get(item.ruleId)
+    const saved = hasSavedFilingRuleReview(item.review) ? item.review : undefined
+    const showSummary = Boolean(check && summary?.show)
+    if (showSummary || saved) {
       records.push([
-        item.title, '规则结论', check ? filingRuleCheckLabels[check.status] : '',
-        check ? ruleSource : '',
-        detail && compact ? '' : localizeAuditCheckpointText(check?.message ?? ''),
-        citations.map(formatCitation).join('\n'), ...savedRuleReview(item.review),
+        item.title, '规则结论', showSummary && check ? filingRuleCheckLabels[check.status] : '',
+        showSummary ? ruleSource : '', showSummary ? (summary?.message ?? '') : '',
+        showSummary ? citations.map(formatCitation).join('\n') : '', ...savedRuleReview(saved),
       ])
     }
   }
-  if (compact) records.push(...passedCategoryRecords(rows, passed, ruleTitle))
-  for (const issue of visibleIssues) records.push(issueCells(ruleTitle(exportRuleId(issue.ruleId, issue.checkKey || issue.field)), issue))
+  if (compact) {
+    for (const group of model.passedGroups) {
+      const notes = group.entries.map(entry => [entry.label, ...entry.details].join(' · '))
+      const anchors = new Set(group.entries.flatMap(entry => entry.evidence.map(evidence => formatCitation({ evidence }))))
+      records.push([group.title, '已通过汇总', '已通过', '原件核验',
+        notes.join('\n'), [...anchors].filter(Boolean).join('\n'), '', '', '', ''])
+    }
+  }
+  for (const issue of visibleIssues) records.push(issueCells(ruleTitle(filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field)), issue))
 
-  for (const subcheck of subchecks) {
-    if (compact && subcheck.status === 'checked') continue
-    const sameIssue = visibleIssues.some(issue => issue.ruleId === subcheck.ruleId &&
-      (!issue.checkKey || issue.checkKey === subcheck.key) && !!subcheck.message &&
-      equalNote(issue.message, subcheck.message) && sameEvidenceRange(issue.evidence, subcheck.evidence))
-    if (sameIssue) continue
-    if (!compact || subcheck.status === 'issue_found' || subcheck.status === 'not_applicable') {
-      const category = exportRuleId(subcheck.ruleId, subcheck.key)
-      const title = titles.get(category ?? '') ?? (category === 'carried_data'
-        ? '承载数据准确性' : auditCheckpointLabel(subcheck.key, subcheck.title))
-      records.push([title, '子项回执', filingRuleExecutionLabels[subcheck.status], '本地核验',
-        [auditCheckpointLabel(subcheck.key, subcheck.title), subcheck.message && localizeAuditCheckpointText(subcheck.message)].filter(Boolean).join(' · '),
-        (subcheck.evidence ?? []).map(evidence => formatCitation({ evidence })).join('\n'), '', '', '', ''])
-      continue
-    }
-    const gap = gaps.find(item => item.subcheckRuleId === subcheck.ruleId && item.subcheckKey === subcheck.key &&
-      (item.subcheckScopeKey ?? '') === (subcheck.scopeKey ?? ''))
-    const message = gap?.reason ?? subcheck.message ?? '未完成'
-    const anchor = (subcheck.evidence ?? []).map(evidence => formatCitation({ evidence })).join('\n')
-    if (!gap || !visibleIssues.some(issue => matchesGapIssue(gap, issue))) {
-      needReview(exportRuleId(subcheck.ruleId, subcheck.key), message, anchor || (gap ? gapAnchor(gap) : ''), auditCheckpointLabel(subcheck.key, subcheck.title))
-    }
-  }
-  for (const gap of gaps) {
-    const represented = subchecks.some(item => item.ruleId === gap.subcheckRuleId && item.key === gap.subcheckKey &&
-      (gap.subcheckScopeKey ?? '') === (item.scopeKey ?? ''))
-    if (represented || visibleIssues.some(issue => matchesGapIssue(gap, issue))) continue
-    if (compact) {
-      needReview(exportRuleId(gap.subcheckRuleId, gap.subcheckKey), gap.reason, gapAnchor(gap), gap.subcheckKey && auditCheckpointLabel(gap.subcheckKey))
+  for (const entry of model.attention) {
+    const anchor = entry.evidence.map(evidence => formatCitation({ evidence })).join('\n')
+    const note = [entry.label, entry.message].filter(Boolean).join(' · ')
+    if (entry.kind === 'receipt') {
+      records.push([titles.get(entry.ruleId ?? '') ?? (entry.ruleId === 'carried_data' ? ruleTitle(entry.ruleId) : entry.label ?? ''),
+        '子项回执', entry.status ? filingRuleExecutionLabels[entry.status] : '', '本地核验',
+        note, anchor, '', '', '', ''])
+    } else if (entry.kind === 'gap') {
+      records.push([ruleTitle(entry.ruleId), '覆盖缺口', '未完成', '覆盖缺口', entry.message, anchor, '', '', '', ''])
     } else {
-      records.push([ruleTitle(exportRuleId(gap.subcheckRuleId, gap.subcheckKey)), '覆盖缺口', '未完成', '覆盖缺口',
-        localizeAuditCheckpointText(gap.reason), gapAnchor(gap), '', '', '', ''])
+      records.push([ruleTitle(entry.ruleId), '待核事项', '待核实', '覆盖回执', note, anchor, '', '', '', ''])
     }
-  }
-  for (const entry of pending.values()) {
-    const notes = [...entry.notes].map(([message, labels]) =>
-      labels.size ? [...labels].join('、') + ' · ' + message : message)
-    records.push([entry.title, '待核事项', '待核实', '覆盖回执',
-      notes.join('\n'), [...entry.anchors].join('\n'), '', '', '', ''])
   }
   if (context.legacyReview) {
     records.push(['系统信息和单位信息', '历史人工审核', '', '', '', '', ...savedRuleReview(context.legacyReview)])
@@ -129,60 +247,94 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
 }
 
 /**
- * 用途 在导出时确定检查点的审核大类，兼容表六旧批次的内部规则归属。
- * 参数 ruleId、key 为来源规则及检查点。
- * 返回值 按业务职责展示的审核规则标识。
+ * 用途 归一摘要行的排版标记，便于识别已发布的同一句结论。
+ * 参数 line 为原有规则说明或已归属的子项结论。
+ * 返回值 忽略分行序号、状态标记及末尾标点的比较键。
  */
-function exportRuleId(ruleId?: string, key?: string) {
-  return key === 'filing_table_6_count' ? 'carried_data' : ruleId
+function ruleSummaryLineKey(line: string) {
+  return line.normalize('NFKC').replace(/^\s*(?:\d+[.、)]\s*)?(?:【[^】]+】\s*)?/u, '')
+    .replace(/\s+/gu, '').replace(/[。.!！]+$/u, '')
+}
+
+// 历史接口仍会返回已入库的旧摘要，使用相同的模板判定清理页面和下载。
+const summaryPlaceholders = new Set([
+  '原件内有独立事项需继续核实',
+  '已复算最终等级等于业务信息和系统服务分项的较高值',
+  '请核对原件中本项的实填内容',
+  '目前无法确认引用位置或字段对应关系',
+  '请核对原件中本项的实填内容;目前无法确认引用位置或字段对应关系',
+  '请核对原件是否明确记载本检查项所需内容',
+  '请核对原件中承担本系统数据安全管理职责的部门及分工',
+])
+
+/**
+ * 用途 滤除历史批次中没有检查点及可定位原件的预审摘要占位。
+ * 参数 issue 为存量的自动审核问题。
+ * 返回值 无可核对内容的预审摘要待核为真。
+ */
+function isUnlocatedSummaryPlaceholder(issue: FilingAuditIssue) {
+  return issue.source === 'summary' && issue.status === 'pending' && !issue.terminalFinding &&
+    !issue.checkKey && !issue.field && !issue.code &&
+    (!ruleSummaryLineKey(issue.message) || summaryPlaceholders.has(ruleSummaryLineKey(issue.message))) &&
+    !issueReviewCitations(issue).some(({ evidence }) => evidence.attachmentId && hasPhysicalFilingLocation(evidence))
+}
+
+/**
+ * 用途 清理正式摘要中的占位说明和已有独立归属的同一句结论。
+ * 参数 message 为原有说明，represented 为已有结论比较键，removePlaceholders 表示待核摘要。
+ * 返回值 保持顺序的实际业务结论。
+ */
+function filingRuleSummaryText(message: string, represented: readonly string[], removePlaceholders = false) {
+  const seen = new Set(represented)
+  const lines = message.split(/\r?\n/u).flatMap(line => {
+    const key = ruleSummaryLineKey(line)
+    if (!key || key === '已核对本检查点的原件依据' || seen.has(key) ||
+      removePlaceholders && summaryPlaceholders.has(key)) return []
+    seen.add(key)
+    return [line.trim()]
+  })
+  return localizeAuditCheckpointText(lines.join('\n'))
 }
 
 /**
  * 用途 将已通过的规则和子项按审核大类汇总并合并同职责的复述。
- * 参数 rows、passed 为可见规则及已核验的子项，title 为规则业务名称查询。
- * 返回值 每个有通过项的审核大类一条 CSV 记录，原件出处只进入所属大类。
+ * 参数 rows、passed、title 为规则、通过回执及大类名称查询。
+ * 返回值 页面及 CSV 共用的大类、子项和实际引文。
  */
-function passedCategoryRecords(rows: readonly ExportRow[],
-  passed: NonNullable<FilingAuditCoverage['subchecks']>,
+function filingReviewPassedGroups(rows: readonly ExportRow[], passed: readonly FilingAuditSubcheck[],
   title: (ruleId?: string) => string,
 ) {
-  const groups = new Map<string, { notes: Map<string, Set<string>>; anchors: Set<string> }>()
+  const groups = new Map<string, Map<string, PassedEntry>>()
   for (const { item, check, citations } of rows) {
     if (check?.status === 'pass') {
-      addPassedCategoryItem(groups, item.ruleId, item.title, '', citations.map(formatCitation))
+      addPassedEntry(groups, item.ruleId, item.title, '', citations.map(citation => citation.evidence))
     }
   }
-  for (const check of passed) {
-    const key = exportRuleId(check.ruleId, check.key) ?? ''
-    const label = passedCheckpointLabel(check.key, check.title)
-    addPassedCategoryItem(groups, key, label, localizeAuditCheckpointText(check.message ?? ''),
-      (check.evidence ?? []).map(evidence => formatCitation({ evidence })))
+  for (const item of passed) {
+    const ruleId = filingReviewRuleId(item.ruleId, item.key) ?? ''
+    const label = /^(设备名称|设备数量|设备部署位置) · /u.test(item.title)
+      ? item.title : passedCheckpointLabel(item.key, item.title)
+    addPassedEntry(groups, ruleId, label, filingRuleSummaryText(item.message ?? '', []), item.evidence ?? [])
   }
-  return [...groups].map(([ruleId, group]) => {
-    const notes = [...group.notes].map(([label, details]) =>
-      [label, ...details].filter(Boolean).join(' · '))
-    return [title(ruleId), '已通过汇总', '已通过', '原件核验',
-      notes.join('\n'), [...group.anchors].join('\n'), '', '', '', '']
-  })
+  return [...groups].map(([ruleId, entries]) => ({ ruleId, title: title(ruleId), entries: [...entries.values()] }))
 }
 
 /**
- * 用途 将同大类同业务子项的结论和依据合并入汇总。
- * 参数 groups、rule、label、note、anchors 分别为汇总、归属、子项名、说明和该子项原件出处。
- * 返回值 无，重复名称与出处只展示一次。
+ * 用途 合并同大类同业务子项的结论与原件出处。
+ * 参数 groups、ruleId、label、note、evidence 分别为大类汇总、规则、子项名、结论和引文。
+ * 返回值 无。相同出处及引文只记录一次。
  */
-function addPassedCategoryItem(
-  groups: Map<string, { notes: Map<string, Set<string>>; anchors: Set<string> }>,
-  rule: string, label: string, note: string, anchors: readonly string[],
+function addPassedEntry(groups: Map<string, Map<string, PassedEntry>>, ruleId: string,
+  label: string, note: string, evidence: readonly FilingRuleEvidence[],
 ) {
-  const group = groups.get(rule) ?? { notes: new Map<string, Set<string>>(), anchors: new Set<string>() }
-  const details = group.notes.get(label) ?? new Set<string>()
-  if (note && note !== label) details.add(note)
-  group.notes.set(label, details)
-  for (const anchor of anchors) {
-    if (anchor) group.anchors.add(anchor)
+  const group = groups.get(ruleId) ?? new Map<string, PassedEntry>()
+  const entry = group.get(label) ?? { label, details: new Set<string>(), evidence: [] }
+  if (note && note !== label) entry.details.add(note)
+  for (const ref of evidence) {
+    if (!entry.evidence.some(prior => sameFilingCitationPosition(prior, ref) && prior.quote === ref.quote)) entry.evidence.push(ref)
   }
-  groups.set(rule, group)
+  group.set(label, entry)
+  groups.set(ruleId, group)
 }
 
 /**
@@ -203,7 +355,7 @@ function passedCheckpointLabel(key: string, fallback: string) {
  * 参数 issue、subchecks 为带原件出处的问题和当前批次子项。
  * 返回值 同对象、同一日期检查点的重复待核时为真。
  */
-function matchesDateSubcheck(issue: FilingAuditIssue, subchecks: NonNullable<FilingAuditCoverage['subchecks']>) {
+function matchesDateSubcheck(issue: FilingAuditIssue, subchecks: readonly FilingAuditSubcheck[]) {
   const key = issue.checkKey ?? issue.field
   if (issue.ruleId !== 'classification_date' || issue.status !== 'pending' ||
     (key !== 'form_report_classification_date' && key !== 'form_report_commission_date')) return false
@@ -213,6 +365,213 @@ function matchesDateSubcheck(issue: FilingAuditIssue, subchecks: NonNullable<Fil
 }
 
 type ExportGap = NonNullable<FilingAuditCoverage['gaps']>[number]
+type ReviewRecord = FilingAuditSubcheck | FilingAuditIssue | ExportGap
+type ReviewCheckpoint = {
+  rule?: string
+  field?: string
+  scope?: string
+  evidence: readonly FilingRuleEvidence[]
+  publicationKey?: string
+}
+type ReviewCheckpointGroup = {
+  checkpoint: ReviewCheckpoint
+  rank: number
+  subchecks: FilingAuditSubcheck[]
+}
+const conflictingOriginalNote = '同一原件中本项实填内容不一致，请核对所列原文'
+
+/**
+ * 用途 检查规则意见是否含已保存的人工结论或说明。
+ * 参数 review 为当前审核记录中的规则级意见。
+ * 返回值 有可展示的人工意见时为真。
+ */
+export function hasSavedFilingRuleReview(review?: FilingRuleReview) {
+  return Boolean(review && (review.status !== 'pending' || review.remark?.trim()))
+}
+
+/**
+ * 用途 对账当前批次和历史批次的同一对象检查点位置。
+ * 参数 left、right 为两条候选记录的检查职责及原件依据。
+ * 返回值 可证明同一登记范围或物理位置时为真。
+ */
+function sameReviewCheckpoint(left: ReviewCheckpoint, right: ReviewCheckpoint) {
+  if (left.publicationKey && right.publicationKey) return left.publicationKey === right.publicationKey
+  if (!left.rule || !left.field || left.rule !== right.rule || left.field !== right.field) return false
+  if (!left.evidence.length || !right.evidence.length) return false
+  if (left.scope && right.scope && left.scope !== right.scope) return false
+  if (left.evidence.every(hasPhysicalFilingLocation) && right.evidence.every(hasPhysicalFilingLocation)) {
+    return samePublicationEvidenceSet(left.evidence, right.evidence)
+  }
+  return Boolean(left.scope && left.scope === right.scope &&
+    left.evidence.some(ref => right.evidence.some(other => ref.attachmentId && ref.attachmentId === other.attachmentId &&
+      ref.fileName === other.fileName && (ref.scopeId ?? '') === (other.scopeId ?? ''))))
+}
+
+/**
+ * 用途 确认候选引文位于同版本原件的同一位置及图像区域。
+ * 参数 left、right 为可能指向同一检查点实填位置的引用。
+ * 返回值 原件、物理锚点和全部已知区域一致时为真。
+ */
+function samePublicationEvidence(left: FilingRuleEvidence, right: FilingRuleEvidence) {
+  if (!left.attachmentId || (left.kind ?? '') !== (right.kind ?? '') ||
+    (left.visualRegionId ?? '') !== (right.visualRegionId ?? '')) return false
+  const a = left.wordAnchor
+  const b = right.wordAnchor
+  // 同一单元格可以有多个段落。两边格位齐全时由格位判定，而非段落标签。
+  const cellCoordinates = a?.table && a.row && a.column && b?.table && b.row && b.column
+  return sameFilingCitationPosition(cellCoordinates ? { ...left, location: right.location } : left, right)
+}
+
+/**
+ * 用途 比较同一事项的原件位置集合，允许双边引用顺序不同。
+ * 参数 left、right 为两条记录各自的原件引用。
+ * 返回值 两组引用都能对齐到相同的物理位置时为真。
+ */
+function samePublicationEvidenceSet(left: readonly FilingRuleEvidence[], right: readonly FilingRuleEvidence[]) {
+  return left.every(ref => right.some(other => samePublicationEvidence(ref, other))) &&
+    right.every(ref => left.some(other => samePublicationEvidence(ref, other)))
+}
+
+/**
+ * 用途 找到已发布的同一事实，使问题回执仅提供原件出处。
+ * 参数 item 为失败回执，located 为同位置问题，issues 为可见问题，group 为登记位置和回执。
+ * 返回值 可以代表当前失败回执的唯一明确问题，独立事实不合并。
+ */
+function confirmedReceiptOwner(item: FilingAuditSubcheck, located: readonly FilingAuditIssue[],
+  issues: readonly FilingAuditIssue[], group?: ReviewCheckpointGroup,
+) {
+  const note = item.message
+  const evidence = item.evidence ?? []
+  const confirmed = located.filter(issue => issue.status === 'confirmed')
+  const sameFact = note ? confirmed.filter(issue => equalNote(issue.message, note)) : []
+  if (sameFact.length === 1) return sameFact[0]
+  if (note && evidence.length && evidence.every(hasPhysicalFilingLocation)) {
+    const anchored = issues.filter(issue => issue.status === 'confirmed' && issue.ruleId === item.ruleId &&
+      (!issueCheckpointId(issue) || issueCheckpointId(issue) === item.key) && equalNote(issue.message, note) &&
+      issue.evidence?.every(hasPhysicalFilingLocation) && samePublicationEvidenceSet(issue.evidence, evidence))
+    if (anchored.length === 1) return anchored[0]
+  }
+  // 旧批次以不同文字描述同一无键缺陷，只有唯一对账候选时沿用历史口径。
+  if (!item.publicationKey && confirmed.length === 1 && !confirmed[0]?.publicationKey && !confirmed[0]?.occurrenceKey &&
+    group?.subchecks.filter(entry => entry.status === 'issue_found').length === 1) return confirmed[0]
+}
+
+/**
+ * 用途 从问题识别实际核验的检查点，兼容旧版请求键中的范围后缀。
+ * 参数 issue 为当前批次或历史问题。
+ * 返回值 可与相同职责的子项对账的检查点标识。
+ */
+function issueCheckpointId(issue: FilingAuditIssue) {
+  const field = issue.checkKey || issue.field
+  return issue.field && field?.startsWith(issue.ruleId + '.' + issue.field + '@') ? issue.field : field
+}
+
+/**
+ * 用途 将后端状态映射到缺陷、通过、不适用、待核的优先级。
+ * 参数 status 为逐条问题或覆盖回执的原始状态。
+ * 返回值 越高表示越确定的业务结论。
+ */
+function checkpointRank(status?: FilingAuditSubcheck['status'] | FilingAuditIssue['status']) {
+  if (status === 'issue_found' || status === 'confirmed') return 3
+  if (status === 'checked') return 2
+  if (status === 'not_applicable') return 1
+  return 0
+}
+
+/**
+ * 用途 在页面和 CSV 输出前只发布同一检查点位置的有效结论。
+ * 参数 receipts、coverageGaps、allIssues 为同一范围的子项、缺口及机器或人工问题。
+ * 返回值 收口后的回执、缺口、问题及位置查询。无法定位的独立结果沿用历史显示。
+ */
+function settleFilingReviewCheckpoints(receipts: readonly FilingAuditSubcheck[],
+  coverageGaps: readonly ExportGap[], allIssues: readonly FilingAuditIssue[],
+) {
+  const locations = new Map<ReviewRecord, ReviewCheckpointGroup>()
+  const groups = new Map<string, ReviewCheckpointGroup>()
+  /**
+   * 用途 把结果放入已证明的同一对象及原件位置。
+   * 参数 record、checkpoint、rank 为结果、键证据及结论优先级。
+   * 返回值 无。
+   */
+  const register = (record: ReviewRecord, checkpoint: ReviewCheckpoint, rank: number) => {
+    let group = checkpoint.publicationKey ? groups.get(checkpoint.publicationKey) : undefined
+    if (!group) {
+      const matches = [...new Set(groups.values())].filter(entry => sameReviewCheckpoint(entry.checkpoint, checkpoint))
+      group = (matches.length === 1 ? matches[0] : undefined) ?? {
+        checkpoint, rank: 0, subchecks: [],
+      }
+      groups.set(checkpoint.publicationKey || String(groups.size), group)
+    }
+    group.rank = Math.max(group.rank, rank)
+    locations.set(record, group)
+    return group
+  }
+
+  for (const entry of receipts) {
+    register(entry, { rule: entry.ruleId, field: entry.key, scope: entry.scopeKey,
+      evidence: entry.evidence ?? [], publicationKey: entry.publicationKey }, checkpointRank(entry.status)).subchecks.push(entry)
+  }
+  const issues = allIssues.filter(issue => issue.review || issue.source === 'human' ||
+    ruleSummaryLineKey(issue.message) && !isUnlocatedSummaryPlaceholder(issue) &&
+      !matchesDateSubcheck(issue, receipts))
+  for (const issue of issues) {
+    if (issue.findingType === 'conflicting_original_values' || ruleSummaryLineKey(issue.message) === conflictingOriginalNote) continue
+    register(issue, { rule: issue.ruleId, field: issueCheckpointId(issue),
+      evidence: issue.evidence ?? [], publicationKey: issue.publicationKey },
+      issue.review || issue.source === 'human' ? 0 : checkpointRank(issue.status))
+  }
+  for (const gap of coverageGaps) {
+    if (ruleSummaryLineKey(gap.reason) === conflictingOriginalNote) continue
+    const group = register(gap, { rule: gap.subcheckRuleId, field: gap.subcheckKey, scope: gap.subcheckScopeKey,
+      evidence: gapEvidence(gap), publicationKey: gap.publicationKey }, 0)
+    if (!gap.publicationKey && gap.subcheckScopeKey && !group.subchecks.length) {
+      const prior = legacyGapSubcheck(gap, coverageGaps, receipts)
+      const candidate = prior && locations.get(prior)
+      if (candidate) locations.set(gap, candidate)
+    }
+  }
+  /**
+   * 用途 读取一条已登记记录所属的原子检查点。
+   * 参数 record 为已参与对账的原始记录。
+   * 返回值 同一物理检查点的分组，未登记时为空。
+   */
+  const locationOf = (record: ReviewRecord) => locations.get(record)
+  const subchecks = receipts.filter(item => {
+    const group = locationOf(item)
+    if (!group || checkpointRank(item.status) < group.rank) return false
+    if (!item.message?.trim() && item.status !== 'checked' &&
+      !item.evidence?.some(hasPhysicalFilingLocation)) return false
+    // 同一地点可以发现多个独立缺陷。相同事实的复述只采用首条回执。
+    return group.subchecks.find(prior => prior.status === item.status &&
+      (item.status !== 'issue_found' || equalNote(prior.message ?? '', item.message ?? ''))) === item
+  })
+  const keepIssues = issues.filter(issue => {
+    if (issue.review || issue.source === 'human' || issue.status === 'confirmed') return true
+    if (locationOf(issue)?.rank) return false
+    if (issue.source !== 'summary') return true
+    // 一些历史通过回执缺少原件字段，只有同一职责的无歧义原句可代表旧摘要。
+    const same = subchecks.filter(item => item.ruleId === issue.ruleId && item.key === issueCheckpointId(issue))
+    const receipt = same.length === 1 ? same[0] : undefined
+    return receipt?.status !== 'checked' || !!receipt.evidence?.length ||
+      !receipt.message || !equalNote(receipt.message, issue.message)
+  })
+  const gaps = coverageGaps.filter(gap => ruleSummaryLineKey(gap.reason) && !locationOf(gap)?.rank)
+  return { subchecks, gaps, issues: keepIssues, locationOf }
+}
+
+/**
+ * 用途 使用旧批次唯一登记范围为无原文子项补充可定位的缺口。
+ * 参数 gap、gaps、receipts 为候选缺口和当前全部缺口与回执。
+ * 返回值 无其他对象或行候选时可对账的唯一旧回执。
+ */
+function legacyGapSubcheck(gap: ExportGap, gaps: readonly ExportGap[], receipts: readonly FilingAuditSubcheck[]) {
+  if (gaps.filter(entry => entry.subcheckRuleId === gap.subcheckRuleId && entry.subcheckKey === gap.subcheckKey &&
+    entry.subcheckScopeKey === gap.subcheckScopeKey).length !== 1) return
+  const candidates = receipts.filter(item => item.ruleId === gap.subcheckRuleId && item.key === gap.subcheckKey &&
+    item.scopeKey === gap.subcheckScopeKey)
+  return candidates.length === 1 && !candidates[0]?.publicationKey && !candidates[0]?.evidence?.length
+    ? candidates[0] : undefined
+}
 
 /**
  * 用途 判定旧批次拆分的同一句结论是否和覆盖记录重合。
@@ -220,7 +579,7 @@ type ExportGap = NonNullable<FilingAuditCoverage['gaps']>[number]
  * 返回值 仅有排版标点或首尾空白差异时为真。
  */
 function equalNote(left: string, right: string) {
-  const key = (value: string) => value.normalize('NFKC').replace(/\\s+/gu, '').replace(/[。.]$/u, '')
+  const key = (value: string) => value.normalize('NFKC').replace(/\s+/gu, '').replace(/[。.]$/u, '')
   return key(left) === key(right)
 }
 
@@ -279,12 +638,14 @@ function mergeExportIssues(issues: readonly FilingAuditIssue[]) {
 }
 
 /**
- * 用途 生成无可直接引用的原文时使用的缺口定位。
- * 参数 gap 为服务器给出的材料范围和坐标。
- * 返回值 CSV 原件出处列的文本。
+ * 用途 保留缺口自己的原件范围，供页面打开附件及 CSV 展示。
+ * 参数 gap 为服务端记录的材料或字段缺口。
+ * 返回值 原件范围引用，缺少任何位置线索时为空。
  */
-function gapAnchor(gap: ExportGap) {
-  return [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location && localizeAuditCheckpointText(gap.location)].filter(Boolean).join(' · ')
+function gapEvidence(gap?: ExportGap): FilingRuleEvidence[] {
+  if (!gap || !gap.attachmentId && !gap.fileName && !gap.location) return []
+  return [{ attachmentId: gap.attachmentId ?? '', fileName: gap.fileName ?? '', scopeId: gap.scopeId,
+    location: localizeAuditCheckpointText(gap.location ?? ''), quote: '' }]
 }
 
 /**
