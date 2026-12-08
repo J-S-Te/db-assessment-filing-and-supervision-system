@@ -48,6 +48,9 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 		err := run.BeforeRequest(modelContext)
 		if err == nil {
 			modelContext = run.withModelObservations(modelContext)
+			if run.authorized && run.targetImages {
+				modelContext = filingaudit.WithTargetImageAuthorization(modelContext)
+			}
 			if limited, ok := model.(interface {
 				ModelBatchLimits() filingaudit.ModelBatchLimits
 			}); ok {

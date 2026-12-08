@@ -3090,6 +3090,9 @@ paths:
                 authorizeExternalProcessing:
                   type: boolean
                   description: 确认外部模型处理。在新批次记录当前会话账号及时间，初始阶段缺省时仍按现有方式执行。
+                authorizeTargetImages:
+                  type: boolean
+                  description: 同意本次将当前材料中已定位的网络拓扑图和表四云平台证明整图发送至同一模型。必须同时确认外部处理，旧批次默认不授权。
       responses:
         '202':
           description: 业务操作结果
@@ -18980,12 +18983,16 @@ components:
                 properties:
                   ruleId: {type: string}
                   key: {type: string}
+                  publicationKey:
+                    type: string
+                    pattern: '^[a-f0-9]{64}$'
+                    description: 服务端验证的对象、检查点和行范围标识，可关联同位置的逐条问题和覆盖回执。
                   scopeKey:
                     type: string
                     pattern: '^[a-f0-9]{64}$'
                     description: 新登记字段的材料范围指纹。与 ruleId、key 组合标识同一字段回执。
                   title: {type: string}
-                  status: {type: string, enum: [checked, issue_found, insufficient_evidence]}
+                  status: {type: string, enum: [checked, issue_found, insufficient_evidence, execution_failed, not_applicable]}
                   message: {type: string}
                   evidence:
                     type: array
@@ -18997,6 +19004,10 @@ components:
                 additionalProperties: false
                 required: [reason]
                 properties:
+                  publicationKey:
+                    type: string
+                    pattern: '^[a-f0-9]{64}$'
+                    description: 可明确归属到对象、检查点和行时记录的同位置标识。
                   attachmentId: {type: string, format: uuid}
                   fileName: {type: string}
                   scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
@@ -19158,6 +19169,10 @@ components:
       properties:
         issueId: {type: string, pattern: '^[a-f0-9]{64}$'}
         occurrenceKey: {type: string, pattern: '^[a-f0-9]{64}$'}
+        publicationKey:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: 可关联同一对象、检查点和行范围的回执；独立事实继续由 occurrenceKey 区分。
         ruleId: {type: string}
         code: {type: string}
         field: {type: string}

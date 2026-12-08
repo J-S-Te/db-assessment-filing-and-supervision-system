@@ -530,7 +530,7 @@ func (d *DeepSeek) phase2GradeObligations(plan []gradeObligationPlan) []gradeObl
 	})
 }
 
-// publishPhase2GradeCoverage 用途 将本地等级回执还原到既有等级覆盖数据。
+// publishPhase2GradeCoverage 用途 将本地等级及矩阵实勾核对回执纳入等级覆盖数据。
 // 参数 batch、plan 为已审核批次和同一次原件的确定性回执。
 // 返回值 无。现有发布结构和报告审核范围键保持一致。
 func publishPhase2GradeCoverage(batch *BatchResult, plan []AuditSubcheck) {
@@ -540,7 +540,8 @@ func publishPhase2GradeCoverage(batch *BatchResult, plan []AuditSubcheck) {
 			item.Key = "compare_final_grade"
 		}
 		if !slices.Contains([]string{"business_matrix", "service_matrix", "compare_business_grade",
-			"compare_service_grade", "compare_final_grade"}, item.Key) {
+			"compare_service_grade", "compare_final_grade", protectionMatrixPairFields[0].key,
+			protectionMatrixPairFields[1].key}, item.Key) {
 			continue
 		}
 		index := slices.IndexFunc(coverage, func(prior AuditSubcheck) bool {

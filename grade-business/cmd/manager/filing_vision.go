@@ -114,6 +114,9 @@ func readFilingEvidence(ctx context.Context, docs []filingaudit.Document, origin
 				filingaudit.LimitWordEvidenceToScope(doc.Lines)
 			}
 		}
+		if format == ".docx" && model.TargetVisionEnabled() {
+			doc.TargetImages = readTargetVisionImages(*doc, source, size)
+		}
 		if doc.Kind == "classification_report" && format == ".docx" {
 			doc.LocalTopologyText = readLocalTopologyText(ctx, doc.Lines, source, size, remaining)
 			if converted {

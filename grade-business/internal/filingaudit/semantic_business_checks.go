@@ -64,20 +64,25 @@ func semanticMissingReportDates(doc Document) (AuditSubcheck, bool) {
 	return AuditSubcheck{}, false
 }
 
-// semanticConstructionMissing 用途 在完整 R01 只有预计上线记载时判定建设年月缺项。
+// semanticConstructionMissing 用途 在完整 R01 只记载预计或实际上线时间时确认建设年月缺项。
 // 参数 doc 为当前对象的完整报告。
-// 返回值 预计上线原句和模板缺项回执，其他时间说法不够明确时交原流程核查。
+// 返回值 上线原句和带证据的缺项回执，存疑时交原流程核查。
 func semanticConstructionMissing(doc Document) (AuditSubcheck, bool) {
 	if !completeWordAuditReport(doc) || !slices.Contains(semanticSectionCodes(doc), "R02") ||
 		slices.ContainsFunc(doc.Lines, func(line Line) bool { return reportConstructionMention.MatchString(line.Text) }) {
 		return AuditSubcheck{}, false
 	}
 	_, _, ref, ok := reportCommissionWindow(doc)
+	timeKind := "预计上线时间"
+	if !ok {
+		_, ref, ok = reportRecordedCommissionMonth(doc)
+		timeKind = "实际上线时间"
+	}
 	if !ok {
 		return AuditSubcheck{}, false
 	}
 	return semanticReportMissing(doc, "responsible_entity", "report_construction_month", "报告建设年月", "R01-01",
-		"定级报告 R01 仅写明预计上线时间，缺失系统建设年月，请补充。", ref), true
+		"定级报告 R01 仅写明"+timeKind+"，缺失系统建设年月，请补充。", ref), true
 }
 
 // completeWordAuditReport 用途 确认可以判断 Word 报告的正文缺项。
@@ -111,7 +116,7 @@ func semanticReportMissing(doc Document, rule, key, title, code, message string,
 
 // semanticPairReceipt 用途 用已复核的双方实填事实结清同一职责，不重复依赖模型。
 // 参数 spec、object 为检查点和唯一配对的备案表、报告。
-// 返回值 同对象双边通过回执，只有单侧信息或存在冲突时保留原核验流程。
+// 返回值 同对象双边回执，数据分级有确定冲突时附原文缺陷，其他证据不足项保留核验流程。
 func semanticPairReceipt(spec checkpointRegistration, object semanticObject) (semanticReceipt, bool) {
 	if object.unresolved || len(object.documents) != 2 {
 		return semanticReceipt{}, false
@@ -127,6 +132,17 @@ func semanticPairReceipt(spec checkpointRegistration, object semanticObject) (se
 			}
 		}
 	case "filing_report_data_pair":
+		if defects := carriedGradeCrossFindings(left, right); len(defects) != 0 {
+			result := Result{RuleID: spec.RuleID, Status: "fail", CheckKeys: []string{spec.CheckpointID},
+				CrossMaterial: true, findings: defects, structuredOnly: true}
+			var lines []string
+			for _, finding := range defects {
+				lines = append(lines, finding.Text)
+				result.Evidence = append(result.Evidence, finding.Evidence...)
+			}
+			result.Message = strings.Join(lines, "\n")
+			return semanticReceipt{spec: spec, result: result}, true
+		}
 		refs = matchingCarriedDataDeclaration(left, right)
 		message = "已核对表六与报告 R04 所载数据名称、一般数据级别和无对外交互的声明"
 	case "form_report_technology_usage":
@@ -163,9 +179,9 @@ func matchingTechnologyUse(filing, reportDoc Document) []Evidence {
 				return nil
 			}
 			for _, ref := range item.Evidence {
-				selected := branchSelectedOptions(ref.Quote, "是|否")
-				if len(selected) == 1 {
-					formChoice, first = technologyChoice(selected[0]), ref
+				if choice := branchMarkedTechnologyOption([]Evidence{ref}); len(choice) == 1 {
+					formChoice, first = technologyChoice(choice[0]), ref
+					break
 				}
 			}
 		}

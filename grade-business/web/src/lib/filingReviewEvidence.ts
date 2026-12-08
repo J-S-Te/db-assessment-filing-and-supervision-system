@@ -1,4 +1,4 @@
-import type { Attachment, FilingAuditIssue, FilingReviewItem, FilingRuleCheck, FilingRuleEvidence, FilingTopologyComparison } from './domain'
+import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingReviewItem, FilingRuleCheck, FilingRuleEvidence, FilingTopologyComparison } from './domain'
 import { filingDocumentKind } from './materialIssues.ts'
 
 export interface FilingTextDocument {
@@ -38,24 +38,35 @@ const rulesByMaterial = new Map<string, readonly string[]>([
 ])
 
 /**
+ * 用途 将旧批次的表六张数归到承载数据业务大类。
+ * 参数 ruleId、checkKey 为原规则与业务检查点。
+ * 返回值 页面和 CSV 共用的规则标识。
+ */
+export function filingReviewRuleId(ruleId?: string, checkKey?: string) {
+  return checkKey === 'filing_table_6_count' ? 'carried_data' : ruleId
+}
+
+/**
  * 用途 按原件和规则归组审核事项，分离已有明确归属及供整条规则参考的引文。
- * 参数 items、checks 为审核表及原结论，attachment、member 为当前附件范围，issues 为本批逐条事项。
+ * 参数 items、checks 为规则及结论，attachment、member 为当前范围，issues、coverage 为事项及范围内回执。
  * 返回值 每条规则的事项及剩余参考原文。每条跨材料事项保留自身完整引用。
  */
 export function reviewRows<T extends FilingReviewItem>(items: readonly T[],
   checks: ReadonlyMap<string, FilingRuleCheck>, attachment?: Attachment, member?: string,
-  issues: readonly FilingAuditIssue[] = [],
+  issues: readonly FilingAuditIssue[] = [], coverage?: FilingAuditCoverage,
 ) {
   const applicable = attachment && !member ? rulesByMaterial.get(attachment.kind) : undefined
   const byRule = new Map<string, FilingAuditIssue[]>()
   for (const issue of issues) {
-    if (!issue.ruleId) continue
-    const grouped = byRule.get(issue.ruleId)
+    const rule = filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field)
+    if (!rule) continue
+    const grouped = byRule.get(rule)
     if (grouped) grouped.push(issue)
-    else byRule.set(issue.ruleId, [issue])
+    else byRule.set(rule, [issue])
   }
   return items.flatMap(item => {
-    const check = checks.get(item.ruleId)
+    const candidate = checks.get(item.ruleId)
+    const check = !candidate?.ruleId || candidate.ruleId === item.ruleId ? candidate : undefined
     const allCitations = (check?.evidence ?? []).map((evidence, index) => ({ evidence, index }))
     const scopeCitations = allCitations.filter(({ evidence }) => evidenceInReviewScope(evidence, attachment, member))
     const ruleIssues = byRule.get(item.ruleId) ?? []
@@ -64,7 +75,9 @@ export function reviewRows<T extends FilingReviewItem>(items: readonly T[],
     const citations = scopeCitations.filter(({ evidence }) => !references.some(ref => sameCitation(ref, evidence)))
     const appliesWithoutCitations = !allCitations.length &&
       (attachment?.kind === filingDocumentKind || applicable?.includes(item.ruleId))
-    if (attachment && !scopedIssues.length && !scopeCitations.length && !appliesWithoutCitations) return []
+    const hasCoverage = coverage?.subchecks?.some(entry => filingReviewRuleId(entry.ruleId, entry.key) === item.ruleId) ||
+      coverage?.gaps?.some(entry => filingReviewRuleId(entry.subcheckRuleId, entry.subcheckKey) === item.ruleId)
+    if (attachment && !scopedIssues.length && !scopeCitations.length && !appliesWithoutCitations && !hasCoverage) return []
     return [{ item, check, citations, issues: scopedIssues, scopeCitations }]
   })
 }
@@ -80,6 +93,20 @@ function evidenceInReviewScope(evidence: FilingRuleEvidence, attachment?: Attach
 }
 
 /**
+ * 用途 将覆盖回执限制到当前附件，跨文件子项保留其完整依据。
+ * 参数 coverage、attachment 为同批覆盖结果及当前附件。
+ * 返回值 页面和 CSV 可共同使用的覆盖范围。
+ */
+export function scopedFilingReviewCoverage(coverage?: FilingAuditCoverage, attachment?: Attachment) {
+  if (!coverage || !attachment) return coverage
+  const gaps = coverage.gaps?.filter(gap => gap.attachmentId === attachment.id)
+  return { ...coverage, gaps, subchecks: coverage.subchecks?.filter(item =>
+    item.evidence?.some(evidence => evidenceInReviewScope(evidence, attachment)) ||
+    gaps?.some(gap => gap.subcheckRuleId === item.ruleId && gap.subcheckKey === item.key &&
+      gap.subcheckScopeKey === item.scopeKey)) }
+}
+
+/**
  * 用途 选出当前附件关联的完整事项，保留跨材料事项的对照来源。
  * 参数 issue 为该条复核记录，attachment、member 为可选原件范围。
  * 返回值 未限制附件或至少一个确切引用属于当前附件时为真。
@@ -89,7 +116,7 @@ export function issueInReviewScope(issue: FilingAuditIssue, attachment?: Attachm
 }
 
 /**
- * 用途 依次展示已验证引用和供人工查阅的原件范围，保留两者的来源区别。
+ * 用途 优先展示可以在原件中准确跳转的引用，保留证据与查阅范围的来源区别。
  * 参数 issue 为某项审核问题及可选导航位置。
  * 返回值 可独立点击的原件引用与人工复核范围。
  */
@@ -98,7 +125,21 @@ export function issueReviewCitations(issue: FilingAuditIssue) {
     (issue.evidence ?? []).map(evidence => ({ evidence, reviewRange: false }))
   return proof.concat((issue.reviewLocations ?? []).map(evidence => ({
     evidence, label: evidence.label, reviewRange: true,
-  })))
+  }))).sort((left, right) => Number(hasPhysicalFilingLocation(right.evidence)) -
+    Number(hasPhysicalFilingLocation(left.evidence)))
+}
+
+/**
+ * 用途 判断引用是否带有 Word 段号、表格坐标或 PDF 页码。
+ * 参数 evidence 为证据或可供人工查阅的原件范围。
+ * 返回值 原件预览具有实际跳转位置时为真。
+ */
+export function hasPhysicalFilingLocation(evidence: FilingRuleEvidence) {
+  const word = evidence.wordAnchor
+  const hasCell = (word?.table ?? 0) > 0 && (word?.row ?? 0) > 0 && (word?.column ?? 0) > 0
+  return (word?.paragraph ?? 0) > 0 || hasCell || Boolean(evidence.visualRegionId) ||
+    (evidence.pdfAnchor?.page ?? 0) > 0 || (evidence.pdfAnchor?.normalized?.page_num ?? 0) > 0 ||
+    /^第\s*[1-9]\d*\s*(?:段(?:$|\s*[·・])|页$)/u.test(evidence.location)
 }
 
 type IndexedCitation = { evidence: FilingRuleEvidence; index: number }
@@ -217,10 +258,11 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const page = hasNormalized ? normalized.page_num : knownPage ?? (
     pdf ? Number(/^第\s*([1-9]\d*)\s*页$/u.exec(evidence.location)?.[1]) : NaN)
   const { table = 0, row = 0, column = 0 } = evidence.wordAnchor ?? {}
-  const wordCell = paragraph && [table, row, column].every(value => Number.isSafeInteger(value) && value > 0)
+  const wordCell = word && !image && !embeddedProof &&
+    [table, row, column].every(value => Number.isSafeInteger(value) && value > 0)
     ? { table, row, column } : undefined
   return {
-    attachment, member, paragraph, quote: word && !image && !embeddedProof && evidence.quote?.trim() ? evidence.quote : undefined,
+    attachment, member, paragraph, quote: (word || pdf) && !image && !embeddedProof && evidence.quote?.trim() ? evidence.quote : undefined,
     ...(Number.isSafeInteger(page) && page > 0 ? { page } : {}),
     ...(hasBox ? { pdfBBox: box } : {}),
     ...(hasNormalized ? { pdfNormalizedBBox: ratios } : {}),
@@ -228,6 +270,63 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
     ...(pictureName ? { pictureName } : {}),
     ...(reviewRange ? { reviewRange: true } : {}),
   }
+}
+
+type FilingPdfText = { str: string; transform: number[]; width: number; height: number }
+type FilingPdfQuote = { page: number; bbox: [number, number, number, number] }
+
+/**
+ * 用途 用 PDF.js 文本层找到唯一的连续引文及其物理页和原始坐标。
+ * 参数 total、quote、readPage 为页数、实际引文和按页读取文本的函数，knownPage 为已有实证页码。
+ * 返回值 唯一可定位的引文。多个候选或已经取消的检索返回空。
+ */
+export async function findFilingPdfQuote(total: number, quote: string,
+  readPage: (page: number) => Promise<readonly FilingPdfText[]>, knownPage?: number,
+  current: () => boolean = () => true,
+): Promise<FilingPdfQuote | undefined> {
+  const wanted = normalizeWordCitation(quote)
+  if (!wanted) return
+  const pages = knownPage && knownPage > 0 && knownPage <= total
+    ? [knownPage] : Array.from({ length: total }, (_, index) => index + 1)
+  let found: FilingPdfQuote | undefined
+  for (const page of pages) {
+    if (!current()) return
+    const items = await readPage(page)
+    if (!current()) return
+    let text = ''
+    const ranges = items.map(item => {
+      const start = text.length
+      text += normalizeWordCitation(item.str)
+      return { item, start, end: text.length }
+    })
+    const offset = text.indexOf(wanted)
+    if (offset < 0) continue
+    if (found || text.indexOf(wanted, offset + 1) !== -1) return
+    const boxes = ranges.filter(range => range.start < offset + wanted.length && offset < range.end)
+      .map(range => filingPdfTextBox(range.item))
+    found = { page, bbox: [
+      Math.min(...boxes.map(box => box[0])), Math.min(...boxes.map(box => box[1])),
+      Math.max(...boxes.map(box => box[2])), Math.max(...boxes.map(box => box[3])),
+    ] }
+  }
+  return found
+}
+
+/**
+ * 用途 将 PDF.js 文字片段的基线与尺寸还原为当前页原始坐标矩形。
+ * 参数 item 为 PDF.js 文字项。
+ * 返回值 包含该片段的左下与右上坐标。
+ */
+function filingPdfTextBox(item: FilingPdfText): FilingPdfQuote['bbox'] {
+  const [a = 0, b = 0, c = 0, d = 0, x = 0, y = 0] = item.transform
+  const across = Math.atan2(b, a)
+  const up = c || d ? Math.atan2(d, c) : across + Math.PI / 2
+  const dx = item.width * Math.cos(across)
+  const dy = item.width * Math.sin(across)
+  const hx = item.height * Math.cos(up)
+  const hy = item.height * Math.sin(up)
+  return [Math.min(x, x + dx, x + hx, x + dx + hx), Math.min(y, y + dy, y + hy, y + dy + hy),
+    Math.max(x, x + dx, x + hx, x + dx + hx), Math.max(y, y + dy, y + hy, y + dy + hy)]
 }
 
 /**
@@ -404,9 +503,10 @@ function recoverWordQuoteIndex(rendered: readonly string[], quote: string, exact
  * 参数 text、quote 为原文字面与页面已获准显示的引文。
  * 返回值 可定位的非空字符序列在正文中出现时为真。
  */
-function containsWordQuote(text: string, quote: string) {
-  const wanted = normalizeWordCitation(quote)
-  return wanted.length > 0 && normalizeWordCitation(text).includes(wanted)
+export function containsWordQuote(text: string, quote: string) {
+  const marks = /[√✓✔□☑☐]/gu
+  const wanted = normalizeWordCitation(quote.replace(marks, ''))
+  return wanted.length > 0 && normalizeWordCitation(text.replace(marks, '')).includes(wanted)
 }
 
 /**

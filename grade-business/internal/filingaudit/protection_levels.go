@@ -257,7 +257,7 @@ func compatibleReportedLevelObjects(formDoc, reportDoc Document) bool {
 			return false
 		}
 	}
-	for field, normalize := range map[string]func(string) string{"system": comparable, "object": codeValue} {
+	for field, normalize := range map[string]func(string) string{"system": dateObjectName, "object": codeValue} {
 		first, _ := valuesFor(left[field], normalize)
 		second, _ := valuesFor(right[field], normalize)
 		if len(first) > 1 || len(second) > 1 || len(first) == 1 && len(second) == 1 && first[0] != second[0] {
@@ -460,10 +460,7 @@ func (n *protectionNarrative) readCriterion(text, section string, line int) {
 // 参数 text、line 为当前小节中的文字和原文行索引。
 // 返回值 对应客体及其原文位置。
 func matchProtectionSubjects(text string, line int) []levelCriterion {
-	normalized := comparable(text)
-	normalized = strings.ReplaceAll(normalized, "公众利益", "公共利益")
-	normalized = strings.ReplaceAll(normalized, "社会秩序和公共利益", "社会秩序公共利益")
-	normalized = strings.ReplaceAll(normalized, "国家安全或地区安全和国计民生", "国家安全或地区安全国计民生")
+	normalized := normalizeProtectionSubject(text)
 	var found []levelCriterion
 	for index, name := range protectionSubjects {
 		if strings.Contains(normalized, comparable(name)) {
@@ -471,6 +468,30 @@ func matchProtectionSubjects(text string, line int) []levelCriterion {
 		}
 	}
 	return found
+}
+
+var protectionSubjectAliases = strings.NewReplacer(
+	"公众利益", "公共利益",
+	"社会秩序和公众利益", "社会秩序公共利益",
+	"社会秩序和公共利益", "社会秩序公共利益",
+	"国家安全或地区安全和国计民生", "国家安全或地区安全国计民生",
+)
+
+// normalizeProtectionSubject 用途 统一模板客体名称的版式和等义连词。
+// 参数 text 为文书中的实际客体或论证原文。
+// 返回值 保留原有实际字义并统一约定等义词的匹配文本。
+func normalizeProtectionSubject(text string) string {
+	return protectionSubjectAliases.Replace(comparable(text))
+}
+
+// protectionSubjectIndex 用途 从一个独立模板值格识别完整的侵害客体。
+// 参数 text 为单一客体的实际原文。
+// 返回值 客体所在矩阵行的零基下标，无法确认时为负数。
+func protectionSubjectIndex(text string) int {
+	normalized := normalizeProtectionSubject(text)
+	return slices.IndexFunc(protectionSubjects[:], func(subject string) bool {
+		return normalized == normalizeProtectionSubject(subject)
+	})
 }
 
 // unambiguousCriterion 用途 在同一小节只有一个确定取值时提取其位置。
@@ -668,7 +689,7 @@ func checkMatrixFixedText(out *evaluation, doc Document, table int, label string
 		} else {
 			for index, nearby := range doc.Lines {
 				if nearby.Matrix != nil && nearby.Matrix.Table == table &&
-					nearby.Matrix.physicalTable == cell.physicalTable &&
+					matrixPhysicalTable(nearby) == matrixPhysicalTable(line) &&
 					nearby.Matrix.X == 0 && nearby.Matrix.Y == cell.Y {
 					out.addEvidence(reportGradeValue(doc, levelCriterion{line: index}).source)
 				}
@@ -759,10 +780,11 @@ func readMatrixSelection(doc Document, table int) (selection matrixSelection) {
 		if cell == nil || cell.Table != table {
 			continue
 		}
-		if physicalTable != 0 && cell.physicalTable != 0 && physicalTable != cell.physicalTable {
+		tableAtLine := matrixPhysicalTable(line)
+		if physicalTable != 0 && tableAtLine != 0 && physicalTable != tableAtLine {
 			return matrixSelection{ambiguous: true}
 		}
-		physicalTable = max(physicalTable, cell.physicalTable)
+		physicalTable = max(physicalTable, tableAtLine)
 		if cell.Y < 0 || cell.DirectFill == "" ||
 			strings.EqualFold(cell.DirectFill, "FFFFFF") {
 			continue

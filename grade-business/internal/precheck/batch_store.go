@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+	"grade-business/internal/filingaudit"
 	"grade-business/internal/filingpolicy"
 )
 
@@ -14,12 +15,12 @@ const readBatchFields = `id,filing_id,revision,policy_version,check_profile,crea
 
 const archiveBatchFields = readBatchFields +
 	`,materials,policy_rules,attempt,lease_until,claim_token,force_ai,visual_recheck,initial_review,
-	ai_budget_calls,ai_budget_tokens`
+	ai_budget_calls,ai_budget_tokens,target_images_authorized`
 
 const insertCurrentBatch = `INSERT INTO filing_prechecks AS current
 	(filing_id,revision,materials,policy_version,policy_rules,check_profile,force_ai,initial_review,
-	 authorized_by,authorized_at,unit_fingerprint)
-	VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9::text,''),CASE WHEN $9::text<>'' THEN clock_timestamp() END,$10)
+	 authorized_by,authorized_at,unit_fingerprint,target_images_authorized)
+	VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9::text,''),CASE WHEN $9::text<>'' THEN clock_timestamp() END,$10,$11)
 	ON CONFLICT (filing_id,revision,policy_version) DO UPDATE SET force_ai=
 		CASE WHEN current.status='queued' AND current.visual_recheck IS NULL THEN current.force_ai OR EXCLUDED.force_ai ELSE current.force_ai END,
 		(initial_review,unit_fingerprint)=(SELECT
@@ -73,7 +74,8 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 		}
 	}
 	args := []any{filing, snapshot.Revision, snapshot.Materials, policy.Version,
-		rules, s.profile(), force, initial, authorizedBy, unitKey}
+		rules, s.profile(), force, initial, authorizedBy, unitKey,
+		authorizedBy != "" && filingaudit.TargetImagesAuthorized(ctx)}
 	job, activeForce, err := scanBatch(tx.QueryRow(ctx, insertCurrentBatch, args...))
 	if err == pgx.ErrNoRows {
 		// 当前运行批次仍绑定上一版单位事实，不返回它的首版。

@@ -3,17 +3,23 @@ package filingaudit
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 type filingProtectionPart struct {
-	label    Evidence
-	marks    []value
-	plain    []value
-	hasBoxes bool
+	label         Evidence
+	marks         []value
+	plain         []value
+	impacts       []protectionImpactChoice
+	hasBoxes      bool
+	labelsRead    int
+	unknownChecks bool
 }
 
 var filingProtectionGradeMark = regexp.MustCompile(`[☑☒✓✔√]\s*(?:[0-9０-９]{2}\s*)?(第[一二三四五1-5]级)`)
+var filingProtectionImpactMark = regexp.MustCompile(
+	`[☑☒✓✔√]\s*(?:[0-9０-９]{1,2}\s*)?(?:仅\s*)?对\s*([^☑☒✓✔√□☐；;。]+?)\s*造成\s*(特别严重损害|严重损害|一般损害)`)
 var filingProtectionFields = [...]string{"business_level", "system_level", "level"}
 
 // inspectFilingProtectionLevels 用途 核对同一物理表三等级取高，并返回实填等级供跨材料比较。
@@ -61,6 +67,7 @@ func filingTableProtectionParts(doc Document, table filingSubcheckRows) [3]filin
 			if next := filingProtectionPartIndex(cell.Text); next >= 0 {
 				current = next
 				parts[current].label = filingCellEvidence(doc, cell)
+				parts[current].labelsRead++
 				continue
 			}
 			if current >= 0 && containsOne(cell.Text, []string{"定级时间", "定级报告", "评审情况", "上级行业主管"}) {
@@ -96,7 +103,8 @@ func filingProtectionPartIndex(raw string) int {
 // 返回值 无。
 func (part *filingProtectionPart) addCell(doc Document, cell filingFormCell) {
 	part.hasBoxes = part.hasBoxes || strings.ContainsAny(cell.Text, "☑☒✓✔√□☐")
-	for _, checked := range filingProtectionGradeMark.FindAllStringSubmatch(cell.Text, -1) {
+	grades := filingProtectionGradeMark.FindAllStringSubmatch(cell.Text, -1)
+	for _, checked := range grades {
 		grade := levelValue(checked[1])
 		ref := filingDetailEvidence(doc, cell, checked[0])
 		ref.Quote = evidenceQuote(checked[0])
@@ -104,11 +112,43 @@ func (part *filingProtectionPart) addCell(doc Document, cell filingFormCell) {
 			part.marks = append(part.marks, value{grade, ref})
 		}
 	}
+	part.addImpactChoices(doc, cell, len(grades))
 	if grade := levelValue(cell.Text); grade != "" {
 		if ref := filingCellEvidence(doc, cell); ref.Location != "" {
 			part.plain = append(part.plain, value{grade, ref})
 		}
 	}
+}
+
+// addImpactChoices 用途 读取当前栏的实勾客体和程度，并保留无法归类的实勾状态。
+// 参数 doc、cell 为备案表原件和当前值格，gradeMarks 为该格已解析的实勾等级数量。
+// 返回值 无。
+func (part *filingProtectionPart) addImpactChoices(doc Document, cell filingFormCell, gradeMarks int) {
+	marks := filingProtectionImpactMark.FindAllStringSubmatch(cell.Text, -1)
+	part.unknownChecks = part.unknownChecks ||
+		countFilingProtectionMarks(cell.Text) != gradeMarks+len(marks)
+	for _, match := range marks {
+		subject := protectionSubjectIndex(match[1])
+		degree := slices.Index(protectionDegrees[:], match[2])
+		if subject < 0 || degree < 0 {
+			part.unknownChecks = true
+			continue
+		}
+		ref := filingDetailEvidence(doc, cell, match[0])
+		ref.Quote = evidenceQuote(match[0])
+		part.impacts = append(part.impacts, protectionImpactChoice{subject, degree, ref})
+	}
+}
+
+// countFilingProtectionMarks 用途 计算单元格中真正勾选的标记数量，检测未能识别的选项。
+// 参数 text 为已保留实际勾选字形的值格原文。
+// 返回值 实勾字形总数。
+func countFilingProtectionMarks(text string) int {
+	count := 0
+	for _, mark := range "☑☒✓✔√" {
+		count += strings.Count(text, string(mark))
+	}
+	return count
 }
 
 // grade 用途 获取该物理栏唯一有证据的实填等级，实际存在选择框时只使用勾选。

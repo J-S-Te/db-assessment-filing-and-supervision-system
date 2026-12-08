@@ -1,0 +1,241 @@
+# 官方审核规则、语义章节包、检查点与适用条件。
+version: 1
+rules:
+  - {id: object_number, group: identity, terminal: semantic}
+  - {id: system_information, group: identity, terminal: semantic}
+  - {id: unit_information, group: identity, terminal: semantic}
+  - {id: classification_date, group: identity, terminal: local_date}
+  - {id: seals, group: filing_materials, terminal: semantic}
+  - {id: responsible_person, group: identity, terminal: semantic}
+  - {id: protection_level, group: protection, terminal: semantic}
+  - {id: assets, group: assets_data, terminal: semantic}
+  - {id: business_description, group: business, terminal: semantic}
+  - {id: carried_data, group: assets_data, terminal: semantic}
+  - {id: responsible_entity, group: identity, terminal: semantic}
+  - {id: filing_certificate, group: filing_materials, terminal: semantic}
+bundles:
+  A: [R01, R02, R05, R14]
+  B: [R02, R14]
+  C: [R03, R10]
+  D: [R06, R07, R08, R09, R10, R11, R12, R13, R14]
+  E: [R03, R04, R06, R08, R09]
+# 新增地方子项时复用现有执行模式、章节包和适用条件。
+checkpoints:
+  - {rule: object_number, id: object_number, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: object_number, id: report_object_number, mode: AI_EXTRACT, bundle: A, when: report_contains_same_kind_object_number, report: R02}
+  - {rule: object_number, id: object_number_pair, mode: CODE_ONLY, bundle: A, when: report_contains_same_kind_object_number, report: R02}
+  - {rule: object_number, id: current_count, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: object_number, id: total_count, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: object_number, id: object_count_relation, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: object_number, id: filing_current_report_level, mode: CODE_ONLY, bundle: A, when: one_current_object_with_paired_report, report: R14}
+  - {rule: object_number, id: filing_table_1_count, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: object_number, id: filing_table_2_count, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: object_number, id: filing_table_3_count, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: object_number, id: filing_table_4_count, mode: CODE_ONLY, bundle: B, when: new_technology_applies, report: R02-08}
+  - {rule: object_number, id: filing_table_5_count, mode: CODE_ONLY, bundle: D, when: level_3_or_above, report: R14}
+  - {rule: object_number, id: filing_table_6_count, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit, report: R04}
+  - {rule: system_information, id: filing_cover_system_name, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: system_information, id: report_system_name, mode: AI_EXTRACT, bundle: A, when: classification_report, report: R02-01}
+  - {rule: system_information, id: report_system_name_consistency, mode: CODE_ONLY, bundle: A, when: classification_report, report: R14-03}
+  - {rule: system_information, id: report_conclusion_object_name, mode: CODE_ONLY, bundle: A, when: same_object_form_and_report, report: R14-03}
+  - {rule: system_information, id: filing_form_branch_parent_system, mode: CODE_ONLY, bundle: A, when: table2_is_subsystem}
+  - {rule: unit_information, id: filing_cover_unit_name, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: unit_information, id: filing_unit_address, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: unit_information, id: filing_unit_postcode, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: unit_information, id: filing_unit_type_selection, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: unit_information, id: filing_industry_selection, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: unit_information, id: filing_industry_other_remark, mode: CODE_ONLY, bundle: A, when: table1_industry_other_selected}
+  - {rule: unit_information, id: filing_industry_identity, mode: AI_SEMANTIC, bundle: A, when: trusted_unit_directory_bound}
+  - {rule: unit_information, id: report_unit_name, mode: AI_EXTRACT, bundle: A, when: classification_report, report: R01-07}
+  - {rule: unit_information, id: report_unit_name_match, mode: CODE_ONLY, bundle: A, when: classification_report, report: R01-07}
+  - {rule: unit_information, id: filing_form_branch_parent_unit, mode: CODE_ONLY, bundle: A, when: table2_is_subsystem}
+  - {rule: classification_date, id: filing_cover_dates, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: classification_date, id: filing_form_dates, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: classification_date, id: report_classification_date, mode: AI_EXTRACT, bundle: A, when: classification_report, report: R14, evidence: date}
+  - {rule: classification_date, id: report_commission_date, mode: AI_EXTRACT, bundle: A, when: classification_report, report: R01}
+  - {rule: classification_date, id: form_report_classification_date, mode: CODE_ONLY, bundle: A, when: same_object_form_and_report, report: R14}
+  - {rule: classification_date, id: form_report_commission_date, mode: CODE_ONLY, bundle: A, when: same_object_form_and_report, report: R01}
+  - {rule: responsible_person, id: report_direct_supervisor, mode: AI_EXTRACT, bundle: A, when: classification_report, report: R05-02}
+  - {rule: responsible_person, id: responsibility_contact_name, mode: CODE_ONLY, bundle: A, when: same_object_form_and_report, report: R05-02}
+  - {rule: unit_information, id: filing_unit_lead_identity, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: unit_information, id: filing_unit_lead_responsibility, mode: AI_SEMANTIC, bundle: A, when: filing_form}
+  - {rule: responsible_entity, id: filing_network_security_department, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: responsible_entity, id: filing_data_security_department, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: responsible_entity, id: filing_network_security_contact, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: responsible_entity, id: filing_data_security_contact, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: responsible_entity, id: report_construction_month, mode: AI_EXTRACT, bundle: A, when: classification_report, report: R01-01}
+  - {rule: responsible_entity, id: report_builder, mode: AI_SEMANTIC, bundle: A, when: classification_report, report: R01-02}
+  - {rule: responsible_entity, id: report_operator, mode: AI_SEMANTIC, bundle: A, when: classification_report, report: R01-03}
+  - {rule: responsible_entity, id: report_security_department, mode: AI_SEMANTIC, bundle: A, when: classification_report, report: R01-04}
+  - {rule: responsible_entity, id: report_classification_owner, mode: AI_SEMANTIC, bundle: A, when: classification_report, report: R01-05}
+  - {rule: responsible_entity, id: report_network_protection_duty, mode: AI_SEMANTIC, bundle: A, when: classification_report, report: R01-06}
+  - {rule: responsible_entity, id: report_data_protection_duty, mode: AI_SEMANTIC, bundle: A, when: classification_report, report: R01-06}
+  - {rule: responsible_entity, id: report_duty_unit, mode: AI_SEMANTIC, bundle: A, when: classification_report, report: R05-01}
+  - {rule: responsible_entity, id: report_duty_division, mode: AI_SEMANTIC, bundle: A, when: classification_report, report: R05-02}
+  - {rule: responsible_entity, id: report_duty_consistency, mode: AI_SEMANTIC, bundle: A, when: classification_report, report: R05-03}
+  - {rule: seals, id: filing_cover_seal, mode: AI_EXTRACT, bundle: B, when: material_seal_required}
+  - {rule: seals, id: report_seal, mode: AI_EXTRACT, bundle: B, when: material_seal_required, report: R14}
+  - {rule: assets, id: filing_object_type, mode: CODE_ONLY, bundle: B, when: filing_form}
+  - {rule: assets, id: filing_network_deploy_scope, mode: CODE_ONLY, bundle: B, when: filing_form}
+  - {rule: assets, id: filing_network_nature, mode: CODE_ONLY, bundle: B, when: filing_form}
+  - {rule: assets, id: filing_form_branch_internet_source_ip, mode: CODE_ONLY, bundle: B, when: table2_internet_selected}
+  - {rule: assets, id: filing_form_branch_internet_domain, mode: CODE_ONLY, bundle: B, when: table2_internet_selected}
+  - {rule: assets, id: filing_form_branch_internet_protocol_port, mode: CODE_ONLY, bundle: B, when: table2_internet_selected}
+  - {rule: assets, id: report_physical_environment, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-02}
+  - {rule: assets, id: report_network_structure, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-03}
+  - {rule: assets, id: report_network_boundary, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-04}
+  - {rule: assets, id: report_security_measures, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-05}
+  - {rule: assets, id: report_equipment_deployment, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-06}
+  - {rule: assets, id: topology_ocr_labels, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02}
+  - {rule: assets, id: report_topology_scope, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-07}
+  - {rule: assets, id: topology_visual_zones, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
+  - {rule: assets, id: topology_visual_links, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
+  - {rule: assets, id: topology_visual_boundary, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
+  - {rule: assets, id: topology_visual_deployment, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
+  - {rule: assets, id: topology_asset_identity, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
+  - {rule: assets, id: topology_asset_location, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
+  - {rule: assets, id: topology_asset_count, mode: AI_EXTRACT, bundle: B, when: classification_report, report: R02-07}
+  - {rule: assets, id: topology_vs_text_count, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
+  - {rule: assets, id: report_technology_usage, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-08}
+  - {rule: assets, id: form_report_technology_usage, mode: AI_SEMANTIC, bundle: B, when: same_object_form_and_report, report: R02-08}
+  - {rule: assets, id: form_report_cloud_deployment, mode: CODE_ONLY, bundle: B, when: same_object_form_and_report, report: R02-08}
+  - {rule: assets, id: report_r02_heading_number, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02}
+  - {rule: assets, id: filing_form_branch_materials_applicability, mode: CODE_ONLY, bundle: B, when: main_material}
+  - {rule: filing_certificate, id: cloud_certificate_applicability, mode: CODE_ONLY, bundle: B, when: main_material, report: R02-08}
+  - {rule: filing_certificate, id: bigdata_certificate_applicability, mode: CODE_ONLY, bundle: B, when: main_material, report: R02-08}
+  - {rule: filing_certificate, id: cloud_certificate_provided, mode: CODE_ONLY, bundle: B, when: cloud_customer_platform_proof_required}
+  - {rule: filing_certificate, id: bigdata_certificate_provided, mode: CODE_ONLY, bundle: B, when: big_data_application_or_resource_proof_required}
+  - {rule: filing_certificate, id: cloud_certificate_content, mode: AI_EXTRACT, bundle: B, when: cloud_customer_platform_proof_required, report: R02-08}
+  - {rule: filing_certificate, id: bigdata_certificate_content, mode: AI_EXTRACT, bundle: B, when: big_data_application_or_resource_proof_required, report: R02-08}
+  - {rule: filing_certificate, id: cloud_certificate_identity_pair, mode: CODE_ONLY, bundle: B, when: cloud_customer_platform_proof_required, report: R02-08}
+  - {rule: filing_certificate, id: bigdata_certificate_identity_pair, mode: CODE_ONLY, bundle: B, when: big_data_application_or_resource_proof_required, report: R02-08}
+  - {rule: business_description, id: filing_business_type, mode: CODE_ONLY, bundle: C, when: filing_form}
+  - {rule: business_description, id: filing_business_description, mode: AI_SEMANTIC, bundle: C, when: filing_form}
+  - {rule: business_description, id: filing_form_branch_cross_province_quantity, mode: CODE_ONLY, bundle: C, when: table2_cross_province_selected}
+  - {rule: business_description, id: filing_form_branch_cross_city_quantity, mode: CODE_ONLY, bundle: C, when: table2_cross_city_selected}
+  - {rule: business_description, id: report_business_boundary, mode: AI_SEMANTIC, bundle: C, when: classification_report, report: R03-01}
+  - {rule: business_description, id: report_business_functions, mode: AI_SEMANTIC, bundle: C, when: classification_report, report: R03-02}
+  - {rule: business_description, id: report_service_audience, mode: AI_SEMANTIC, bundle: C, when: classification_report, report: R03-03}
+  - {rule: business_description, id: report_business_scale, mode: AI_SEMANTIC, bundle: C, when: classification_report, report: R03-04}
+  - {rule: business_description, id: report_interconnection, mode: AI_SEMANTIC, bundle: C, when: classification_report, report: R03-05}
+  - {rule: business_description, id: filing_interconnection_consistency, mode: AI_SEMANTIC, bundle: C, when: same_object_form_and_report, report: R03-05}
+  - {rule: business_description, id: report_system_data_call, mode: AI_SEMANTIC, bundle: C, when: classification_report, report: R03-06}
+  - {rule: business_description, id: report_subsystem_consistency, mode: AI_SEMANTIC, bundle: C, when: report_has_subsystem_table, report: R03-07}
+  - {rule: business_description, id: report_subsystem_row, mode: AI_EXTRACT, bundle: C, when: report_has_subsystem_table, report: R03-07}
+  - {rule: business_description, id: report_system_service_scope, mode: AI_SEMANTIC, bundle: C, when: classification_report, report: R10-01}
+  - {rule: business_description, id: report_system_service_audience, mode: AI_SEMANTIC, bundle: C, when: classification_report, report: R10-02}
+  - {rule: business_description, id: report_support_system_levels, mode: AI_EXTRACT, bundle: C, when: actual_platform_or_base_support, report: R10-03}
+  - {rule: protection_level, id: filing_business_grade, mode: CODE_ONLY, bundle: D, when: filing_form}
+  - {rule: protection_level, id: filing_service_grade, mode: CODE_ONLY, bundle: D, when: filing_form}
+  - {rule: protection_level, id: filing_final_grade, mode: CODE_ONLY, bundle: D, when: filing_form}
+  - {rule: protection_level, id: business_subject, mode: AI_EXTRACT, bundle: D, when: classification_report, report: R07}
+  - {rule: protection_level, id: business_impact_subject, mode: AI_SEMANTIC, bundle: D, when: classification_report, report: R08-01}
+  - {rule: protection_level, id: business_degree, mode: AI_EXTRACT, bundle: D, when: classification_report, report: R08-02}
+  - {rule: protection_level, id: business_impact_reason, mode: AI_SEMANTIC, bundle: D, when: classification_report, report: R08-03, evidence: causal}
+  - {rule: protection_level, id: business_report_grade, mode: AI_EXTRACT, bundle: D, when: classification_report, report: R09-01, evidence: level}
+  - {rule: protection_level, id: business_data_grade_floor, mode: CODE_ONLY, bundle: D, when: classification_report, report: R09-01}
+  - {rule: protection_level, id: business_matrix, mode: CODE_ONLY, bundle: D, when: classification_report, report: R09-02}
+  - {rule: protection_level, id: business_matrix_labels, mode: CODE_ONLY, bundle: D, when: classification_report, report: R09-03}
+  - {rule: protection_level, id: business_matrix_fill, mode: CODE_ONLY, bundle: D, when: classification_report, report: R09-04}
+  - {rule: protection_level, id: service_subject, mode: AI_EXTRACT, bundle: D, when: classification_report, report: R11-01}
+  - {rule: protection_level, id: service_impact_subject, mode: AI_SEMANTIC, bundle: D, when: classification_report, report: R11-02}
+  - {rule: protection_level, id: service_degree, mode: AI_EXTRACT, bundle: D, when: classification_report, report: R12-01}
+  - {rule: protection_level, id: service_impact_reason, mode: AI_SEMANTIC, bundle: D, when: classification_report, report: R12-02, evidence: causal}
+  - {rule: protection_level, id: service_report_grade, mode: AI_EXTRACT, bundle: D, when: classification_report, report: R13-01, evidence: level}
+  - {rule: protection_level, id: service_matrix, mode: CODE_ONLY, bundle: D, when: classification_report, report: R13-01}
+  - {rule: protection_level, id: service_matrix_labels, mode: CODE_ONLY, bundle: D, when: classification_report, report: R13-02}
+  - {rule: protection_level, id: service_matrix_fill, mode: CODE_ONLY, bundle: D, when: classification_report, report: R13-03}
+  - {rule: protection_level, id: report_two_component_grades, mode: CODE_ONLY, bundle: D, when: classification_report, report: R14-01}
+  - {rule: protection_level, id: report_actual_final_grade, mode: AI_EXTRACT, bundle: D, when: classification_report, report: R14-02, evidence: level}
+  - {rule: protection_level, id: report_final_grade_maximum, mode: CODE_ONLY, bundle: D, when: classification_report, report: R14-02}
+  - {rule: protection_level, id: report_final_grade_table, mode: CODE_ONLY, bundle: D, when: classification_report, report: R14-03}
+  - {rule: protection_level, id: compare_business_grade, mode: CODE_ONLY, bundle: D, when: same_object_form_and_report, report: R09}
+  - {rule: protection_level, id: compare_service_grade, mode: CODE_ONLY, bundle: D, when: same_object_form_and_report, report: R13}
+  - {rule: protection_level, id: compare_business_matrix_selection, mode: CODE_ONLY, bundle: D, when: same_object_form_and_report, report: R09}
+  - {rule: protection_level, id: compare_service_matrix_selection, mode: CODE_ONLY, bundle: D, when: same_object_form_and_report, report: R13}
+  - {rule: protection_level, id: form_report_final_level, mode: CODE_ONLY, bundle: D, when: same_object_form_and_report, report: R14}
+  - {rule: carried_data, id: filing_data_caption, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit}
+  - {rule: carried_data, id: filing_data_name, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit}
+  - {rule: carried_data, id: filing_data_grade, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit}
+  - {rule: carried_data, id: filing_data_category, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit}
+  - {rule: carried_data, id: filing_form_branch_personal_selection, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit}
+  - {rule: carried_data, id: filing_form_branch_personal_count, mode: CODE_ONLY, bundle: E, when: table6_personal_info_selected}
+  - {rule: carried_data, id: filing_data_volume, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit}
+  - {rule: carried_data, id: filing_form_branch_monthly_growth, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit}
+  - {rule: carried_data, id: filing_data_sources, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit}
+  - {rule: carried_data, id: filing_form_branch_other_data_source, mode: CODE_ONLY, bundle: E, when: table6_other_data_source_selected}
+  - {rule: carried_data, id: filing_storage_location, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit}
+  - {rule: carried_data, id: report_data_system_scope, mode: AI_SEMANTIC, bundle: E, when: classification_report, report: R04-01}
+  - {rule: carried_data, id: report_data_categories, mode: AI_EXTRACT, bundle: E, when: classification_report, report: R04-02}
+  - {rule: carried_data, id: report_data_storage_location, mode: AI_EXTRACT, bundle: E, when: classification_report, report: R04-03}
+  - {rule: carried_data, id: report_data_responsibility, mode: AI_EXTRACT, bundle: E, when: classification_report, report: R04-04}
+  - {rule: carried_data, id: report_data_classification, mode: AI_EXTRACT, bundle: E, when: classification_report, report: R04-05}
+  - {rule: carried_data, id: report_data_exchange, mode: AI_SEMANTIC, bundle: E, when: classification_report, report: R04-06}
+  - {rule: carried_data, id: report_data_processing, mode: AI_SEMANTIC, bundle: E, when: classification_report, report: R04-07}
+  - {rule: carried_data, id: data_call_flow_consistency, mode: AI_SEMANTIC, bundle: E, when: same_object_data_and_flow_direction, report: R03-06}
+  - {rule: carried_data, id: report_business_data_volume, mode: AI_EXTRACT, bundle: E, when: classification_report, report: R06}
+  - {rule: carried_data, id: report_business_data_category_pair, mode: CODE_ONLY, bundle: E, when: classification_report, report: R06}
+  - {rule: carried_data, id: filing_report_data_pair, mode: AI_SEMANTIC, bundle: E, when: same_object_form_and_report, report: R04}
+  - {rule: unit_information, id: filing_unit_name, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: unit_information, id: filing_unit_credit_code, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: unit_information, id: district_code, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: unit_information, id: filing_affiliation, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: business_description, id: filing_service_scope, mode: CODE_ONLY, bundle: C, when: filing_form}
+  - {rule: business_description, id: filing_service_audience, mode: CODE_ONLY, bundle: C, when: filing_form}
+  - {rule: business_description, id: filing_interconnection, mode: CODE_ONLY, bundle: C, when: filing_form}
+  - {rule: carried_data, id: filing_internal_data_flow, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit}
+  - {rule: carried_data, id: filing_external_data_interaction, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit}
+  - {rule: carried_data, id: filing_data_department, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit}
+  - {rule: carried_data, id: filing_data_officer, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit}
+  - {rule: assets, id: filing_form_branch_cloud_adoption, mode: CODE_ONLY, bundle: B, when: table4_technology_section_present}
+  - {rule: assets, id: filing_form_branch_cloud_role, mode: CODE_ONLY, bundle: B, when: cloud_selected}
+  - {rule: assets, id: filing_form_branch_cloud_service_mode, mode: CODE_ONLY, bundle: B, when: cloud_selected}
+  - {rule: assets, id: filing_form_branch_cloud_deployment_mode, mode: CODE_ONLY, bundle: B, when: cloud_selected}
+  - {rule: assets, id: filing_form_branch_mobile_adoption, mode: CODE_ONLY, bundle: B, when: table4_technology_section_present}
+  - {rule: assets, id: filing_form_branch_mobile_application, mode: CODE_ONLY, bundle: B, when: mobile_selected}
+  - {rule: assets, id: filing_form_branch_mobile_wireless_channel, mode: CODE_ONLY, bundle: B, when: mobile_selected}
+  - {rule: assets, id: filing_form_branch_mobile_terminal, mode: CODE_ONLY, bundle: B, when: mobile_selected}
+  - {rule: assets, id: filing_form_branch_iot_adoption, mode: CODE_ONLY, bundle: B, when: table4_technology_section_present}
+  - {rule: assets, id: filing_form_branch_iot_perception, mode: CODE_ONLY, bundle: B, when: iot_selected}
+  - {rule: assets, id: filing_form_branch_iot_transmission, mode: CODE_ONLY, bundle: B, when: iot_selected}
+  - {rule: assets, id: filing_form_branch_industrial_adoption, mode: CODE_ONLY, bundle: B, when: table4_technology_section_present}
+  - {rule: assets, id: filing_form_branch_industrial_function, mode: CODE_ONLY, bundle: B, when: industrial_selected}
+  - {rule: assets, id: filing_form_branch_industrial_components, mode: CODE_ONLY, bundle: B, when: industrial_selected}
+  - {rule: assets, id: filing_form_branch_bigdata_adoption, mode: CODE_ONLY, bundle: B, when: table4_technology_section_present}
+  - {rule: assets, id: filing_form_branch_bigdata_components, mode: CODE_ONLY, bundle: B, when: bigdata_selected}
+  - {rule: assets, id: filing_form_branch_bigdata_export, mode: CODE_ONLY, bundle: B, when: bigdata_selected}
+  - {rule: assets, id: filing_form_branch_cloud_provider_customer_count, mode: CODE_ONLY, bundle: B, when: "cloud_role:云服务商"}
+  - {rule: assets, id: filing_form_branch_cloud_provider_infrastructure, mode: CODE_ONLY, bundle: B, when: "cloud_role:云服务商"}
+  - {rule: assets, id: filing_form_branch_cloud_provider_location, mode: CODE_ONLY, bundle: B, when: "cloud_role:云服务商"}
+  - {rule: assets, id: filing_form_branch_cloud_customer_provider, mode: CODE_ONLY, bundle: B, when: "cloud_role:云服务客户"}
+  - {rule: assets, id: filing_form_branch_cloud_customer_platform, mode: CODE_ONLY, bundle: B, when: "cloud_role:云服务客户"}
+  - {rule: assets, id: filing_form_branch_cloud_customer_level, mode: CODE_ONLY, bundle: B, when: "cloud_role:云服务客户"}
+  - {rule: assets, id: filing_form_branch_cloud_customer_number, mode: CODE_ONLY, bundle: B, when: "cloud_role:云服务客户"}
+  - {rule: assets, id: filing_form_branch_cloud_customer_location, mode: CODE_ONLY, bundle: B, when: "cloud_role:云服务客户"}
+  - {rule: assets, id: filing_form_branch_bigdata_platform_application_count, mode: CODE_ONLY, bundle: B, when: "bigdata_components:大数据平台"}
+  - {rule: assets, id: filing_form_branch_bigdata_platform_infrastructure, mode: CODE_ONLY, bundle: B, when: "bigdata_components:大数据平台"}
+  - {rule: assets, id: filing_form_branch_bigdata_platform_location, mode: CODE_ONLY, bundle: B, when: "bigdata_components:大数据平台"}
+  - {rule: assets, id: filing_form_branch_bigdata_application_provider, mode: CODE_ONLY, bundle: B, when: "bigdata_components:大数据应用"}
+  - {rule: assets, id: filing_form_branch_bigdata_application_platform, mode: CODE_ONLY, bundle: B, when: "bigdata_components:大数据应用"}
+  - {rule: assets, id: filing_form_branch_bigdata_application_level, mode: CODE_ONLY, bundle: B, when: "bigdata_components:大数据应用"}
+  - {rule: assets, id: filing_form_branch_bigdata_application_number, mode: CODE_ONLY, bundle: B, when: "bigdata_components:大数据应用"}
+  - {rule: protection_level, id: filing_form_branch_grading_05_status, mode: CODE_ONLY, bundle: D, when: filing_form}
+  - {rule: protection_level, id: filing_form_branch_grading_05_attachment, mode: CODE_ONLY, bundle: D, when: table3_report_declared_present}
+  - {rule: protection_level, id: filing_form_branch_grading_06_status, mode: CODE_ONLY, bundle: D, when: table3_expert_state_present}
+  - {rule: protection_level, id: filing_form_branch_grading_06_attachment, mode: CODE_ONLY, bundle: D, when: table3_expert_review_completed}
+  - {rule: responsible_entity, id: filing_form_branch_grading_07_status, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: responsible_entity, id: filing_form_branch_grading_08_name, mode: CODE_ONLY, bundle: A, when: table3_supervisory_department_exists}
+  - {rule: responsible_entity, id: filing_form_branch_grading_09_status, mode: CODE_ONLY, bundle: A, when: table3_supervisory_department_exists}
+  - {rule: responsible_entity, id: filing_form_branch_grading_09_attachment, mode: CODE_ONLY, bundle: A, when: table3_supervisory_review_completed}
+  - {rule: assets, id: filing_form_branch_materials_01_status, mode: CODE_ONLY, bundle: B, when: level_3_or_above}
+  - {rule: assets, id: filing_form_branch_materials_01_attachment, mode: CODE_ONLY, bundle: B, when: filing_form_branch_materials_01_status_present_at_level_3}
+  - {rule: responsible_entity, id: filing_form_branch_materials_02_status, mode: CODE_ONLY, bundle: B, when: level_3_or_above}
+  - {rule: responsible_entity, id: filing_form_branch_materials_02_attachment, mode: CODE_ONLY, bundle: B, when: filing_form_branch_materials_02_status_present_at_level_3}
+  - {rule: assets, id: filing_form_branch_materials_03_status, mode: CODE_ONLY, bundle: B, when: level_3_or_above}
+  - {rule: assets, id: filing_form_branch_materials_03_attachment, mode: CODE_ONLY, bundle: B, when: filing_form_branch_materials_03_status_present_at_level_3}
+  - {rule: assets, id: filing_form_branch_materials_04_status, mode: CODE_ONLY, bundle: B, when: level_3_or_above}
+  - {rule: assets, id: filing_form_branch_materials_04_attachment, mode: CODE_ONLY, bundle: B, when: filing_form_branch_materials_04_status_present_at_level_3}
+  - {rule: responsible_entity, id: filing_form_branch_materials_05_status, mode: CODE_ONLY, bundle: B, when: level_3_or_above}
+  - {rule: responsible_entity, id: filing_form_branch_materials_05_attachment, mode: CODE_ONLY, bundle: B, when: filing_form_branch_materials_05_status_present_at_level_3}
+  - {rule: responsible_entity, id: filing_form_branch_materials_06_status, mode: CODE_ONLY, bundle: B, when: level_3_or_above}
+  - {rule: responsible_entity, id: filing_form_branch_materials_06_attachment, mode: CODE_ONLY, bundle: B, when: filing_form_branch_materials_06_status_present_at_level_3}

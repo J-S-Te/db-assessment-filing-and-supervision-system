@@ -14,6 +14,10 @@ var reportDateFieldLabels = func() map[string]string {
 	fields["实际投入运行时间"] = "commission_date"
 	fields["实际投运日期"] = "commission_date"
 	fields["实际投运时间"] = "commission_date"
+	fields["投运日期"] = "commission_date"
+	fields["投运时间"] = "commission_date"
+	fields["正式投运日期"] = "commission_date"
+	fields["正式投运时间"] = "commission_date"
 	fields["正式上线日期"] = "commission_date"
 	return fields
 }()
@@ -46,7 +50,7 @@ func appendReportDateReadings(fields map[string][]value, doc Document, line Line
 
 // reportDateClause 用途 识别当前对象有明确日期标签或已发生事件的报告短句。
 // 参数 clause 为已排除示例、占位及版式说明的原文。
-// 返回值 日期字段与完整公历日，无法区分时点或只记录计划时为空。
+// 返回值 日期字段与原件精度，无法区分时点或只记录计划时为空。
 func reportDateClause(clause string) (string, string) {
 	text := headingPrefix.ReplaceAllString(clause, "")
 	if match := reportDatedEvent.FindStringSubmatch(text); match != nil {
@@ -60,7 +64,7 @@ func reportDateClause(clause string) (string, string) {
 	if match := protectionFieldDeclaration.FindStringSubmatch(label); match != nil {
 		key := reportDateFieldLabels[strings.TrimSpace(match[1])]
 		if key == "classification_date" || key == "commission_date" {
-			return key, dateValue(match[2])
+			return key, crossComparableDate(match[2])
 		}
 	}
 	return "", ""

@@ -8,13 +8,14 @@ import (
 )
 
 const filingBranchPrefix = "filing_form_branch_"
+const filingCloudAdoptionLabels = "是否采用云计算技术|是否采用云计算|是否采用云计算场景"
 
 var filingBranchBox = regexp.MustCompile(`[☑☒✓✔√□☐]\s*(?:[0-9０-９]{1,2}[\s.．、]*)?`)
 var filingBranchOrdinal = regexp.MustCompile(`^[0０][1-9１-９][\s.．、]*`)
 var filingBranchAttachment = regexp.MustCompile(`(?:^|\s)附件(?:文件)?名称(?:\s*[：:]|\s+|$)`)
 
 var filingBranchTechnology = []struct{ key, labels string }{
-	{"cloud", "是否采用云计算技术|是否采用云计算|是否采用云计算场景"},
+	{"cloud", filingCloudAdoptionLabels},
 	{"mobile", "是否采用移动互联技术|是否采用移动互联|是否采用移动互联网技术"},
 	{"iot", "是否采用物联网技术|是否采用物联网|是否为物联网系统"},
 	{"industrial", "是否采用工业控制技术|是否采用工业控制|是否采用工控技术|是否为工业控制系统"},
@@ -25,11 +26,15 @@ type filingBranchField struct {
 	key, labels, options string
 }
 
+var filingCloudDeploymentField = filingBranchField{
+	"cloud_deployment_mode", "部署模式|云部署模式|云计算部署模式", "公有|私有|混合|公有云|私有云|混合云|其他",
+}
+
 var filingBranchCommonFields = map[string][]filingBranchField{
 	"cloud": {
 		{"cloud_role", "责任主体类型|云计算责任主体类型|云服务角色", "云服务商|云服务客户|服务商|客户"},
 		{"cloud_service_mode", "服务模式|云服务模式|云计算服务模式", "IaaS|PaaS|SaaS|其他"},
-		{"cloud_deployment_mode", "部署模式|云部署模式|云计算部署模式", "公有|私有|混合|公有云|私有云|混合云|其他"},
+		filingCloudDeploymentField,
 	},
 	"mobile": {
 		{"mobile_application", "移动应用软件或小程序名称|移动应用软件名称|移动应用名称|小程序名称|移动应用软件名称、小程序名称等", ""},
@@ -206,6 +211,9 @@ func planFilingTechnologyField(doc Document, group filingSubcheckRows, rows []*f
 			selected = nil
 		}
 	}
+	if field.options == "是|否" && len(selected) == 0 && input.target.Location != "" {
+		selected = branchMarkedTechnologyOption(input.evidence)
+	}
 	switch {
 	case input.known && field.options == "" && branchBlank(input.text):
 		outcome.Failed = []string{title + "未填写，应在表四本场景的对应栏补填"}
@@ -217,6 +225,30 @@ func planFilingTechnologyField(doc Document, group filingSubcheckRows, rows []*f
 		outcome.Manual = []string{title + "的实填位置、选项或适用说明待核"}
 	}
 	return filingBranchCheck(doc, group, "assets", field.key, title, input, outcome), selected
+}
+
+// branchMarkedTechnologyOption 用途 识别值格中唯一勾选的是或否，兼容空框未进入文本层的表四。
+// 参数 refs 为已绑定该采用栏格位的原始出处。
+// 返回值 一项明确勾选值，同时出现两种选择或没有实际勾选时为空。
+func branchMarkedTechnologyOption(refs []Evidence) []string {
+	var choice string
+	for _, ref := range refs {
+		if !hasPhysicalReviewLocation(ref) || !HasDirectQuote([]Evidence{ref}) {
+			continue
+		}
+		marks := checkedTechnologyOption.FindAllStringSubmatch(ref.Quote, 2)
+		if len(marks) == 0 {
+			continue
+		}
+		if len(marks) != 1 || choice != "" && choice != marks[0][1] {
+			return nil
+		}
+		choice = marks[0][1]
+	}
+	if choice == "" {
+		return nil
+	}
+	return []string{choice}
 }
 
 // planFilingGradingBranches 用途 核对表三的报告与评审栏，以及明确存在上级部门后的栏目。
@@ -428,13 +460,13 @@ func branchAttachmentOutcome(input filingBranchInput, refs []Evidence, choice, t
 
 // branchFieldInput 用途 在当前物理范围内读取唯一明确的字段与值格。
 // 参数 doc、rows、labels 为原件、限定行和允许的精确字段标签。
-// 返回值 字段所在位置及实际填报原文。重复标签或未知列关系保持待核。
+// 返回值 字段位置、仅供本地判断的实填原文及可发布证据。重复标签或未知列关系保持待核。
 func branchFieldInput(doc Document, rows []*filingFormRow, labels string) filingBranchInput {
 	var input filingBranchInput
 	found := false
 	for _, row := range rows {
 		for index, cell := range row.Cells {
-			matched, inline, text := branchLabel(cell.Text, labels)
+			matched, inline, _ := branchLabel(cell.Text, labels)
 			if !matched {
 				continue
 			}
@@ -446,7 +478,7 @@ func branchFieldInput(doc Document, rows []*filingFormRow, labels string) filing
 			input = filingBranchInput{label: label, target: label}
 			if inline {
 				input = branchCellInput(doc, cell, label)
-				input.text = text
+				_, _, input.text = branchLabel(input.text, labels)
 			} else if next := index + 1; next < len(row.Cells) &&
 				!branchKnownTechnologyLabel(row.Cells[next].Text) &&
 				(next == len(row.Cells)-1 || branchKnownTechnologyLabel(row.Cells[next+1].Text)) {

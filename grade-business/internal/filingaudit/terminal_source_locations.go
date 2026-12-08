@@ -17,6 +17,8 @@ var terminalFlowConditionalAdvice = regexp.MustCompile(`^如存在([^，,。；;
 // 参数 checks、coverage、docs 为已核验规则、字段回执及同批材料。
 // 返回值 可持久化的待办，无法确认归属的独立事项保留原样。
 func PublishTerminalAuditIssues(checks []Result, coverage *Coverage, docs []Document) []Issue {
+	owners := materialObjectKeys(docs)
+	settleCoverageCheckpoints(coverage, owners)
 	issues := AuditIssues(checks, coverage)
 	issues = suppressContradictedIssues(issues, docs)
 	formDoc, _ := issueReviewDocument(docs, form)
@@ -55,6 +57,7 @@ func PublishTerminalAuditIssues(checks []Result, coverage *Coverage, docs []Docu
 	// 问题卡同样受对象作用域约束：越对象引用整体降待核。
 	issues = guardObjectIssues(issues, docs, true)
 	issues = suppressCheckedPendingIssues(issues, coverage)
+	issues = settlePublicationIssues(issues, coverage, owners)
 	word, pdf := newWordEvidenceIndex(docs), newPDFEvidenceIndex(docs)
 	for i, issue := range issues {
 		original := issue.Evidence

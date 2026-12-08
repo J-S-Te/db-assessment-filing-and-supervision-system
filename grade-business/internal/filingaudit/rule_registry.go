@@ -10,21 +10,20 @@ type ruleRegistration struct {
 	Terminal  string
 }
 
-// ruleRegistry 登记全部 12 条正式规则的运行时映射。
-// 后续 D1 阶段可继续把子项计划、终审/归并策略纳入这里；当前只收拢规则组与本地求值。
-var ruleRegistry = []ruleRegistration{
-	{ID: "object_number", Group: "identity", Materials: []string{form, report}, Local: evaluateObjectNumber, Terminal: "semantic"},
-	{ID: SystemInformationRuleID, Group: "identity", Materials: []string{form, report}, Local: evaluateSystemInformation, Terminal: "semantic"},
-	{ID: UnitInformationRuleID, Group: "identity", Materials: []string{form, report}, Local: evaluateUnitInformation, Terminal: "semantic"},
-	{ID: "classification_date", Group: "identity", Materials: []string{form, report}, Local: evaluateDates, Terminal: "local_date"},
-	{ID: "seals", Group: "filing_materials", Materials: []string{form, report}, Local: evaluateSeals, Terminal: "semantic"},
-	{ID: "responsible_person", Group: "identity", Materials: []string{form, report}, Local: evaluateResponsiblePerson, Terminal: "semantic"},
-	{ID: "protection_level", Group: "protection", Materials: []string{form, report}, Local: evaluateLevels, Terminal: "semantic"},
-	{ID: "assets", Group: "assets_data", Materials: []string{form, report}, Local: evaluateAssets, Terminal: "semantic"},
-	{ID: "business_description", Group: "business", Materials: []string{form, report}, Local: evaluateBusiness, Terminal: "semantic"},
-	{ID: "carried_data", Group: "assets_data", Materials: []string{form, report}, Local: evaluateCarriedData, Terminal: "semantic"},
-	{ID: "responsible_entity", Group: "identity", Materials: []string{form, report}, Local: evaluateResponsibleEntity, Terminal: "semantic"},
-	{ID: "filing_certificate", Group: "filing_materials", Materials: []string{form, report}, Local: evaluateCertificate, Terminal: "semantic"},
+// localRuleHandlers 将正式规则标识绑定到已有确定性执行器。
+var localRuleHandlers = map[string]func(*evaluation, auditInput){
+	"object_number":         evaluateObjectNumber,
+	SystemInformationRuleID: evaluateSystemInformation,
+	UnitInformationRuleID:   evaluateUnitInformation,
+	"classification_date":   evaluateDates,
+	"seals":                 evaluateSeals,
+	"responsible_person":    evaluateResponsiblePerson,
+	"protection_level":      evaluateLevels,
+	"assets":                evaluateAssets,
+	"business_description":  evaluateBusiness,
+	"carried_data":          evaluateCarriedData,
+	"responsible_entity":    evaluateResponsibleEntity,
+	"filing_certificate":    evaluateCertificate,
 }
 
 // ruleRegistrationFor 用途 按规则标识读取注册表条目。

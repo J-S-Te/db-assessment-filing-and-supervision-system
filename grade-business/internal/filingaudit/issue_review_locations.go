@@ -242,9 +242,7 @@ func issueHasReviewEvidence(issue Issue, doc Document, target issueReviewTarget)
 		return false
 	}
 	return slices.ContainsFunc(issue.Evidence, func(ref Evidence) bool {
-		location, _, _ := strings.Cut(ref.Location, " · ")
-		return ref.materialKey() == doc.materialKey() && (ref.WordAnchor.Paragraph > 0 ||
-			originalWordParagraph.MatchString(location) || issuePageLocation.MatchString(ref.Location))
+		return ref.materialKey() == doc.materialKey() && hasPhysicalReviewLocation(ref)
 	})
 }
 

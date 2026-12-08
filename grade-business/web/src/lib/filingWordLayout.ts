@@ -1,4 +1,14 @@
 import type { Options } from 'docx-preview'
+import { containsWordQuote, wordCitationPictureIndex, wordLayoutParagraphIndex } from './filingReviewEvidence.ts'
+import type { FilingTextDocument } from './filingReviewEvidence.ts'
+
+export type WordLayoutCitation = {
+  document?: FilingTextDocument
+  paragraph: number
+  quote?: string
+  pictureName?: string
+  wordCell?: { table: number; row: number; column: number }
+}
 
 const symbolAttribute = 'data-word-layout-symbol'
 const legacyCheckboxText = /([\uf030\uf052\uf0a3])/u
@@ -81,4 +91,92 @@ export function wordLayoutGridCell<T extends { colSpan: number; rowSpan: number 
     }
   }
   return (occupied[column]?.through ?? 0) >= row ? occupied[column]?.cell : undefined
+}
+
+/**
+ * 用途 绑定原件书签段号及正文顶层表格的物理单元格位置。
+ * 参数 page 为 Word 渲染结果，prefix 为原件预览返回的书签前缀。
+ * 返回值 无，坐标随版式 DOM 一起进入预览框。
+ */
+export function markWordLayoutAnchors(page: HTMLElement, prefix: string) {
+  if (/^filing_review_[a-f0-9]{16}_$/.test(prefix)) {
+    for (const marker of page.querySelectorAll<HTMLElement>(`[id^="${prefix}"]`)) {
+      const paragraph = marker.closest('p')
+      const number = marker.id.slice(prefix.length)
+      if (paragraph && /^[1-9]\d*$/u.test(number)) paragraph.dataset.paragraphIndex = number
+    }
+  }
+  const tables = page.querySelectorAll<HTMLTableElement>('section.docx > article > table')
+  tables.forEach((table, tableIndex) => Array.from(table.rows).forEach((row, rowIndex) => {
+    let column = 1
+    for (const cell of Array.from(row.cells)) {
+      // 跳过渲染器为 gridBefore/gridAfter 补出的占位格，沿用 Go 的原表格列口径。
+      if (!cell.childElementCount && cell.style.border === 'none') continue
+      cell.dataset.table = String(tableIndex + 1)
+      cell.dataset.row = String(rowIndex + 1)
+      cell.dataset.column = String(column)
+      column += cell.colSpan
+    }
+  }))
+}
+
+/**
+ * 用途 在当前 Word 版式上高亮实际节点并滚动到视口中间。
+ * 参数 content 为原文预览 DOM，citation 为批注出处，convertedLegacy 表示旧 DOC 转换版式。
+ * 返回值 已加红框的段落、单元格或图片。缺少可辨认的出处时为空。
+ */
+export function revealWordLayoutCitation(content: Document, citation?: WordLayoutCitation, convertedLegacy = false) {
+  content.querySelector('[data-word-layout-citation]')?.removeAttribute('data-word-layout-citation')
+  if (!citation) return
+  const anchor = wordLayoutCitationElement(content, citation, convertedLegacy)
+  if (!anchor?.getClientRects().length) return
+  anchor.dataset.wordLayoutCitation = ''
+  anchor.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+  return anchor
+}
+
+/**
+ * 用途 用 Word 节点自身的格位、段落书签或当前文档内的引文找出处。
+ * 参数 content、citation、convertedLegacy 为版式 DOM、批注出处和旧 DOC 转换标志。
+ * 返回值 可直接高亮的节点。出现多处相同引文且坐标无法消歧时为空。
+ */
+function wordLayoutCitationElement(content: Document, citation: WordLayoutCitation, convertedLegacy: boolean) {
+  if (citation.pictureName) {
+    const pictures = [...content.querySelectorAll<HTMLImageElement>(
+      'img[data-word-picture-paragraph][data-word-picture-name]',
+    )]
+    const index = wordCitationPictureIndex(pictures.map(picture => ({
+      paragraph: Number(picture.dataset.wordPictureParagraph), name: picture.dataset.wordPictureName ?? '',
+    })), citation.paragraph, citation.pictureName)
+    const picture = index === undefined ? undefined : pictures[index]
+    return picture?.closest('p') ?? picture
+  }
+
+  const cell = citation.wordCell
+  const quote = citation.quote?.trim()
+  const physicalCell = cell ? content.querySelector<HTMLTableCellElement>(
+    `[data-table="${cell.table}"][data-row="${cell.row}"][data-column="${cell.column}"]`,
+  ) : undefined
+  const table = physicalCell?.closest<HTMLTableElement>('table')
+  const cellNode = cell && table && physicalCell?.style.display === 'none'
+    ? wordLayoutGridCell(Array.from(table.rows, row => ({
+        cells: Array.from(row.cells).filter(item => item.dataset.column && item.style.display !== 'none'),
+      })), cell.row, cell.column)
+    : physicalCell
+  if (cellNode && cellNode.style.display !== 'none' && (!quote || containsWordQuote(wordLayoutParagraphText(cellNode), quote))) return cellNode
+
+  const paragraphs = [...content.querySelectorAll<HTMLElement>('section.docx > article p')]
+    .filter(paragraph => paragraph.closest<HTMLElement>('td,th')?.style.display !== 'none')
+  const exact = paragraphs.flatMap((paragraph, index) =>
+    paragraph.dataset.paragraphIndex === String(citation.paragraph) ? [index] : [])
+  const pages = new Map<Element | null, number>([...content.querySelectorAll('section.docx')]
+    .map((page, index) => [page, index]))
+  const index = !quote && exact.length === 1 ? exact[0] : wordLayoutParagraphIndex(
+    citation.document ?? { fileName: '', sections: [], category: '' }, citation.paragraph,
+    paragraphs.map(wordLayoutParagraphText), {
+      quote, anchorIndexes: exact, convertedLegacy, recoverOffset: true,
+      pages: paragraphs.map(paragraph => pages.get(paragraph.closest('section.docx'))),
+    })
+  const paragraph = index === undefined ? undefined : paragraphs[index]
+  return (cell && paragraph?.closest<HTMLElement>('td,th')) || paragraph
 }

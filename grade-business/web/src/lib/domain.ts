@@ -119,6 +119,7 @@ export const filingRuleExecutionLabels: Record<FilingRuleExecutionStatus, string
 }
 
 export interface FilingAuditSubcheck {
+  publicationKey?: string
   ruleId: string
   key: string
   scopeKey?: string
@@ -131,6 +132,7 @@ export interface FilingAuditSubcheck {
 export interface FilingAuditCoverage {
   status: 'complete' | 'partial' | 'unknown'
   gaps?: {
+    publicationKey?: string
     attachmentId?: string
     fileName?: string
     scopeId?: FilingAuditMaterialScope
@@ -347,8 +349,11 @@ export interface FilingMaterialReview {
 export type FilingIssueDecision = 'confirmed' | 'dismissed' | 'checked'
 
 export interface FilingAuditIssue {
+  publicationKey?: string
   issueId: string
   occurrenceKey?: string
+  findingType?: string
+  terminalFinding?: boolean
   checkKey?: string
   field?: string
   ruleId?: string

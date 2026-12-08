@@ -100,7 +100,7 @@ func topologyAssetNarrative(text string) bool {
 	relation := containsOne(plain, []string{"部署", "连接", "接入", "互联", "位于", "安装"})
 	return topologyAssetModel.MatchString(plain) || networkContext && relation || containsOne(plain, []string{"交换机", "路由器", "防火墙", "网关", "服务器", "主机",
 		"终端", "虚拟机", "安全设备", "网络设备", "负载均衡", "入侵检测", "堡垒机", "存储设备",
-		"数据库", "探针", "网闸", "审计设备", "密码机", "无线控制器", "接入点", "switch", "router",
+		"数据库", "探针", "网闸", "审计设备", "日志审计", "Web应用防护", "漏洞防护", "密码机", "无线控制器", "接入点", "switch", "router",
 		"firewall", "gateway", "server", "waf", "vpn", "ids", "ips", "olt"})
 }
 
@@ -192,7 +192,7 @@ func guardTopologyAssetResult(item Result) Result {
 			continue
 		}
 		original := finding.Text
-		refs := pairedTopologyAssetEvidence(finding.Evidence, finding.Subject)
+		refs := topologyAssetFindingEvidence(finding)
 		if finding.Field == topologyAssetCountField {
 			finding = verifyTopologyAssetCount(finding, refs)
 		} else {
@@ -232,7 +232,7 @@ func verifyTopologyAssetName(finding reviewFinding, refs []Evidence) reviewFindi
 		if len(paired) == 2 {
 			finding.Kind, finding.Source, finding.Evidence = "checked", "local_rules", paired
 			relation := "一致"
-			if comparable(imageName) != comparable(textName) {
+			if targetAssetNameKey(imageName) != targetAssetNameKey(textName) {
 				finding.Kind, relation = "defect", "不一致"
 			}
 			if finding.Place == "" {

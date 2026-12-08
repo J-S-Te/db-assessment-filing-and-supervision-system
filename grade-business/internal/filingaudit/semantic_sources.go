@@ -51,7 +51,7 @@ func semanticObjects(docs []Document) []semanticObject {
 // 返回值 带对象标识的材料组，歧义材料不可送模型。
 func semanticSingleObject(doc Document) semanticObject {
 	object := documentObjectIdentity(doc)
-	names, _ := valuesFor(coreObjectNames(doc), comparable)
+	names, _ := valuesFor(coreObjectNames(doc), dateObjectName)
 	ambiguous := hasAmbiguousObjectNumbers([]Document{doc}) || len(names) > 1 ||
 		(object.id == "" && len(names) != 1) || isGlobalObjectID(object.id)
 	digest := sha256.Sum256([]byte(fmt.Sprintf("%q/%q/%q", doc.AttachmentID, doc.FileName, doc.ScopeID)))
@@ -104,8 +104,8 @@ func semanticSameObject(first, second Document) bool {
 // 参数 first、second 为已经按物理范围拆分的双边材料。
 // 返回值 两个身份字段均唯一、有原文锚点且字面一致时为真。
 func semanticSameNamedUnit(first, second Document) bool {
-	leftName, _ := uniqueSemanticCoreValue(first, coreObjectNames(first), comparable)
-	rightName, _ := uniqueSemanticCoreValue(second, coreObjectNames(second), comparable)
+	leftName, _ := uniqueSemanticCoreValue(first, coreObjectNames(first), dateObjectName)
+	rightName, _ := uniqueSemanticCoreValue(second, coreObjectNames(second), dateObjectName)
 	if leftName == "" || leftName != rightName {
 		return false
 	}

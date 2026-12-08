@@ -285,7 +285,8 @@ func publishTopologyComparisons(check *Result) {
 		}
 		switch finding.Kind {
 		case "checked", "defect", "cross_defect":
-			comparison.Evidence = pairedTopologyAssetEvidence(comparison.Evidence, finding.Subject)
+			finding.Evidence = comparison.Evidence
+			comparison.Evidence = topologyAssetFindingEvidence(finding)
 			comparison.Status = "different"
 			if finding.Kind == "checked" {
 				comparison.Status = "matched"

@@ -20,7 +20,15 @@ var (
 )
 
 // genericSummaryIssues 是没有具体核对内容的摘要复述。
-var genericSummaryIssues = []string{"原件内有独立事项需继续核实。", "原件内有独立事项需继续核实"}
+var genericSummaryIssues = []string{
+	"原件内有独立事项需继续核实",
+	"已复算最终等级等于业务信息和系统服务分项的较高值",
+	"请核对原件中本项的实填内容",
+	"目前无法确认引用位置或字段对应关系",
+	"请核对原件中本项的实填内容；目前无法确认引用位置或字段对应关系",
+	"请核对原件是否明确记载本检查项所需内容",
+	strings.TrimSuffix(compactReviewMessage("report_data_responsibility", ""), "。"),
+}
 
 var issueAdviceMarker = regexp.MustCompile("补正建议[：:]|怎么处理[：:]|建议")
 
@@ -141,11 +149,42 @@ func sameTerminalIssueOccurrence(first, second Issue) bool {
 	if !compatibleTerminalIssueLabels(first, second) {
 		return false
 	}
+	if first.Status == "pending" && second.Status == "pending" &&
+		!compatibleIssueLabel(issuePublicationCheckpointID(first), issuePublicationCheckpointID(second)) {
+		return false
+	}
+	if first.Status == "confirmed" && second.Status == "confirmed" &&
+		cmp.Or(first.Field, first.CheckKey) != "" && cmp.Or(second.Field, second.CheckKey) != "" {
+		// 同格可以支持格式、实值冲突等多个互不相同的失败事实。
+		if sameAuditIssueFact(first, second, true) {
+			return true
+		}
+		if !sameTerminalStorageLocation(first, second) {
+			return false
+		}
+	}
 	if len(first.Evidence) == 0 || len(second.Evidence) == 0 {
 		return len(first.Evidence) == 0 && len(second.Evidence) == 0
 	}
 	return issueEvidenceMatches(first.Evidence, second.Evidence, false) &&
 		issueEvidenceMatches(second.Evidence, first.Evidence, false)
+}
+
+// sameTerminalStorageLocation 用途 识别终审对存储位置说明缺失的既有跨阶段复述。
+// 参数 first、second 为同字段的两条已确认结论。
+// 返回值 两条均只把未明确存储位置作为主核验事项时为真，实际范围仍由调用方核对。
+func sameTerminalStorageLocation(first, second Issue) bool {
+	for _, issue := range []Issue{first, second} {
+		if issue.RuleID != carriedDataRuleID || issue.Field != dataStorageField ||
+			issue.FindingType != "" || strings.Contains(issue.Message, "不一致") {
+			return false
+		}
+		message, _, _ := strings.Cut(issue.Message, "。")
+		if !strings.Contains(message, "存储位置") || !containsOne(message, []string{"不明确", "未明确"}) {
+			return false
+		}
+	}
+	return true
 }
 
 // mergeIssueFacts 用途 合并同一终审主题的复述，优先采用确认结论和简明说明。
@@ -199,13 +238,30 @@ func issueAdvice(message string) string {
 
 // isGenericSummaryIssue 用途 判断是否为没有具体核对内容的摘要复述。
 // 参数 issue 为终审问题。
-// 返回值 无来源依据且只有通用措辞时为真。
+// 返回值 该项只复述模板、没有检查点及真实出处时为真。
 func isGenericSummaryIssue(issue Issue) bool {
-	if issue.Source != "summary" || len(issue.Evidence) != 0 {
+	if issue.Source != "summary" || issue.Status != "pending" || issue.TerminalFinding ||
+		issue.CheckKey != "" || issue.Field != "" || issue.Code != "" {
 		return false
 	}
-	message := strings.TrimSpace(issue.Message)
-	return slicesContainsString(genericSummaryIssues, message)
+	if slices.ContainsFunc(issue.Evidence, hasPlaceholderSourceLocation) ||
+		slices.ContainsFunc(issue.ReviewLocations, func(ref IssueReviewLocation) bool {
+			return hasPlaceholderSourceLocation(ref.Evidence)
+		}) {
+		return false
+	}
+	message := strings.TrimRight(strings.TrimSpace(issue.Message), "。；;")
+	return message == "" || slices.Contains(genericSummaryIssues, message)
+}
+
+// hasPlaceholderSourceLocation 用途 核对历史摘要是否有可打开的段页、格位或图像范围。
+// 参数 ref 为摘要引用或已补齐的人工复核位置。
+// 返回值 附件与原件位置都明确时为真。
+func hasPlaceholderSourceLocation(ref Evidence) bool {
+	cell := ref.WordAnchor
+	return ref.AttachmentID != "" && (hasPhysicalReviewLocation(ref) ||
+		cell.Table > 0 && cell.Row > 0 && cell.Column > 0 || ref.PDFAnchor.Normalized.Page > 0 ||
+		ref.VisualRegionID != "")
 }
 
 // slicesContainsString 用途 判断字符串是否在列表中。

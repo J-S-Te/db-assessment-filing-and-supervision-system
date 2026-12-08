@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // semanticFact 仅传递模型读出的原件事实，最终判定由本机生成。
@@ -23,25 +24,32 @@ type semanticReply struct {
 	SubsystemRows [][]string                   `json:"subsystem_rows"`
 }
 
-// readSemanticReply 用途 独立解码生产回包中的每个检查点，避免坏项使整个包失效。
+// readSemanticReply 用途 独立解码各协议中的每个检查点，区分 JSON 语法错误和回执缺失。
 // 参数 raw、compact 为模型正文和当前协议模式。
-// 返回值 保留格式正确的原子回执及外层协议是否可读。
+// 返回值 可独立核验的原子回执及正文是否为可读取的 JSON。
 func readSemanticReply(raw []byte, compact bool) (semanticReply, bool) {
 	var reply semanticReply
-	if !compact {
-		err := json.Unmarshal(raw, &reply)
-		return reply, err == nil && (reply.Facts != nil || reply.Checks != nil ||
-			reply.PassedCodes != nil || reply.SubsystemRows != nil)
+	if compact {
+		raw = compactReplyJSON(raw)
 	}
-	raw = compactReplyJSON(raw)
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil && json.Unmarshal(repairCompactStrings(raw), &fields) != nil {
+	var fields struct {
+		Facts         json.RawMessage `json:"facts"`
+		Checks        json.RawMessage `json:"checks"`
+		PassedCodes   json.RawMessage `json:"passed_codes"`
+		SubsystemRows json.RawMessage `json:"subsystem_rows"`
+	}
+	err := json.Unmarshal(raw, &fields)
+	if _, malformed := err.(*json.SyntaxError); malformed && compact {
+		err = json.Unmarshal(repairCompactStrings(raw), &fields)
+	}
+	if _, malformed := err.(*json.SyntaxError); malformed {
 		return reply, false
 	}
-	reply.Facts = semanticReplyItems[[]json.RawMessage](fields["facts"])
-	reply.Checks = semanticReplyItems[semanticModelItem](fields["checks"])
+	// 合法 JSON 的外层类型不合时，fields 为空，各检查点按缺少回执处理。
+	reply.Facts = semanticReplyItems[[]json.RawMessage](fields.Facts)
+	reply.Checks = semanticReplyItems[semanticModelItem](fields.Checks)
 	var codes []json.RawMessage
-	if json.Unmarshal(fields["passed_codes"], &codes) == nil && codes != nil {
+	if json.Unmarshal(fields.PassedCodes, &codes) == nil && codes != nil {
 		reply.PassedCodes = make([]string, 0, len(codes))
 		for _, part := range codes {
 			var code string
@@ -51,7 +59,7 @@ func readSemanticReply(raw []byte, compact bool) (semanticReply, bool) {
 		}
 	}
 	var rows []json.RawMessage
-	if json.Unmarshal(fields["subsystem_rows"], &rows) == nil && rows != nil {
+	if json.Unmarshal(fields.SubsystemRows, &rows) == nil && rows != nil {
 		reply.SubsystemRows = make([][]string, 0, len(rows))
 		for _, part := range rows {
 			var pair []string
@@ -60,7 +68,35 @@ func readSemanticReply(raw []byte, compact bool) (semanticReply, bool) {
 			}
 		}
 	}
-	return reply, reply.Facts != nil || reply.Checks != nil || reply.PassedCodes != nil || reply.SubsystemRows != nil
+	return reply, true
+}
+
+// readSemanticBundleReply 用途 验收语义回包并恢复已完整返回检查点的根对象封口。
+// 参数 raw、job 为供应商正文和当前已登记语义包。
+// 返回值 已解码回执及格式是否可核验，检查点内部截断时返回假。
+func readSemanticBundleReply(raw []byte, job semanticJob) (semanticReply, bool) {
+	reply, valid := readSemanticReply(raw, job.compact)
+	if valid || !job.compact {
+		return reply, valid
+	}
+	raw = compactReplyJSON(raw)
+	if len(raw) < 2 || raw[0] != '{' || raw[len(raw)-1] != '}' && raw[len(raw)-1] != ']' {
+		return semanticReply{}, false
+	}
+	reply, valid = readSemanticReply(append(bytes.Clone(raw), '}'), true)
+	if !valid {
+		return semanticReply{}, false
+	}
+	if job.bundle == bundleC && reply.SubsystemRows != nil {
+		return reply, true
+	}
+	for _, spec := range job.checks {
+		id := spec.CheckpointID
+		if reply.Checks[id].Status != "" || len(reply.Facts[id]) != 0 || slices.Contains(reply.PassedCodes, id) {
+			return reply, true
+		}
+	}
+	return semanticReply{}, false
 }
 
 // semanticReplyItems 用途 逐项解码同类检查点，格式无效时保留该项的零值作为待核记录。
@@ -110,13 +146,81 @@ func (ref semanticQuote) citation() aiCitation {
 
 type semanticModelFinding struct {
 	aiFinding
-	Evidence []semanticQuote `json:"evidence"`
+	Evidence    []semanticQuote `json:"evidence"`
+	Description json.RawMessage `json:"description"`
 }
 
 type semanticModelItem struct {
 	aiItem
 	Evidence []semanticQuote        `json:"evidence"`
 	Findings []semanticModelFinding `json:"findings"`
+}
+
+// UnmarshalJSON 用途 逐条解码检查点的证据和发现，隔离坏条目。
+// 参数 raw 为本检查点回包。
+// 返回值 检查点外层格式错误，内部坏条目保留零值以阻止错误确认。
+func (item *semanticModelItem) UnmarshalJSON(raw []byte) error {
+	fields := struct {
+		*aiItem
+		Status   json.RawMessage `json:"status"`
+		Evidence json.RawMessage `json:"evidence"`
+		Findings json.RawMessage `json:"findings"`
+	}{aiItem: &item.aiItem}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	var status string
+	_ = json.Unmarshal(fields.Status, &status)
+	item.Status = status
+	item.Evidence = semanticReplyList[semanticQuote](fields.Evidence)
+	item.Findings = semanticReplyList[semanticModelFinding](fields.Findings)
+	return nil
+}
+
+// UnmarshalJSON 用途 兼容两种发现类型字段并逐条解码引文。
+// 参数 raw 为模型返回的一条发现。
+// 返回值 发现外层格式错误，两种类型字段冲突时保留为待核候选。
+func (finding *semanticModelFinding) UnmarshalJSON(raw []byte) error {
+	fields := struct {
+		*aiFinding
+		Evidence    json.RawMessage `json:"evidence"`
+		Description json.RawMessage `json:"description"`
+		FindingType string          `json:"findingType"`
+	}{aiFinding: &finding.aiFinding}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if fields.FindingType != "" {
+		if finding.FindingType != "" && finding.FindingType != fields.FindingType {
+			finding.FindingType = "unknown"
+		} else {
+			finding.FindingType = fields.FindingType
+		}
+	}
+	finding.Description = fields.Description
+	finding.Evidence = semanticReplyList[semanticQuote](fields.Evidence)
+	return nil
+}
+
+// semanticReplyList 用途 在同一检查点内保留独立且可解码的子项。
+// 参数 raw 为检查点的一组引文或发现。
+// 返回值 按原顺序保留子项，坏条目返回零值，缺字段返回空。
+func semanticReplyList[T any](raw json.RawMessage) []T {
+	if len(raw) == 0 {
+		return nil
+	}
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		return make([]T, 1)
+	}
+	decoded := make([]T, len(entries))
+	for i, entry := range entries {
+		var item T
+		if json.Unmarshal(entry, &item) == nil {
+			decoded[i] = item
+		}
+	}
+	return decoded
 }
 
 // legacyItem 用途 把新协议的原文引文交给现有结构化发现校验。
@@ -129,6 +233,10 @@ func (item semanticModelItem) legacyItem() aiItem {
 	}
 	for _, candidate := range item.Findings {
 		finding := candidate.aiFinding
+		var description string
+		if json.Unmarshal(candidate.Description, &description) == nil && description != "" {
+			finding.Text = description
+		}
 		for _, ref := range candidate.Evidence {
 			finding.Evidence = append(finding.Evidence, ref.citation())
 		}
@@ -180,6 +288,12 @@ func readSemanticFact(raw json.RawMessage, spec checkpointRegistration, job sema
 		return value{}, false
 	}
 	fact.Value = fieldText(fact.Value)
+	if kind := checkpointEvidenceKinds[spec.CheckpointID]; job.compact && kind != "" {
+		if normalized := typedEvidenceValue(kind, fact.Value); normalized == "" ||
+			typedEvidenceValue(kind, quote) != normalized {
+			return value{}, false
+		}
+	}
 	if !strings.Contains(comparable(quote), comparable(fact.Value)) {
 		return value{}, false
 	}
@@ -224,7 +338,7 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 	case "report_direct_supervisor":
 		candidates, normalize = reportSupervisorNames(doc), responsibilityNameKey
 	case "report_classification_date", "report_commission_date":
-		candidates, normalize = crossMaterialDateFields(doc)[strings.TrimPrefix(field, "report_")], dateValue
+		candidates, normalize = crossMaterialDateFields(doc)[strings.TrimPrefix(field, "report_")], crossComparableDate
 		if field == "report_classification_date" && useSignature && len(candidates) == 0 {
 			candidates = semanticReportSignatureDates(doc)
 		}
@@ -235,6 +349,7 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 		candidates, normalize = unitComparisonReadings(doc), unitComparisonNameKey
 	case "report_system_name", "report_object_number":
 		key := "system"
+		normalize = dateObjectName
 		if field == "report_object_number" {
 			key, normalize = "object", objectNumberValue
 		}
@@ -243,7 +358,11 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 		if src.Prompt.Metadata.SectionCode == "R02" {
 			return containsOne(raw, []string{"平台", "云", "机房", "中心", "园区", "机柜", "服务器区"})
 		}
-		return filled(fieldText(ref.Quote))
+		return reportStoragePlace.MatchString(raw) &&
+			(reportStorageClause(src.Prompt.Text) != "" || src.Prompt.Metadata.SubsectionCode == "R04-03")
+	case "report_business_data_volume":
+		return src.Prompt.Metadata.SectionCode == "R06" ||
+			reportDataVolumeClause(ref.Quote) != "" && semanticScaleQuantity.MatchString(raw)
 	case "filing_cover_seal", "report_seal", topologyAssetCountField, "cloud_certificate_content", "bigdata_certificate_content":
 		return ref.Kind == "image" && src.VisualStatus == topologyObserved && src.Prompt.RuleID != ""
 	default:
@@ -272,15 +391,16 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 		return semanticReceipt{spec, result, true}, nil
 	}
 	var facts []value
-	invalid := false
 	for _, part := range raw {
 		fact, valid := readSemanticFact(part, spec, job, index)
 		if !valid {
-			invalid = true
 			continue
 		}
 		facts = append(facts, fact)
 		result.Evidence = append(result.Evidence, fact.source)
+	}
+	if len(facts) == 0 {
+		return semanticReceipt{spec, result, false}, nil
 	}
 	if refs := conflictingSemanticFacts(spec.CheckpointID, facts); len(refs) != 0 {
 		result.Message = contradictoryEvidenceMessage
@@ -289,9 +409,6 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 			Field: spec.CheckpointID, CheckKey: spec.CheckpointID,
 			Text: result.Message, Evidence: refs,
 		}}
-		return semanticReceipt{spec, result, false}, facts
-	}
-	if invalid {
 		return semanticReceipt{spec, result, false}, facts
 	}
 	result.Status, result.Message = "pass", "已从本对象的实际原文核对字段"
@@ -400,7 +517,7 @@ func semanticHasFact(facts []value, refs []Evidence) bool {
 }
 
 // semanticJudgment 用途 核验语义检查的原件引文与语义归属。
-// 参数 spec、item、job、index 为预期检查点、模型判断、对象包与本轮原件。
+// 参数 spec、item、job、index 分别为预期检查点、模型判断、对象包与本轮原件。
 // 返回值 保留独立缺陷及双边证据，越界、缺失和伪装的客观结论一律待核。
 func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 	index map[string]preparedSource,
@@ -420,14 +537,18 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 		spec.RuleID == "object_number" {
 		return manual
 	}
+	item.Status = strings.ToLower(strings.TrimSpace(item.Status))
 	if job.compact {
-		switch strings.ToLower(strings.TrimSpace(item.Status)) {
+		switch item.Status {
 		case "pass", "passed", "checked", "no_conflict", "通过", "无冲突", "一致":
 			item.Status = "pass"
 		}
-		if item.Status == "pass" && !compatiblePositiveEvidence(spec, job, &item, index) {
-			return manual
-		}
+	}
+	if semanticJudgmentNeedsReview(item, job.compact) {
+		return semanticManualJudgment(manual, spec, item, job, index)
+	}
+	if job.compact && item.Status == "pass" && !compatiblePositiveEvidence(spec, job, &item, index) {
+		return manual
 	}
 	for _, finding := range item.Findings {
 		if finding.Field != spec.CheckpointID || finding.CheckKey != spec.CheckpointID ||
@@ -439,10 +560,22 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 			return manual
 		}
 	}
+	causalPass := job.compact && item.Status == "pass" && checkpointEvidenceKinds[spec.CheckpointID] == "causal"
+	if causalPass {
+		roles, valid := causalEvidenceFor(spec, job, item, index)
+		if !valid {
+			return manual
+		}
+		item.Evidence = roles
+	}
 	if !semanticCitationsAllowed(spec, job, item.Evidence, index) {
 		return manual
 	}
-	if item.Status != "manual" && spec.ReportCheck != "" {
+	if job.compact && item.Status == "pass" && pairedSemanticBusinessSummary(spec, job) &&
+		!completeBusinessSummaryCitations(item.Evidence, index) {
+		return manual
+	}
+	if !causalPass && item.Status != "manual" && spec.ReportCheck != "" {
 		citations := slices.Clone(item.Evidence)
 		for _, finding := range item.Findings {
 			citations = append(citations, finding.Evidence...)
@@ -506,6 +639,93 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 	return result
 }
 
+// semanticJudgmentNeedsReview 用途 隔离陌生枚举和不能与结论同时成立的发现。
+// 参数 item、compact 为本检查回执及紧凑协议标记。
+// 返回值 只能作为待核提示时为真。
+func semanticJudgmentNeedsReview(item aiItem, compact bool) bool {
+	switch item.Status {
+	case "pass", "fail", "not_applicable":
+	default:
+		return true
+	}
+	return slices.ContainsFunc(item.Findings, func(finding aiFinding) bool {
+		positive := compact && item.Status == "pass" && finding.Kind == "checked" && finding.FindingType == ""
+		missing := item.Status == "fail" && finding.Kind == "defect" && finding.FindingType == "missing"
+		return !positive && !missing
+	})
+}
+
+// semanticManualJudgment 用途 将有真实原件支持的模型提示登记为当前检查点待核。
+// 参数 result、spec、item、job、index 分别为待核结果、检查点、回执、语义包与已发送出处。
+// 返回值 带来源的待核提示；缺少可核引文时使用本地提示。
+func semanticManualJudgment(result Result, spec checkpointRegistration, item aiItem, job semanticJob,
+	index map[string]preparedSource,
+) Result {
+	if item.RuleID != spec.RuleID || item.CheckKey != spec.CheckpointID {
+		return result
+	}
+	for _, finding := range item.Findings[:min(64, len(item.Findings))] {
+		if finding.Field != "" && finding.Field != spec.CheckpointID ||
+			finding.CheckKey != "" && finding.CheckKey != spec.CheckpointID {
+			continue
+		}
+		citations := finding.Evidence
+		if len(citations) == 0 {
+			citations = item.Evidence
+		}
+		var refs []Evidence
+		for _, citation := range citations {
+			if ref, ok := semanticManualEvidence(spec, job, citation, index); ok && !slices.Contains(refs, ref) {
+				refs = append(refs, ref)
+				if len(refs) == 8 {
+					break
+				}
+			}
+		}
+		if len(refs) == 0 {
+			continue
+		}
+		text := strings.Map(func(char rune) rune {
+			if unicode.Is(unicode.Cf, char) || unicode.IsControl(char) && !unicode.IsSpace(char) {
+				return -1
+			}
+			return char
+		}, finding.Text)
+		text, _ = boundedModelCallText(text, "", 2048)
+		if text = findingText(text, 200); text != "" {
+			result.Message = "模型提示（待人工核对）：" + text
+			result.Evidence = refs
+			return result
+		}
+	}
+	return result
+}
+
+// semanticManualEvidence 用途 将待核模型引文映射到所属检查点内的真实原件正文。
+// 参数 spec、job、citation、index 为检查点、对象包、引文和已发送出处。
+// 返回值 可直接定位的摘录，以及是否通过原文和职责范围核验。
+func semanticManualEvidence(spec checkpointRegistration, job semanticJob, citation aiCitation,
+	index map[string]preparedSource,
+) (Evidence, bool) {
+	src, quote, ok := semanticJobCitation(job, spec.RuleID, citation, index)
+	if !ok || src.Ref.Kind != "" || !hasPhysicalReviewLocation(src.Ref) ||
+		!semanticEvidenceSupports(spec, src, quote) {
+		return Evidence{}, false
+	}
+	meta := src.Prompt.Metadata
+	if meta.DocType == report && !semanticTargetSource(spec, src, job.sources) &&
+		!semanticCrossSectionSource(spec, src) {
+		_, causalSections := causalReportSections(spec)
+		if checkpointEvidenceKinds[spec.CheckpointID] != "causal" ||
+			!slices.Contains(causalSections, meta.SectionCode) {
+			return Evidence{}, false
+		}
+	}
+	ref := src.Ref
+	ref.Quote = evidenceQuote(quote)
+	return ref, true
+}
+
 // compatiblePositiveEvidence 用途 兼容旧通过回包把正面引文放在检查发现中。
 // 参数 spec、job、item、index 为当前职责、原件范围、回包及已发送出处。
 // 返回值 显式通过且未夹带负面发现时为真；原文、对象及文种由统一验证继续核验。
@@ -558,4 +778,23 @@ func semanticCitationsAllowed(spec checkpointRegistration, job semanticJob, cita
 		}
 	}
 	return spec.Trigger != onPairedObject || kinds[form] && kinds[report]
+}
+
+// completeBusinessSummaryCitations 用途 确认通过回执确实引用了业务摘要和两节报告正文。
+// 参数 citations、index 为已验真且归属当前对象的回执引文及其原文索引。
+// 返回值 三个不同职责的来源均被引用时为真。
+func completeBusinessSummaryCitations(citations []aiCitation, index map[string]preparedSource) bool {
+	var filing, business, service bool
+	for _, citation := range citations {
+		src := index[citation.SourceID]
+		switch src.Prompt.Metadata.SectionCode {
+		case "F02":
+			filing = true
+		case "R06":
+			business = true
+		case "R10":
+			service = true
+		}
+	}
+	return filing && business && service
 }

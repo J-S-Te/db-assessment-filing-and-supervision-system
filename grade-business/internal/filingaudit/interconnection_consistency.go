@@ -14,7 +14,7 @@ var selectedInterconnectionOption = regexp.MustCompile(selectedFilingOptionPrefi
 var filingInterconnectionPeer = regexp.MustCompile("[（(]([^（）()]+)[）)]$")
 
 type interconnectionClaims struct {
-	present, absent, related []Evidence
+	present, absent, related, exchange []Evidence
 }
 
 // claimsInterconnectionConflict 用途 识别未标注字段的旧式互联冲突结论。
@@ -35,6 +35,9 @@ func PlanInterconnectionSubchecks(docs []Document, observations []Evidence) []Au
 	for _, doc := range forms {
 		groups := filingSubcheckTables(doc, 2)
 		other := identityReportForForm(doc, forms, reports)
+		if semantic := semanticPairedReport(doc, forms, reports); semantic.Kind == report {
+			other = semantic
+		}
 		if len(groups) == 1 && other.Kind != "" {
 			claims := reportClaims(other, observations)
 			if interconnectionSameObject(doc, other) && !interconnectionDifferentPeriod(doc, other) {
@@ -155,7 +158,7 @@ func currentInterconnectionTopology(doc Document, ref Evidence, name string) boo
 
 // formInterconnectionSubchecks 用途 按同一物理表二核对实际勾选与同对象报告或拓扑证据。
 // 参数 doc、group 为当前原件及物理表，other 为报告中的事实，paired 表示已确认同一对象和时点。
-// 返回值 只登记证实的矛盾或有明确连接依据的补核项。
+// 返回值 可证实的一致、矛盾或有依据的补核项。
 func formInterconnectionSubchecks(doc Document, group filingSubcheckRows, other interconnectionClaims, paired bool) []AuditSubcheck {
 	claims, target := formInterconnectionClaims(doc, group)
 	if len(claims.present) > 0 && len(claims.absent) > 0 {
@@ -176,6 +179,11 @@ func formInterconnectionSubchecks(doc Document, group filingSubcheckRows, other 
 	if len(claims.present)+len(claims.absent) == 0 && target.Location != "" && len(other.present) != 0 {
 		return []AuditSubcheck{interconnectionPending(doc, target.Location,
 			"定级报告有明确互联依据，请核对表二 07 的实际勾选或补填互联情况", other.present[:1])}
+	}
+	if len(claims.present) > 0 && len(other.present) == 0 && len(other.exchange) > 0 && len(other.absent) == 0 &&
+		!unresolvedInterconnectionPeer(claims.present, other.exchange) {
+		return []AuditSubcheck{interconnectionAgreement(doc, claims.present[0], other.exchange[0],
+			"备案表表二 07 已勾选系统连接，定级报告记载与具名系统的实际数据交互，双方关于存在互联的记载一致")}
 	}
 	if len(claims.present) > 0 && len(other.related) > 0 &&
 		unresolvedInterconnectionPeer(claims.present, other.present) {

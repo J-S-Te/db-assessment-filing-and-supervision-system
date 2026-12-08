@@ -136,7 +136,11 @@ func addMarkedFilingFacts(facts map[string][]value, doc Document, field string, 
 		for _, raw := range markedFilingOption.FindAllString(cell.Text, -1) {
 			selected := strings.Trim(strings.TrimSpace(raw), " _＿")
 			ref := filingDetailEvidence(doc, cell, raw)
-			ref.Quote = evidenceQuote(cells[0].Text + " " + strings.TrimSpace(raw))
+			if field == filingExternalInteractionField {
+				ref.Quote = evidenceQuote(raw)
+			} else {
+				ref.Quote = evidenceQuote(cells[0].Text + " " + strings.TrimSpace(raw))
+			}
 			facts[field] = append(facts[field], value{text: strings.TrimSpace(selected), source: ref})
 		}
 	}

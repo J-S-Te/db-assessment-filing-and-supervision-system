@@ -13,7 +13,7 @@ const (
 	interconnectionGeneralLink  = `(?:建立了?|发生|进行)?(?:网络)?(?:互联(?:互通)?|互通|联网|连接|联通|相连)(?:关系|情况)?`
 	interconnectionLink         = `(?:建立了?)?(?:实际|稳定的|双向|单向)?(?:网络)?(?:互联(?:互通)?|互通|联网|连接|联通|相连|跨(?:边界|界)链路)(?:关系)?`
 	interconnectionActual       = `(?:当前|目前|现已|已经|已|实际)*`
-	interconnectionPeer         = `[“"「]?([\p{Han}a-zA-Z0-9·_-]{1,36}?(?:系统|平台|应用))[”"」]?`
+	interconnectionPeer         = `[“"「]?([\p{Han}a-zA-Z0-9·_-]{1,36}?(?:系统|平台|应用|门户))[”"」]?`
 	interconnectionOnline       = `(?:政务专线|专线|政务外网|网络接口|服务接口|接口|https?|api|webservice|vpn|消息队列)`
 	interconnectionVia          = `(?:通过|经由|经)` + interconnectionOnline
 	interconnectionAction       = `(?:推送|接收|获取|读取|同步|交换|传输|提供|发送|查询|拉取)`
@@ -68,12 +68,18 @@ var interconnectionPositiveStatements = []*regexp.Regexp{
 		interconnectionVia + `(?:进行|开展|发生|实现)?(?:数据交换|接口调用|数据传输|数据同步)$`),
 }
 
+var interconnectionRecordedExchange = regexp.MustCompile(`^` + interconnectionJoin + interconnectionPeer +
+	`(?:之间)?` + interconnectionActual + `(?:存在|进行|发生|开展|有)(?:[\p{Han}a-zA-Z0-9_-]{0,20})` +
+	`数据(?:交互|交换|传输|同步)$`)
+
 var interconnectionIncoming = regexp.MustCompile(`^` + interconnectionPeer + interconnectionActual +
 	interconnectionVia + `(?:向|给)` + `$`)
 var interconnectionIncomingAction = regexp.MustCompile(`^` + interconnectionAction + `.+`)
 var interconnectionIncomingArrow = regexp.MustCompile(`^` + interconnectionPeer + interconnectionArrow + `$`)
 
-var interconnectionSelf = [...]string{"本定级对象", "本定级系统", "本业务系统", "本申报系统", "本系统", "本对象"}
+var interconnectionSelf = [...]string{
+	"本定级对象", "该定级对象", "本定级系统", "本业务系统", "本申报系统", "本系统", "本对象",
+}
 
 type interconnectionClause struct {
 	quote  string
@@ -206,7 +212,7 @@ func normalizeInterconnectionText(text string) string {
 
 // reportInterconnectionClaims 用途 为报告收集当前对象的实际互联和可辅助核对的数据库连接依据。
 // 参数 doc 为带原件位置的当前定级报告。
-// 返回值 正反陈述和对端身份仍需核对的数据库连接原文。
+// 返回值 正反陈述、对端身份待核的数据库连接和已记载的具名系统数据交互。
 func reportInterconnectionClaims(doc Document) (claims interconnectionClaims) {
 	if doc.Kind != report || doc.AttachmentID == "" {
 		return claims
@@ -229,6 +235,8 @@ func reportInterconnectionClaims(doc Document) (claims interconnectionClaims) {
 				claims.present = append(claims.present, ref)
 			case unconnected && !slices.Contains(claims.absent, ref):
 				claims.absent = append(claims.absent, ref)
+			case confirmedReportDataExchange(clause, name) && !slices.Contains(claims.exchange, ref):
+				claims.exchange = append(claims.exchange, ref)
 			case !connected && !unconnected && directsToSystemDatabase(clause, name) &&
 				!slices.Contains(claims.related, ref):
 				claims.related = append(claims.related, ref)
@@ -236,6 +244,25 @@ func reportInterconnectionClaims(doc Document) (claims interconnectionClaims) {
 		}
 	}
 	return claims
+}
+
+// confirmedReportDataExchange 用途 核实报告明载的当前对象与具名对端实际数据交互。
+// 参数 clause 为已排除其他对象和非现状的原文分句，currentName 为当前对象名称。
+// 返回值 存在明确主语和对端时为真，独立数据交互仅用于同向互联证据的对照。
+func confirmedReportDataExchange(clause interconnectionClause, currentName string) bool {
+	if !clause.online {
+		return false
+	}
+	text := interconnectionNow.ReplaceAllString(normalizeInterconnectionText(clause.quote), "")
+	for _, subject := range append([]string{currentName}, interconnectionSelf[:]...) {
+		if subject == "" {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(text, subject); ok {
+			return interconnectionPeerMatch(interconnectionRecordedExchange, rest, currentName)
+		}
+	}
+	return false
 }
 
 var currentDatabaseRoute = interconnectionActual +

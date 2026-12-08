@@ -4,7 +4,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { Check, CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import { filingAuditScopeLabels, filingRuleExecutionLabels as ruleExecutionLabels } from '../lib/domain'
-import { issueReviewCitations } from '../lib/filingReviewEvidence'
+import { filingReviewRuleId, issueReviewCitations } from '../lib/filingReviewEvidence'
 import { precheckGapReview } from '../lib/precheckFocus'
 import type { FilingAuditIssue, FilingRuleEvidence, Precheck, PrecheckTraceStage } from '../lib/domain'
 import {
@@ -22,6 +22,7 @@ const latest = shallowRef<Precheck>()
 const loading = ref(false)
 type PrecheckStartMode = 'regular' | 'fresh' | 'visual'
 const starting = ref<PrecheckStartMode>()
+const authorizeTargetImages = ref(false)
 const pendingStart = ref<boolean>()
 const cancelling = ref(false)
 const canRecheckVisual = computed(() => hasPermission('admin.grade.filing.audit'))
@@ -31,8 +32,8 @@ const startDisabled = computed(() =>
   Boolean(starting.value) || cancelling.value || loading.value || isActive.value)
 const failure = ref('')
 const retryingRead = ref(false)
-const publishedChecks = computed(() => latest.value && !latest.value.stale &&
-  (latest.value.status === 'succeeded' || latest.value.status === 'failed') ? latest.value.checks : undefined)
+const published = computed(() => latest.value && !latest.value.stale &&
+  (latest.value.status === 'succeeded' || latest.value.status === 'failed') ? latest.value : undefined)
 let timer: ReturnType<typeof setTimeout> | undefined
 let request: AbortController | undefined
 let observationReceivedAt = performance.now()
@@ -77,6 +78,14 @@ const totalDuration = computed(() => latest.value?.elapsed_ms ?? precheckTotalDu
 const ruleCounts = computed(() => latest.value?.recommendation?.ruleCounts)
 const ruleTotal = computed(() => Object.values(ruleCounts.value ?? {}).reduce((sum, count) => sum + count, 0))
 const ruleTitles = computed(() => new Map(latest.value?.coverage?.ruleExecutions?.map(rule => [rule.ruleId, rule.title])))
+const ruleReceipts = computed(() => {
+  const coverage = latest.value?.coverage
+  return (coverage?.ruleExecutions ?? []).map(rule => ({
+    ...rule,
+    receipts: (coverage?.subchecks ?? []).flatMap((item, index) =>
+      filingReviewRuleId(item.ruleId, item.key) === rule.ruleId ? [{ item, index }] : []),
+  }))
+})
 const adviceTitles = { correct: '建议补正', manual_review: '建议人工复核', pass: '建议通过材料审核' }
 const gapCodeLabels: Record<string, string> = {
   model_incomplete: '模型未完成规则',
@@ -219,7 +228,9 @@ async function submit(endpoint: string, mode: PrecheckStartMode, body?: object) 
  * 返回值 无。
  */
 function start(fromScratch = false) {
-  if (!startDisabled.value) pendingStart.value = fromScratch
+  if (startDisabled.value) return
+  authorizeTargetImages.value = false
+  pendingStart.value = fromScratch
 }
 
 /**
@@ -232,7 +243,10 @@ function confirmStart() {
   if (fromScratch === undefined || startDisabled.value) return
   pendingStart.value = undefined
   const endpoint = props.path + '/prechecks' + params({ force: fromScratch ? 'true' : undefined })
-  return submit(endpoint, fromScratch ? 'fresh' : 'regular', { authorizeExternalProcessing: true })
+  return submit(endpoint, fromScratch ? 'fresh' : 'regular', {
+    authorizeExternalProcessing: true,
+    ...(authorizeTargetImages.value ? { authorizeTargetImages: true } : {}),
+  })
 }
 
 /**
@@ -539,11 +553,10 @@ onBeforeUnmount(() => {
               </template>
             </span></summary>
             <ul class="finding-list precheck-rule-status">
-              <li v-for="rule in latest.coverage.ruleExecutions" :key="rule.ruleId">
+              <li v-for="rule in ruleReceipts" :key="rule.ruleId">
                 {{ rule.title }} · {{ ruleExecutionLabels[rule.status] }}
-                <ul v-if="latest.coverage.subchecks?.some(item => item.ruleId === rule.ruleId)" class="finding-list">
-                  <template v-for="(item, subcheckIndex) in latest.coverage.subchecks" :key="subcheckIndex">
-                    <li v-if="item.ruleId === rule.ruleId">
+                <ul v-if="rule.receipts.length" class="finding-list">
+                    <li v-for="{ item, index: subcheckIndex } in rule.receipts" :key="subcheckIndex">
                       <span>{{ auditCheckpointLabel(item.key, item.title) }} · {{ ruleExecutionLabels[item.status] }}</span>
                       <p v-if="item.message">{{ localizeAuditCheckpointText(item.message) }}</p>
                       <ul v-if="item.evidence?.length" class="precheck-issue-evidence">
@@ -559,7 +572,6 @@ onBeforeUnmount(() => {
                         </li>
                       </ul>
                     </li>
-                  </template>
                 </ul>
               </li>
             </ul>
@@ -632,7 +644,7 @@ onBeforeUnmount(() => {
               <summary>{{ list.title }} · {{ list.items?.length }} 项</summary>
               <ol class="precheck-issue-list">
                 <li v-for="issue in list.items" :key="issue.issueId">
-                  <strong v-if="issue.ruleId && ruleTitles.get(issue.ruleId)">{{ ruleTitles.get(issue.ruleId) }} · </strong>
+                  <strong v-if="ruleTitles.get(filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) ?? '')">{{ ruleTitles.get(filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) ?? '') }} · </strong>
                   <span>{{ localizeAuditCheckpointText(issue.message) }}</span>
                   <template v-if="issue.place"> · {{ localizeAuditCheckpointText(issue.place) }}</template>
                   <ul v-if="issue.evidence?.length || issue.reviewLocations?.length" class="precheck-issue-evidence">
@@ -681,12 +693,16 @@ onBeforeUnmount(() => {
       <RouterLink v-if="reviewLink" class="button neutral small review-link" :to="reviewLink">进入材料审阅</RouterLink>
     </div>
   </section>
-  <slot :job="latest" :checks="publishedChecks" :loading="loading" :failure="failure" :refresh="() => read()" />
+  <slot :job="latest" :checks="published?.checks" :coverage="published?.coverage" :loading="loading" :failure="failure" :refresh="() => read()" />
   <V2RouteDialog v-if="pendingStart !== undefined" label="确认备案预审外部处理" :width="460"
     @close="pendingStart = undefined">
     <form @submit.prevent="confirmStart">
       <h2>确认备案预审外部处理</h2>
       <p>本次预审可能将备案材料中的脱敏文本和获准图像区域发送至外部模型服务。</p>
+      <label>
+        <input v-model="authorizeTargetImages" type="checkbox">
+        同意本次将定级报告中的网络拓扑图和备案表表四中的云平台备案证明完整图像发送至外部模型核验。
+      </label>
       <div class="page-actions">
         <button class="button neutral" type="button" @click="pendingStart = undefined">取消</button>
         <button class="button primary" type="submit" :disabled="startDisabled">

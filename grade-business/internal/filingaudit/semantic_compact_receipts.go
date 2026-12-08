@@ -62,6 +62,10 @@ func semanticQuoteSpanWith(text, quote string, normalize func(string) string) (s
 // 返回值 可定位的已核回执；专用字段证据不足时仍待核。
 func compactSemanticPass(spec checkpointRegistration, job semanticJob, index map[string]preparedSource) Result {
 	item := aiItem{RuleID: spec.RuleID, CheckKey: spec.CheckpointID, Status: "pass"}
+	if pairedSemanticBusinessSummary(spec, job) {
+		// 通过码只表示模型自报通过，双边联读须提供实际引用。
+		return semanticJudgment(spec, item, job, index)
+	}
 	used := make(map[string]bool)
 	for _, src := range job.sources {
 		meta := src.Prompt.Metadata
@@ -138,8 +142,11 @@ func compactSubsystemReceipt(spec checkpointRegistration, job semanticJob,
 const compactSubsystemPrompt = `
 R03 子系统续表独立使用 subsystem_candidates。每对 ID 分别指向同一物理行的名称和功能。读到两格实填后，把该对原样放进 subsystem_rows，包含每一个已核对的续表行。只输出 ID，禁止输出 report_subsystem_row 检查点、抄写功能段落或生成事实数组。不确定的行省略。`
 
+const compactBusinessSummaryPrompt = `
+filing_business_description 同时联读备案表表二 04 实填业务描述、报告 R06 业务信息和 R10 系统服务。核对摘要是否覆盖主要业务、服务用途和对象，允许措辞和详略不同。三处实填相符时用 checks 返回 pass，并分别引用表二 04、R06、R10 的支撑原句；只报通过码无效。发现摘要偏离或事实相互矛盾时返回 manual，写明具体差异并引用相应双边原文。没有原文的一侧保留待核。`
+
 const compactImpactPrompt = `
-R08-01 核验业务信息受损的实际侵害客体，联读 R07/R08。R11-02 核验系统服务中断的实际侵害客体，联读 R11/R12。如果报告明确写出影响对象和后果，在 checks 返回 pass 和最短的实际论证原文。只出现章节名、选项或抽象模板时保留待核。`
+R08-01 和 R08-03 联读 R06 的实际业务数据、R07 客体和客观表现、R08 所选侵害程度与具体后果，再对照 R09 矩阵实选等级格。R11-02 和 R12-02 联读 R10 的实际系统服务、R11 客体和客观表现、R12 所选侵害程度与具体后果，再对照 R13 同分项矩阵。两条依据独立审核。核对受损数据或服务、真实受影响主体、影响范围和程度是否对应；写明可定位的档案泄露、查档功能中断等具体表现即可。仅列候选项、抽象套话、或只有程度词时保留待核，有明确证据时在 checks 附实际论证。矩阵与跨表字段由 Go 复算和比对。`
 
 const compactDataScopePrompt = `
 R04-01 按 R04 的实填数据类别与处理对象核对报告所指系统，R01/R05 明确关联本系统的数据范围也可作为依据。已说清数据归属时在 checks 返回 pass 和原文。R04-04 联读 R04、R01/R05 中实际承担数据管理或安全职责的部门，按 AI_EXTRACT 在 facts 提取担当部门和角色，附明确职责的原文。单位名称或一般网络安全分工不能单独证明数据职责。`

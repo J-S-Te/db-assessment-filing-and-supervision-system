@@ -92,7 +92,7 @@ func newEvidenceLocator(docs []Document) *evidenceLocator {
 	return locator
 }
 
-// indexEvidenceDocumentText 用途 按原始位置登记文字，并保留 DOCX 物理单元格对应关系。
+// indexEvidenceDocumentText 用途 按原始位置登记文字，并保留 Word 物理单元格对应关系。
 // 参数 doc 为同一附件成员及范围中已解析的材料。
 // 返回值 用于按位置取字的索引，不复制文档正文。
 func indexEvidenceDocumentText(doc Document) *evidenceDocumentText {
@@ -110,7 +110,7 @@ func indexEvidenceDocumentText(doc Document) *evidenceDocumentText {
 			location = normalizedPageLocation(location)
 		}
 		index.locations[location] = append(index.locations[location], line.Text)
-		if cell := line.Structure; extension == ".docx" && cell != nil &&
+		if cell := line.Structure; (extension == ".docx" || extension == ".doc") && cell != nil &&
 			cell.Table > 0 && cell.Row > 0 && cell.Column > 0 {
 			anchor := WordEvidenceAnchor{Table: cell.Table, Row: cell.Row, Column: cell.Column}
 			index.cellAt[location] = anchor

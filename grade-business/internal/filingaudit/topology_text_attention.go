@@ -71,8 +71,11 @@ func sameTopologyTextGap(gap CoverageGap, doc Document, location string) bool {
 	if gap.SubcheckKey == topologyOCRCheck {
 		return gap.Location == location
 	}
-	return gap.SubcheckRuleID == "assets" && sameTopologyTextTask(gap.SubcheckKey) &&
-		(gap.Location == location || gap.Location == "R02-07" || gap.Location == "")
+	if gap.SubcheckRuleID != "assets" || !sameTopologyTextTask(gap.SubcheckKey) {
+		return false
+	}
+	return gap.Location == location || gap.Location == "R02-07" || gap.Location == "" ||
+		gap.SubcheckKey == "report_topology_scope" && gap.Reason == "请查看拓扑原图，核对设备连线与网络边界。"
 }
 
 // sameTopologyTextTask 用途 限定可归并的通用资产子项，设备级独立字段不在此范围。

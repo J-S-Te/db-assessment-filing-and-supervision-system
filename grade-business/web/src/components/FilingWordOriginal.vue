@@ -1,25 +1,18 @@
 <script setup lang="ts">
 import type { Options } from 'docx-preview'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { wordCitationPictureIndex, wordLayoutParagraphIndex, wordParagraphKey, type FilingTextDocument } from '../lib/filingReviewEvidence'
-import { wordLayoutGridCell, wordLayoutParagraphText, wordLayoutRenderElement } from '../lib/filingWordLayout'
+import { markWordLayoutAnchors, revealWordLayoutCitation, wordLayoutRenderElement,
+  type WordLayoutCitation } from '../lib/filingWordLayout'
 import { fitWordCellPictures, markWordCitationPictures, prepareWordCellPictures,
   wordCitationPicturePlan } from '../lib/filingWordPictures'
 
-type LayoutCitation = {
-  document?: FilingTextDocument
-  paragraph: number
-  quote?: string
-  pictureName?: string
-  wordCell?: { table: number; row: number; column: number }
-}
 const props = defineProps<{
   url: string
   active: boolean
-  citation?: LayoutCitation
+  citation?: WordLayoutCitation
   reviewAtStart?: boolean
 }>()
-const emit = defineEmits<{ failed: []; located: [found: boolean]; geometry: [] }>()
+const emit = defineEmits<{ failed: []; geometry: [] }>()
 const documentHTML = ref('')
 const frame = ref<HTMLIFrameElement>()
 let request: AbortController | undefined
@@ -60,15 +53,9 @@ async function read() {
     page.append(...await renderDocument(word, options))
     if (current.signal.aborted) return
     if (!page.querySelector('section.docx')) throw new Error('Word 原件没有可预览的页面')
-    if (/^filing_review_[a-f0-9]{16}_$/.test(prefix)) {
-      await markWordCitationPictures(page, pictures)
-      if (current.signal.aborted) return
-      for (const marker of page.querySelectorAll<HTMLElement>(`[id^="${prefix}"]`)) {
-        const paragraph = marker.closest('p')
-        const number = marker.id.slice(prefix.length)
-        if (paragraph && /^[1-9]\d*$/u.test(number)) paragraph.dataset.paragraphIndex = number
-      }
-    }
+    await markWordCitationPictures(page, pictures)
+    if (current.signal.aborted) return
+    markWordLayoutAnchors(page, prefix)
     prepareWordCellPictures(page)
     page.querySelectorAll('script,iframe,object,embed,link,meta,base,form').forEach(node => node.remove())
     page.querySelectorAll('a[href]').forEach(link => link.removeAttribute('href'))
@@ -80,10 +67,10 @@ async function read() {
     documentHTML.value = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
       <meta http-equiv="Content-Security-Policy" content="${policy}">
       <style>body{margin:0;background:#e9f0f8}.docx-wrapper{min-width:max-content}
-      [data-word-layout-citation]{outline:2px solid #8a5c14;outline-offset:2px}
-      p[data-word-layout-citation]:not(td p,th p){background-color:#fff0ac!important}
+      [data-word-layout-citation]{outline:3px solid #b42318;outline-offset:-2px}
+      p[data-word-layout-citation]:not(td p,th p){background-color:#ffe9e7!important}
       [data-word-layout-citation]{animation:word-citation-pulse 1.45s ease-out}
-      @keyframes word-citation-pulse{0%,40%{box-shadow:0 0 0 5px #ffbe57b5}100%{box-shadow:none}}
+      @keyframes word-citation-pulse{0%,40%{box-shadow:0 0 0 5px #f0443890}100%{box-shadow:none}}
       @media(prefers-reduced-motion:reduce){[data-word-layout-citation]{animation:none}}
       [data-word-layout-symbol="☑"],[data-word-layout-symbol="□"]{
         position:relative;display:inline-block;box-sizing:border-box;width:.9em;height:.9em;
@@ -106,71 +93,18 @@ async function read() {
 
 /**
  * 用途 让原版中可靠对应的图片或段落居中并标出当前批注。
- * 参数 无，目标来自附件的已核验段号及解析正文。
- * 返回值 无，通知父组件是否定位成功。
+ * 参数 无，目标来自附件的已核验段号、表格格位及引文。
+ * 返回值 无，通知父组件更新预览位置。
  */
 function revealCitation() {
   if (!props.active || !frame.value?.getClientRects().length) return
   const content = frame.value?.contentDocument
   const view = frame.value?.contentWindow
   if (!content || content !== loadedContent || !view) return
-  content.querySelector('[data-word-layout-citation]')?.removeAttribute('data-word-layout-citation')
-  const citation = props.citation
-  if (!citation) {
-    if (props.reviewAtStart) view.scrollTo({ top: 0, left: 0 })
-    emit('geometry')
-    return
-  }
-  const match = layoutCitationElement(content, citation)
-  const anchor = match?.getClientRects().length ? match : undefined
-  emit('located', Boolean(anchor))
-  if (anchor) {
-    anchor.dataset.wordLayoutCitation = wordParagraphKey(citation.document?.member, citation.paragraph) ?? 'citation'
-    anchor.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
-    if (matchMedia('(max-width: 860px)').matches) frame.value?.scrollIntoView({ block: 'nearest' })
-  }
+  const anchor = revealWordLayoutCitation(content, props.citation, convertedLegacy)
+  if (!props.citation && props.reviewAtStart) view.scrollTo({ top: 0, left: 0 })
+  if (anchor && matchMedia('(max-width: 860px)').matches) frame.value.scrollIntoView({ block: 'nearest' })
   emit('geometry')
-}
-
-/**
- * 用途 为当前引用查找同段同媒体的原图或对应的正文段落。
- * 参数 content 为隔离的原文版式，citation 为已核引文及解析后的文档。
- * 返回值 可可靠定位的原版节点，证据不足时为空。
- */
-function layoutCitationElement(content: Document, citation: LayoutCitation) {
-  if (citation.pictureName) {
-    const pictures = Array.from(content.querySelectorAll<HTMLImageElement>(
-      'img[data-word-picture-paragraph][data-word-picture-name]',
-    ))
-    const index = wordCitationPictureIndex(pictures.map(picture => ({
-      paragraph: Number(picture.dataset.wordPictureParagraph), name: picture.dataset.wordPictureName ?? '',
-    })), citation.paragraph, citation.pictureName)
-    const picture = index === undefined ? undefined : pictures[index]
-    if (picture) return picture.closest('p') ?? picture
-    return
-  }
-  const paragraphs = Array.from(content.querySelectorAll<HTMLElement>('section.docx > article p'))
-  const pages = Array.from(content.querySelectorAll('section.docx'))
-  const pageNumbers = new Map<Element | null, number>(pages.map((page, index) => [page, index]))
-  const number = String(citation.paragraph)
-  const cell = citation.wordCell
-  const table = cell ? content.querySelectorAll<HTMLTableElement>('section.docx > article table')[cell.table - 1] : undefined
-  const cellNode = cell && table ? wordLayoutGridCell(table.rows, cell.row, cell.column) : undefined
-  const exact = paragraphs.flatMap((paragraph, index) =>
-    paragraph.dataset.paragraphIndex === number ? [index] : [])
-  const cellIndexes = cellNode
-    ? paragraphs.flatMap((paragraph, index) => paragraph.closest('td,th') === cellNode ? [index] : []) : []
-  const anchorIndexes = cellIndexes.length ? cellIndexes : exact
-
-  const match = wordLayoutParagraphIndex(citation.document ?? { fileName: '', sections: [], category: '' }, citation.paragraph,
-    paragraphs.map(wordLayoutParagraphText), {
-      pages: paragraphs.map(paragraph => pageNumbers.get(paragraph.closest('section.docx'))),
-      quote: citation.quote,
-      anchorIndexes,
-      convertedLegacy,
-      recoverOffset: true,
-    })
-  return match === undefined ? undefined : paragraphs[match]
 }
 
 /**

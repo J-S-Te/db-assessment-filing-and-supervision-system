@@ -9,39 +9,61 @@ import (
 var (
 	reportAccountableUnit  = regexp.MustCompile(`^([^，。；]{2,56}?)(?:为|是)(?:该|本)?(?:定级对象的)?定级责任单位`)
 	reportDutyBearer       = regexp.MustCompile(`网络安全保护义务由([^，。；]{2,56}?)(?:负责)?履行`)
+	reportInternalService  = regexp.MustCompile(`(?:面向|供|为)(?:本单位|本机构|档案室)?内部[^，。；]{0,15}(?:人员|员工|用户)(?:使用|提供|办理)`)
 	reportSupportStatement = regexp.MustCompile(`(?:本系统|本平台|本定级对象)(?:为|作为)[^。；\n，,]{0,50}(?:提供基础支撑|提供平台服务|提供基础设施服务)|向(?:其他|其它)定级对象提供(?:技术|基础)?支撑`)
 )
 
-// independentSupportExemption 用途 由表二 07 的明确独立系统选择判定 R10-03 的适用性。
+// independentSupportExemption 用途 由备案表独立系统选项或报告明确的内部业务服务判定 R10-03 适用性。
 // 参数 object、spec 为已识别的定级对象和支撑系统检查点。
-// 返回值 仅在原件明确且报告无相反描述时生成不适用回执。
+// 返回值 原件明确属于独立业务服务且无同报告支撑声明时的不适用回执。
 func independentSupportExemption(object semanticObject, spec checkpointRegistration) (AuditSubcheck, bool) {
-	if object.unresolved || len(object.documents) != 2 {
+	if object.unresolved || len(object.documents) == 0 {
 		return AuditSubcheck{}, false
 	}
-	filing, reportDoc := object.documents[0], object.documents[1]
-	groups := filingSubcheckTables(filing, 2)
-	if len(groups) != 1 || slices.ContainsFunc(reportDoc.Lines, func(line Line) bool {
+	reportDoc := object.documents[len(object.documents)-1]
+	if reportDoc.Kind != report || slices.ContainsFunc(reportDoc.Lines, func(line Line) bool {
 		return reportSupportStatement.MatchString(line.Text)
 	}) {
 		return AuditSubcheck{}, false
 	}
-	claims, _ := formInterconnectionClaims(filing, groups[0])
-	if len(claims.present) != 0 || len(claims.absent) != 1 {
-		return AuditSubcheck{}, false
-	}
-	choice := comparable(selectedInterconnectionOption.ReplaceAllString(claims.absent[0].Quote, ""))
-	if !slices.Contains([]string{"其它独立系统", "其他独立系统"}, choice) {
-		return AuditSubcheck{}, false
-	}
-	ref, ok := semanticOriginalAnchor(filing, claims.absent[0])
-	if !ok || len(reportInterconnectionClaims(reportDoc).present) != 0 {
+	ref, message := independentSupportEvidence(object.documents[0], reportDoc)
+	if ref.Location == "" {
 		return AuditSubcheck{}, false
 	}
 	check := AuditSubcheck{RuleID: spec.RuleID, Key: spec.CheckpointID, Title: "R10-03 支撑系统的等级",
-		Status: "not_applicable", Message: "备案表表二 07 已选填独立系统，支撑系统等级不适用。", Evidence: []Evidence{ref}}
-	setFieldOccurrence(&check, filing, "")
+		Status: "not_applicable", Message: message, Evidence: []Evidence{ref}}
+	setFieldOccurrence(&check, reportDoc, "")
 	return check, true
+}
+
+// independentSupportEvidence 用途 查找与外部平台支撑无关的明确业务服务原文。
+// 参数 filing、reportDoc 为备案表候选和当前对象的定级报告。
+// 返回值 同对象独立选项或内部服务说明及对应理由，无实际依据时返回空值。
+func independentSupportEvidence(filing, reportDoc Document) (Evidence, string) {
+	if groups := filingSubcheckTables(filing, 2); filing.Kind == form && len(groups) == 1 {
+		claims, _ := formInterconnectionClaims(filing, groups[0])
+		if len(claims.present) == 0 && len(claims.absent) == 1 {
+			choice := comparable(selectedInterconnectionOption.ReplaceAllString(claims.absent[0].Quote, ""))
+			if slices.Contains([]string{"其它独立系统", "其他独立系统"}, choice) {
+				if ref, ok := semanticOriginalAnchor(filing, claims.absent[0]); ok {
+					return ref, "备案表表二 07 已选填独立系统，支撑系统等级不适用。"
+				}
+			}
+		}
+	}
+	if !completeWordAuditReport(reportDoc) {
+		return Evidence{}, ""
+	}
+	for i, section := range semanticSectionCodes(reportDoc) {
+		line := reportDoc.Lines[i]
+		if section == "R10" && reportInternalService.MatchString(line.Text) {
+			if ref, ok := semanticOriginalAnchor(reportDoc, reportDoc.evidenceAt(line.Location,
+				evidenceQuote(maskPersonalData(line.Text)))); ok {
+				return ref, "报告 R10 记载系统为内部人员提供业务功能，未说明为其他定级对象提供平台支撑。"
+			}
+		}
+	}
+	return Evidence{}, ""
 }
 
 // reportDutyAgreement 用途 核对 R01 定级责任单位与 R05 保护义务履行单位。

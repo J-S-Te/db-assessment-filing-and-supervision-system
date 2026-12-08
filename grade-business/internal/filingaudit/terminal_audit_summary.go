@@ -12,6 +12,7 @@ func ReconcileTerminalAuditSummary(checks []Result, coverage *Coverage, docs []D
 	var receipts []AuditSubcheck
 	if coverage != nil {
 		reconcileTypedReportGrades(coverage, docs)
+		removeSettledFieldPlaceholders(coverage)
 		receipts = coverage.Subchecks
 	}
 	for i := range checks {
@@ -27,7 +28,9 @@ func ReconcileTerminalAuditSummary(checks []Result, coverage *Coverage, docs []D
 		for _, receipt := range publish {
 			publishTerminalReceipt(check, receipt)
 		}
+		settleTopologyVisualWarnings(check, coverage)
 	}
+	settleCoverageCheckpoints(coverage, materialObjectKeys(docs))
 	blockUncoveredRulePasses(checks, coverage)
 }
 

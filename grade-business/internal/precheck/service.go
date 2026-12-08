@@ -49,7 +49,7 @@ var claimPrecheckSQL = precheckQueue.ClaimSQL(`,progress_stage='materials',
 	stage_durations_ms=`+stageDurationsThroughSQL("progress_observed_at")+` || `+firstQueueDurationSQL,
 	`j.id::text,j.filing_id::text,j.revision,j.claim_token::text,j.materials,j.policy_rules,
 	 j.policy_version,j.force_ai,j.stage_durations_ms,j.ai_timeouts_without_progress,j.visual_recheck,j.unit_fingerprint,j.attempt,
-	 COALESCE(j.authorized_by,'')<>''`)
+	 COALESCE(j.authorized_by,'')<>'',j.target_images_authorized`)
 
 const currentPrecheckClaim = `WHERE id=$1 AND claim_token=$2 AND ` + jobqueue.ActiveLeaseSQL
 
@@ -347,9 +347,9 @@ func (s *Service) filingLevel(ctx context.Context, id string) string {
 // 参数 w 和 r 是响应和携带备案标识及会话的请求。
 // 返回值 无。
 func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request) {
-	authorizedBy, valid := precheckAuthorizationActor(w, r)
+	authorizedBy, images, valid := parsePrecheckAuthorization(w, r)
 	if !valid {
-		httpx.Error(w, 400, "invalid_input", "预审请求须为空或包含布尔类型的 authorizeExternalProcessing")
+		httpx.Error(w, 400, "invalid_input", "预审外发授权必须为布尔值，整图授权须同时确认外部处理")
 		return
 	}
 	var force bool
@@ -360,32 +360,45 @@ func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		force = values[0] == "true"
 	}
-	job, err := s.startWithAuthorization(r.Context(), r.PathValue("id"), force, authorizedBy)
+	ctx := r.Context()
+	if images && authorizedBy != "" {
+		ctx = filingaudit.WithTargetImageAuthorization(ctx)
+	}
+	job, err := s.startWithAuthorization(ctx, r.PathValue("id"), force, authorizedBy)
 	reply(w, 202, job, err)
 }
 
-// precheckAuthorizationActor 用途 从显式确认外部处理的请求中获取可信会话账号。
-// 参数 w 为响应，r 为预审请求。
-// 返回值 已确认且有可信会话的账号 ID，以及请求体是否合法。
-func precheckAuthorizationActor(w http.ResponseWriter, r *http.Request) (string, bool) {
+// parsePrecheckAuthorization 用途 从启动请求读取外发及本次整图授权。
+// 参数 w、r 为响应与携带可信会话的预审请求。
+// 返回值 会话账号、是否显式同意外发目标图及请求是否合法。
+func parsePrecheckAuthorization(w http.ResponseWriter, r *http.Request) (string, bool, bool) {
 	if r.ContentLength == 0 {
-		return "", true
+		return "", false, true
 	}
 	var input struct {
-		AuthorizeExternalProcessing json.RawMessage `json:"authorizeExternalProcessing,omitempty"`
+		External json.RawMessage `json:"authorizeExternalProcessing,omitempty"`
+		Images   json.RawMessage `json:"authorizeTargetImages,omitempty"`
 	}
 	if err := httpx.Decode(w, r, &input); err != nil {
-		return "", false
+		return "", false, false
 	}
-	switch string(input.AuthorizeExternalProcessing) {
-	case "", "false":
-		return "", true
-	case "true":
+	external, images := string(input.External), string(input.Images)
+	if !validPrecheckConsent(external) || !validPrecheckConsent(images) ||
+		images == "true" && external != "true" {
+		return "", false, false
+	}
+	if external == "true" {
 		actor, _ := access.Current(r.Context())
-		return actor.ID, true
-	default:
-		return "", false
+		return actor.ID, images == "true", true
 	}
+	return "", false, true
+}
+
+// validPrecheckConsent 用途 识别可省略的布尔授权，拒绝空值和其他类型。
+// 参数 input 为未经类型转换的 JSON 字面量。
+// 返回值 省略、true 或 false 时为真。
+func validPrecheckConsent(input string) bool {
+	return input == "" || input == "true" || input == "false"
 }
 
 // getHTTP 返回可用于页面轮询的精简预审数据。

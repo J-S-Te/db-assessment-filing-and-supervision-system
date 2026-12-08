@@ -7,16 +7,18 @@ import (
 
 // AuditSubcheck 保存业务规则中的独立核验口径、范围、状态和真实原件证据。
 type AuditSubcheck struct {
-	RuleID   string     `json:"ruleId"`
-	Key      string     `json:"key"`
-	ScopeKey string     `json:"scopeKey,omitempty"`
-	Title    string     `json:"title"`
-	Status   string     `json:"status"`
-	Message  string     `json:"message,omitempty"`
-	Evidence []Evidence `json:"evidence,omitempty"`
-	target   Evidence
-	finding  reviewFinding
-	partial  bool
+	PublicationKey     string     `json:"publicationKey,omitempty"`
+	RuleID             string     `json:"ruleId"`
+	Key                string     `json:"key"`
+	ScopeKey           string     `json:"scopeKey,omitempty"`
+	Title              string     `json:"title"`
+	Status             string     `json:"status"`
+	Message            string     `json:"message,omitempty"`
+	Evidence           []Evidence `json:"evidence,omitempty"`
+	target             Evidence
+	finding            reviewFinding
+	partial            bool
+	certificateReading string
 }
 
 // PlanAuditSubchecks 用途 在调用模型前独立登记必核字段、日期及拓扑范围。

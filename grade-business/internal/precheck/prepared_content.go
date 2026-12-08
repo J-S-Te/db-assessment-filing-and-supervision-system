@@ -14,7 +14,8 @@ import (
 	"grade-business/internal/privacy"
 )
 
-const preparedContentProtocol = "filing-prepared-content-v3"
+// 表四改按证明行登记整图，旧特征须从同版原件重建图片候选。
+const preparedContentProtocol = "filing-prepared-content-v5"
 const preparedContentDomain = "filing-audit-prepared-content"
 
 var errPreparedContentNotReady = errors.New("本版备案材料尚无可用的预提取特征")
@@ -50,10 +51,11 @@ RETURNING filing_id::text,revision,claim_token::text,materials
 `
 
 type preparedDocument struct {
-	Document   filingaudit.Document
-	OCR        []filingaudit.TopologyText
-	VisualGaps []filingaudit.CoverageGap `json:",omitempty"`
-	WordImages map[int][]string          `json:",omitempty"`
+	Document     filingaudit.Document
+	OCR          []filingaudit.TopologyText
+	VisualGaps   []filingaudit.CoverageGap `json:",omitempty"`
+	TargetImages []filingaudit.Image       `json:",omitempty"`
+	WordImages   map[int][]string          `json:",omitempty"`
 }
 
 type preparedContent struct {
@@ -157,7 +159,8 @@ func (s *Service) prepareClaimedContent(ctx context.Context, claim preparationCl
 	}
 	payload := preparedContent{Unit: unit, Documents: make([]preparedDocument, 0, len(docs))}
 	for _, doc := range docs {
-		item := preparedDocument{Document: doc, OCR: doc.LocalTopologyText, VisualGaps: doc.VisualGaps}
+		item := preparedDocument{Document: doc, OCR: doc.LocalTopologyText, VisualGaps: doc.VisualGaps,
+			TargetImages: doc.TargetImages}
 		for i, line := range doc.Lines {
 			if len(line.WordImages) == 0 {
 				continue
@@ -172,6 +175,15 @@ func (s *Service) prepareClaimedContent(ctx context.Context, claim preparationCl
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("编码备案材料特征: %w", err)
+	}
+	if len(raw) > privacy.MaxPlaintextBytes {
+		for i := range payload.Documents {
+			payload.Documents[i].TargetImages = nil
+		}
+		raw, err = json.Marshal(payload)
+		if err != nil {
+			return fmt.Errorf("编码不含整图的备案材料特征: %w", err)
+		}
 	}
 	if len(raw) > privacy.MaxPlaintextBytes {
 		payload.Documents = nil
@@ -248,6 +260,7 @@ func (s *Service) readPreparedSnapshot(ctx context.Context, id string, materials
 	for _, item := range saved.Documents {
 		item.Document.LocalTopologyText = item.OCR
 		item.Document.VisualGaps = item.VisualGaps
+		item.Document.TargetImages = item.TargetImages
 		for i, refs := range item.WordImages {
 			if i < 0 || i >= len(item.Document.Lines) {
 				return nil, filingaudit.Unit{}, errors.New("预提取图像位置与文档行不一致")

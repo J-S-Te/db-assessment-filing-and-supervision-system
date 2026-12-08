@@ -16,6 +16,8 @@ var ruleTerminalSummaryStrategies = map[string]terminalSummaryStrategy{
 	"business_description": func(check *Result, receipts []AuditSubcheck, _ *Coverage, docs []Document) []AuditSubcheck {
 		return reconcileInterconnectionTerminalSummary(check, receipts, docs)
 	},
+	"protection_level": reconcileTerminalCarriedGradeSummary,
+	carriedDataRuleID:  reconcileTerminalCarriedGradeSummary,
 	UnitInformationRuleID: func(check *Result, receipts []AuditSubcheck, _ *Coverage, docs []Document) []AuditSubcheck {
 		reconcileUnitSelectionTerminalSummary(check, docs, receipts)
 		reconcileTerminalFilingCredit(check, docs, receipts)

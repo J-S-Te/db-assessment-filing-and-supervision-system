@@ -82,7 +82,12 @@ func initialSealSubcheck(doc Document) AuditSubcheck {
 		}
 		if len(check.Evidence) > 0 {
 			check.Status, check.Message = "issue_found", finding.Failed[0]
+			return check
 		}
+	}
+	if ref, title := semanticSealTextAnchor(doc, check.Key); ref.Location != "" {
+		check.Title, check.Message = title, locatedSealMessage
+		check.Evidence, check.target = []Evidence{ref}, ref
 	}
 	return check
 }

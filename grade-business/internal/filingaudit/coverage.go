@@ -80,6 +80,7 @@ func IsKnownGapKind(kind GapKind) bool {
 
 // CoverageGap 指向未完成核验的原件、区域和原因。
 type CoverageGap struct {
+	PublicationKey   string  `json:"publicationKey,omitempty"`
 	AttachmentID     string  `json:"attachmentId,omitempty"`
 	FileName         string  `json:"fileName,omitempty"`
 	ScopeID          string  `json:"scopeId,omitempty"`
@@ -167,6 +168,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 	coverage.Subchecks = coalesceCheckedInterconnection(coverage.Subchecks)
 	coalesceSemanticDateCoverage(coverage, docs)
 	recordRequiredFieldGaps(coverage)
+	removeSettledFieldPlaceholders(coverage)
 	recordWindowDutyGaps(coverage, coverage.WindowLedger)
 	if !finished {
 		if batch.comparisonFinished {
@@ -188,7 +190,9 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 			continue
 		}
 		recordMaterialCoverage(coverage, doc, batch, checks)
-		consolidateTopologyTextAttention(coverage, doc)
+		if !settleTargetVisionCoverage(coverage, doc) {
+			consolidateTopologyTextAttention(coverage, doc)
+		}
 	}
 	return coverage
 }
@@ -424,6 +428,12 @@ func hasVisualEvidenceMatching(doc Document, rule string, checks []Result, match
 // 返回值 带摘要出处必须命中当前裁切，旧出处要求同坐标没有其他裁切版本。
 func currentVisualRegion(doc Document, rule string, ref Evidence) bool {
 	if doc.Kind != report || rule != "assets" {
+		return true
+	}
+	if ref.VisualRegionID != "" && slices.ContainsFunc(doc.TargetImages, func(image Image) bool {
+		return isReportTopology(doc, image) && image.Location == ref.Location &&
+			visualRegionID(image) == ref.VisualRegionID
+	}) {
 		return true
 	}
 	var versions []string

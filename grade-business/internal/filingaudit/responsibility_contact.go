@@ -441,11 +441,17 @@ func filingNamesUnderHeading(doc Document, heading *regexp.Regexp) ([]value, boo
 			blank = blank || empty && row < len(doc.Lines) && len(doc.Lines[row].WordImages) == 0
 			continue
 		}
+		valueLine := doc.Lines[row]
 		quote := text
-		for _, continuation := range doc.Lines[index+1 : row+1] {
-			quote += " " + fieldText(continuation.Text)
+		if valueLine.Structure != nil && valueLine.Structure.Table > 0 {
+			// 发布核对锚定姓名所在格，不拼接其他格的栏目名称。
+			quote = fieldText(valueLine.Text)
+		} else {
+			for _, continuation := range doc.Lines[index+1 : row+1] {
+				quote += " " + fieldText(continuation.Text)
+			}
 		}
-		contacts = append(contacts, contactValue(doc, doc.Lines[row], name, quote))
+		contacts = append(contacts, contactValue(doc, valueLine, name, quote))
 	}
 	return contacts, blank
 }

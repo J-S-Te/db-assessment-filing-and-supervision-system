@@ -15,6 +15,16 @@ type matrixCell struct {
 	physicalTable int
 }
 
+// matrixPhysicalTable 用途 从预提取保存的 Word 结构读取矩阵所属物理表。
+// 参数 line 为已识别的矩阵单元格所在原文行。
+// 返回值 物理表序号，旧内存对象缺结构字段时使用解析器记录的表号。
+func matrixPhysicalTable(line Line) int {
+	if line.Structure != nil && line.Structure.Table > 0 {
+		return line.Structure.Table
+	}
+	return line.Matrix.physicalTable
+}
+
 // attachMatrixCells 用途 为模板中的两张等级矩阵补充实际单元格坐标和底纹。
 // 参数 lines、tables 为同一次 DOCX 解析的段落和顶层表格。
 // 返回值 无。无法确认坐标的表格不添加结构证据。
