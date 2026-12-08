@@ -17,6 +17,7 @@ type Service struct {
 	db              *pgxpool.Pool
 	attachmentDir   string
 	filingWordCache string
+	filingWarmWake  func()
 	operator        string
 }
 
@@ -36,6 +37,22 @@ func New(pool *pgxpool.Pool, attachmentDir, operator string) (*Service, error) {
 		return nil, err
 	}
 	return &Service{db: pool, attachmentDir: dir, operator: operator}, nil
+}
+
+// WithFilingWarmNotification 用途 连接提交后的备案材料预热通知。
+// 参数 wake 为不阻塞的唤醒函数，在启动 HTTP 服务前设置。
+// 返回值 无。
+func (s *Service) WithFilingWarmNotification(wake func()) {
+	s.filingWarmWake = wake
+}
+
+// notifyFilingWarmRequest 用途 唤醒已经持久化并提交的材料预热请求。
+// 参数 无，调用方负责确认数据库事务成功提交。
+// 返回值 无。
+func (s *Service) notifyFilingWarmRequest() {
+	if s.filingWarmWake != nil {
+		s.filingWarmWake()
+	}
 }
 
 // validID 验证请求中的记录或材料标识。

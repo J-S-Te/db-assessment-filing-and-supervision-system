@@ -195,7 +195,11 @@ func (s *Service) submitFilingMaterials(ctx context.Context, fields saveFields, 
 	if err != nil {
 		return mutation{}, false, err
 	}
-	return item, false, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return mutation{}, false, err
+	}
+	s.notifyFilingWarmRequest()
+	return item, false, nil
 }
 
 // priorFilingSubmission 用途 校验既有送审留痕、申报范围、表单及本次重放的两件原件。

@@ -42,14 +42,22 @@ var expirePrechecksSQL = precheckQueue.ExpireSQL(`,failure='处理超时，可�
 	resume_wait_started_at=NULL,resume_wait_duration_ms=` + settledResumeWaitSQL + `,
 	stage_durations_ms=` + stageDurationsThroughSQL("progress_observed_at"))
 
-var claimPrecheckSQL = precheckQueue.ClaimSQL(`,progress_stage='materials',
+var claimPrecheckUpdate = `,progress_stage='materials',
 	progress_started_at=clock_timestamp(),progress_observed_at=clock_timestamp(),
 	fallback_reason=CASE WHEN j.visual_recheck IS NULL THEN '' ELSE j.fallback_reason END,
-	resume_wait_started_at=NULL,resume_wait_duration_ms=`+settledResumeWaitSQL+`,
-	stage_durations_ms=`+stageDurationsThroughSQL("progress_observed_at")+` || `+firstQueueDurationSQL,
-	`j.id::text,j.filing_id::text,j.revision,j.claim_token::text,j.materials,j.policy_rules,
+	resume_wait_started_at=NULL,resume_wait_duration_ms=` + settledResumeWaitSQL + `,
+	stage_durations_ms=` + stageDurationsThroughSQL("progress_observed_at") + ` || ` + firstQueueDurationSQL
+
+const claimPrecheckFields = `j.id::text,j.filing_id::text,j.revision,j.claim_token::text,j.materials,j.policy_rules,
 	 j.policy_version,j.force_ai,j.stage_durations_ms,j.ai_timeouts_without_progress,j.visual_recheck,j.unit_fingerprint,j.attempt,
-	 COALESCE(j.authorized_by,'')<>'',j.target_images_authorized`)
+	 COALESCE(j.authorized_by,'')<>'',j.target_images_authorized`
+
+var claimPrecheckSQL = precheckQueue.ClaimSQL(claimPrecheckUpdate, claimPrecheckFields)
+var claimPreparedPrecheckSQL = jobqueue.Table{
+	Name: precheckQueue.Name, Key: precheckQueue.Key, EnqueuedAt: precheckQueue.EnqueuedAt,
+	Partition:          precheckQueue.Partition,
+	CandidatePredicate: preparedFilingsPredicate("$4", "$5"),
+}.ClaimSQL(claimPrecheckUpdate, claimPrecheckFields)
 
 const currentPrecheckClaim = `WHERE id=$1 AND claim_token=$2 AND ` + jobqueue.ActiveLeaseSQL
 
@@ -98,6 +106,8 @@ type Job struct {
 	Failure              string                       `json:"failure,omitempty"`
 	Stage                string                       `json:"progressStage,omitempty"`
 	PreparingMaterials   bool                         `json:"preparingMaterials,omitempty"`
+	QueueReason          string                       `json:"queueReason,omitempty"`
+	QueueAhead           *int                         `json:"queueAhead,omitempty"`
 	ReviewStages         []ReviewStage                `json:"reviewStages,omitempty"`
 	StageDurationsMS     map[string]int64             `json:"stageDurationsMs,omitempty"`
 	StageStartedAt       *time.Time                   `json:"stageStartedAt,omitempty"`
@@ -124,21 +134,24 @@ type Job struct {
 	ResultSHA256         string                       `json:"resultSha256,omitempty"`
 }
 type Service struct {
-	pool           *pgxpool.Pool
-	source         Source
-	content        ContentSource
-	prepareContent ContentSource
-	unit           func(context.Context, string) (filingaudit.Unit, error)
-	directoryAudit func(context.Context, string, []filingaudit.Document) ([]filingaudit.AuditSubcheck, error)
-	assessor       Assessor
-	cancellations  sync.Map
+	pool            *pgxpool.Pool
+	source          Source
+	content         ContentSource
+	prepareContent  ContentSource
+	unit            func(context.Context, string) (filingaudit.Unit, error)
+	directoryAudit  func(context.Context, string, []filingaudit.Document) ([]filingaudit.AuditSubcheck, error)
+	assessor        Assessor
+	cancellations   sync.Map
+	reviewWake      chan struct{}
+	preparationWake chan struct{}
 }
 
 // New 创建负责持久化备案预审任务的服务。
 // 参数 pool、source 为业务库和材料快照，content 可提供实际材料正文。
 // 返回值 可注册业务接口和运行异步任务的预审服务。
 func New(pool *pgxpool.Pool, source Source, content ...ContentSource) *Service {
-	service := &Service{pool: pool, source: source}
+	service := &Service{pool: pool, source: source,
+		reviewWake: make(chan struct{}, 1), preparationWake: make(chan struct{}, preparationWorkers)}
 	if len(content) > 0 {
 		service.content = content[0]
 	}
@@ -471,12 +484,22 @@ func reply(w http.ResponseWriter, status int, job Job, err error) {
 // 参数 serviceCtx 用于关停后台处理，filing 为已调度的备案标识。
 // 返回值 领取或处理失败的原因，无待办或已成功则为空。
 func (s *Service) runOne(serviceCtx context.Context, filing string) error {
+	return s.runOneWithClaimSignal(serviceCtx, filing, nil)
+}
+
+// runOneWithClaimSignal 用途 领取并执行一次预审，成功领取后报告调度器占用名额。
+// 参数 serviceCtx、filing、onClaim 为 Worker 上下文、备案号及可选领取回调。
+// 返回值 无待办时为空；领取或审核失败时返回错误。
+func (s *Service) runOneWithClaimSignal(serviceCtx context.Context, filing string, onClaim func()) error {
 	claimed, err := s.claimFiling(serviceCtx, filing)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if onClaim != nil {
+		onClaim()
 	}
 	run := &claimed.run
 	if s.assessor != nil {

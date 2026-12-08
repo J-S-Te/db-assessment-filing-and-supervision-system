@@ -206,14 +206,31 @@ function waitingForPrecheckResume(job: Precheck) {
 }
 
 /**
+ * 用途 为首次排队节点生成当前等待原因，兼容旧批次的材料准备状态。
+ * 参数 job 为当前预审批次，排队数量来自服务端观测。
+ * 返回值 等待提示，非排队状态或未取得原因时为空。
+ */
+function precheckQueueHint(job: Precheck) {
+  if (job.status !== 'queued') return
+  if (job.queueReason === 'preprocessing' || (!job.queueReason && job.preparingMaterials)) {
+    return '正在等待同版特征预处理就绪'
+  }
+  if (job.queueReason === 'capacity') {
+    return job.queueAhead === undefined ? '等待并发槽位' : `等待并发槽位，前方还有 ${job.queueAhead} 个任务`
+  }
+}
+
+/**
  * 用途 按已结算的阶段、当前阶段和在途可执行阶段展示流转节点。
  * 参数 job 为当前批次，elapsedSinceObservation 为浏览器收到观测后经过的毫秒数。
  * 返回值 按业务流程排列的节点及各自的已知毫秒数，过期无节点。
  */
 export function precheckFlowNodes(job?: Precheck, elapsedSinceObservation = 0): FlowNode[] {
   if (!job || job.stale) return []
+  const queueHint = precheckQueueHint(job)
   if (job.reviewStages) return job.reviewStages.map(({ stage, label, status, durationMs, reason, imageCount }) => ({
-    stage, label, status: status === 'completed' ? 'complete' : status, reason, imageCount,
+    stage, label, status: status === 'completed' ? 'complete' : status, imageCount,
+    reason: stage === 'queued' && status === 'current' ? queueHint ?? reason : reason,
     duration: status === 'skipped' ? 0 : status === 'current' && durationMs !== undefined
       ? durationMs + Math.max(0, elapsedSinceObservation) : durationMs,
   }))
@@ -232,6 +249,7 @@ export function precheckFlowNodes(job?: Precheck, elapsedSinceObservation = 0): 
   const nodes = flowStages.flatMap(([stage, label], index): FlowNode[] => {
     const settled = durations[stage]
     if (stage === active) return [{ stage, label, status: 'current',
+      ...(stage === 'queued' && queueHint ? { reason: queueHint } : {}),
       duration: elapsed === undefined ? settled : (settled ?? 0) + elapsed }]
     if (settled !== undefined) return [{ stage, label, status: 'complete', duration: settled }]
     if ((queued || running) && !local && index > reached && anticipated.has(stage)) {
@@ -254,6 +272,8 @@ export function precheckFlowNodes(job?: Precheck, elapsedSinceObservation = 0): 
 export function precheckProgress(job?: Precheck) {
   if (!job || job.stale || job.status === 'failed' || job.status === 'cancelled') return
   if (job.status === 'queued') {
+    if (job.queueReason === 'preprocessing') return { message: '正在准备审核材料' }
+    if (job.queueReason === 'capacity') return { message: '等待后台检查' }
     if (job.preparingMaterials) {
       return { message: '正在准备审核材料', detail: '后台正在生成本版材料的审核特征，就绪后会自动开始预审。' }
     }

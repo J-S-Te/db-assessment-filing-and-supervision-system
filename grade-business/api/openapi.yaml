@@ -19099,6 +19099,14 @@ components:
         preparingMaterials:
           type: boolean
           description: 当前排队批次仍在等待同版材料预提取特征，特征就绪后自动转入严格审核。
+        queueReason:
+          type: string
+          enum: [preprocessing, capacity]
+          description: 当前待处理批次等待同版特征，或等待审核并发名额。
+        queueAhead:
+          type: integer
+          minimum: 0
+          description: 当前已可领取的排队批次中，在本批次前面的任务数。
         progressStage:
           type: string
           description: 预审执行中的当前阶段，等待自动续审时省略

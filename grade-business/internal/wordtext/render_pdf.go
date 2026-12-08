@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"grade-business/internal/localwork"
 )
 
 // RenderWordPDF 用途 将已收口到 DOCX 的 Word 副本在本机渲染为临时版式 PDF。
@@ -61,7 +63,7 @@ func renderWordCopy(ctx context.Context, binary, dir string, source io.ReaderAt,
 		return nil, err
 	}
 	profileURL := url.URL{Scheme: "file", Path: filepath.ToSlash(profile)}
-	command := exec.CommandContext(ctx, binary, "-env:UserInstallation="+profileURL.String(),
+	command := localwork.CommandContext(ctx, binary, "-env:UserInstallation="+profileURL.String(),
 		"--headless", "--norestore", "--convert-to", "pdf:writer_pdf_Export", "--outdir", dir, input)
 	command.Dir = dir
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

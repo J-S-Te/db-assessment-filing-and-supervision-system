@@ -20,22 +20,29 @@ var imageSensitiveText = regexp.MustCompile(`(?:^|[^0-9])(?:1[3-9][0-9]{9}|[0-9]
 // 参数 ctx、source 为预提取任务和待外发候选的原图栅格字节。
 // 返回值 脱敏 PNG、遮盖数和 OCR 或编码错误。OCR 失败时不返回可发送的图片。
 func RedactFilingImage(ctx context.Context, source []byte) ([]byte, int, error) {
-	if len(source) == 0 || len(source) > 2<<20 {
-		return nil, 0, errDocument
-	}
+	result, err := cachedFilingImageOCR(ctx, source, "pixel-redaction", func() (filingImageOCRResult, error) {
+		return redactFilingImage(ctx, source)
+	})
+	return bytes.Clone(result.data), result.regions, err
+}
+
+// redactFilingImage 用途 识别敏感区域并产生安全候选图，只保存遮盖后的像素。
+// 参数 ctx、source 为后台执行上下文和原图栅格字节。
+// 返回值 带遮盖数量的脱敏 PNG 或失败原因。
+func redactFilingImage(ctx context.Context, source []byte) (filingImageOCRResult, error) {
 	deadline, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	if err := requireOCRLanguages(deadline); err != nil {
-		return nil, 0, err
+		return filingImageOCRResult{}, err
 	}
 	data, err := runPDFTool(deadline, "tesseract", bytes.NewReader(source), 256<<10, errOCRUnavailable,
 		"stdin", "stdout", "-l", ocrLanguages, "--psm", "11", "tsv")
 	if err != nil {
-		return nil, 0, err
+		return filingImageOCRResult{}, err
 	}
 	img, _, err := image.Decode(bytes.NewReader(source))
 	if err != nil {
-		return nil, 0, err
+		return filingImageOCRResult{}, err
 	}
 	redacted := image.NewRGBA(img.Bounds())
 	draw.Draw(redacted, redacted.Bounds(), img, img.Bounds().Min, draw.Src)
@@ -45,12 +52,12 @@ func RedactFilingImage(ctx context.Context, source []byte) ([]byte, int, error) 
 	}
 	var output bytes.Buffer
 	if err := png.Encode(&output, redacted); err != nil {
-		return nil, 0, err
+		return filingImageOCRResult{}, err
 	}
 	if output.Len() > 2<<20 {
-		return nil, 0, errDocument
+		return filingImageOCRResult{}, errDocument
 	}
-	return output.Bytes(), len(regions), nil
+	return filingImageOCRResult{data: output.Bytes(), regions: len(regions)}, nil
 }
 
 // filingImageMasks 用途 按 Tesseract 行坐标聚合被空格或换行前后分片的数字。

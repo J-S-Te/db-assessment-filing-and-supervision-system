@@ -131,7 +131,13 @@ func (s *Service) insertAttachment(ctx context.Context, kind, id, institution st
 	if err := closeValidatedMaterial(ctx, tx, id, row); err != nil {
 		return Attachment{}, false, err
 	}
-	return row, reused, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return Attachment{}, false, err
+	}
+	if kind == filing && !reused {
+		s.notifyFilingWarmRequest()
+	}
+	return row, reused, nil
 }
 
 // validateMaterialUpload 用途为核对持锁后的归属、材料类别、在审限制和重发标识。

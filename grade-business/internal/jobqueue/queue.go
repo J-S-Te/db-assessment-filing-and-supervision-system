@@ -17,6 +17,7 @@ const ActiveLeaseSQL = `status='running' AND lease_until>clock_timestamp()`
 type Table struct {
 	Name, Key, EnqueuedAt string
 	Partition             string
+	CandidatePredicate    string // 固定 SQL 条件，可引用 pending 及调用方补充参数。
 }
 
 // ClaimSQL 用途为生成原子领取一项待办或可重试的失效任务的 SQL。
@@ -30,13 +31,13 @@ func (table Table) ClaimSQL(updates, fields string) string {
 		)`, table.Partition, table.Name, ActiveLeaseSQL)
 	}
 	return fmt.Sprintf(`WITH target AS (
-		SELECT %[2]s FROM %[1]s
-		WHERE (status='queued' OR (status='running' AND attempt<$1 AND lease_until<=clock_timestamp()))%[6]s
+		SELECT %[2]s FROM %[1]s AS pending
+		WHERE (status='queued' OR (status='running' AND attempt<$1 AND lease_until<=clock_timestamp()))%[6]s%[7]s
 		ORDER BY %[3]s,%[2]s FOR UPDATE SKIP LOCKED LIMIT 1
 	) UPDATE %[1]s j SET status='running', attempt=j.attempt+1, claim_token=gen_random_uuid(),
 		lease_until=clock_timestamp()+$2::integer*interval '1 second'%[4]s
 	FROM target WHERE j.%[2]s=target.%[2]s
-	RETURNING %[5]s`, table.Name, table.Key, table.EnqueuedAt, updates, fields, partition)
+	RETURNING %[5]s`, table.Name, table.Key, table.EnqueuedAt, updates, fields, partition, table.CandidatePredicate)
 }
 
 // ExpireSQL 用途为将已用尽尝试次数的过期任务标记失败并清除领取。
@@ -57,17 +58,28 @@ func (table Table) ExpireSQL(updates string) string {
 func Run(ctx context.Context, workers int, interval time.Duration,
 	process func(context.Context) error, report func(error),
 ) {
+	RunNotified(ctx, workers, interval, nil, process, report)
+}
+
+// RunNotified 用途 在通知到达或轮询到期时领取工作。
+// 参数 ctx 为生命周期，workers、interval 为并发和兜底间隔，wake 为可能合并的通知，process、report 为处理和报错函数。
+// 返回值 无，退出前等待在途工作。
+func RunNotified(ctx context.Context, workers int, interval time.Duration, wake <-chan struct{},
+	process func(context.Context) error, report func(error),
+) {
 	var group sync.WaitGroup
 	for range workers {
-		group.Go(func() { poll(ctx, interval, process, report) })
+		group.Go(func() { poll(ctx, interval, wake, process, report) })
 	}
 	group.Wait()
 }
 
 // poll 用途为立即处理一项任务，随后按独立间隔继续领取。
-// 参数 ctx 为后台上下文，interval 为轮询间隔，process 和 report 为处理与错误反馈。
+// 参数 ctx 为后台上下文，interval 为轮询间隔，wake 为额外唤醒信号，process 和 report 为处理与错误反馈。
 // 返回值 无。
-func poll(ctx context.Context, interval time.Duration, process func(context.Context) error, report func(error)) {
+func poll(ctx context.Context, interval time.Duration, wake <-chan struct{},
+	process func(context.Context) error, report func(error),
+) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for ctx.Err() == nil {
@@ -78,6 +90,7 @@ func poll(ctx context.Context, interval time.Duration, process func(context.Cont
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		case <-wake:
 		}
 	}
 }

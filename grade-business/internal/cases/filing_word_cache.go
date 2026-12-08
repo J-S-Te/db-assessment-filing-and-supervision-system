@@ -52,48 +52,54 @@ func openFilingWord(ctx context.Context, name string, source io.ReaderAt, size i
 		input, length, cleanup, err := wordtext.OpenWordDOCX(ctx, name, source, size)
 		return input, length, cleanup, "", err
 	}
-	if size <= 0 || size > maxDocumentSize {
-		return nil, 0, nil, "", wordtext.ErrInvalid
-	}
 	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	dir, err := ensureFilingWordArtifact(bounded, root, name, source, size)
+	key, err := filingWordDigest(source, size)
 	if err != nil {
+		return nil, 0, nil, "", err
+	}
+	unlock, err := lockFilingWordArtifact(bounded, filepath.Join(root, key+".lock"))
+	if err != nil {
+		return nil, 0, nil, "", err
+	}
+	defer unlock()
+	dir := filepath.Join(root, key)
+	info, err := os.Stat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := saveFilingWordArtifact(bounded, root, dir, name, source, size); err != nil {
+			return nil, 0, nil, "", err
+		}
+	} else if err != nil {
 		return nil, 0, nil, "", err
 	}
 	file, length, prefix, err := readFilingWordArtifact(dir, anchored)
 	if err != nil {
 		return nil, 0, nil, "", err
 	}
+	// 清理可能正在核对旧引用；本次已打开副本时刷新保留期，避免刚复用便被回收。
+	now := time.Now()
+	if info != nil && info.ModTime().Before(now.Add(-filingWordRetention)) {
+		_ = os.Chtimes(dir, now, now)
+	}
 	return wordtext.ConvertedDOCXView(file, source, size), length, func() { _ = file.Close() }, prefix, nil
 }
 
-// ensureFilingWordArtifact 用途 以原件 SHA-256 选择或建成唯一缓存目录。
-// 参数 ctx、root、name、source、size 为转换任务、私有缓存根、原件名、内容和大小。
-// 返回值 已可整体读取的产物目录或转换错误。
-func ensureFilingWordArtifact(ctx context.Context, root, name string, source io.ReaderAt, size int64) (string, error) {
+// filingWordDigest 用途 对实际读取的 DOC 原件计算跨预览、审核和缓存清理共用的摘要。
+// 参数 source、size 为受控原件的随机读取接口及声明长度。
+// 返回值 小写十六进制摘要，或原件大小和读取错误。
+func filingWordDigest(source io.ReaderAt, size int64) (string, error) {
+	if size <= 0 || size > maxDocumentSize {
+		return "", wordtext.ErrInvalid
+	}
 	hash := sha256.New()
 	read, err := io.Copy(hash, io.NewSectionReader(source, 0, size))
-	if err != nil || read != size {
-		return "", io.ErrUnexpectedEOF
-	}
-	key := hex.EncodeToString(hash.Sum(nil))
-	dir := filepath.Join(root, key)
-	if _, err := os.Stat(dir); err == nil {
-		return dir, nil
-	}
-	unlock, err := lockFilingWordArtifact(ctx, filepath.Join(root, key+".lock"))
 	if err != nil {
 		return "", err
 	}
-	defer unlock()
-	if _, err := os.Stat(dir); err == nil {
-		return dir, nil
+	if read != size {
+		return "", io.ErrUnexpectedEOF
 	}
-	if err := saveFilingWordArtifact(ctx, root, dir, name, source, size); err != nil {
-		return "", err
-	}
-	return dir, nil
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 // lockFilingWordArtifact 用途 将同一摘要的转换在进程及容器重启之间串行化。
@@ -137,7 +143,7 @@ func saveFilingWordArtifact(ctx context.Context, root, dir, name string, source 
 	if err != nil {
 		return err
 	}
-	stage, err := os.MkdirTemp(root, ".pending-")
+	stage, err := os.MkdirTemp(root, filingWordStagingPrefix+filepath.Base(dir)+"-")
 	if err != nil {
 		return err
 	}
