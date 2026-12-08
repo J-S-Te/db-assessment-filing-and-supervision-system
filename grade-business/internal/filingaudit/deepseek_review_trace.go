@@ -10,12 +10,15 @@ const maxModelTraceChecks = 128
 
 // ModelReviewReceipt 保存供应商实际返回且可公开的结构化回执。
 type ModelReviewReceipt struct {
-	RuleID       string `json:"ruleId"`
-	Field        string `json:"field,omitempty"`
-	Status       string `json:"status"`
-	Action       string `json:"action,omitempty"`
-	Kind         string `json:"kind,omitempty"`
-	FindingCount *int   `json:"findingCount,omitempty"`
+	RuleID         string   `json:"ruleId"`
+	Field          string   `json:"field,omitempty"`
+	Status         string   `json:"status"`
+	Action         string   `json:"action,omitempty"`
+	Kind           string   `json:"kind,omitempty"`
+	FindingCount   *int     `json:"findingCount,omitempty"`
+	ReceiptType    string   `json:"receiptType,omitempty"`
+	ReportedStatus string   `json:"reportedStatus,omitempty"`
+	SourceIDs      []string `json:"sourceIds,omitempty"`
 }
 
 // readReviewChecklist 用途 从实际送出的用户消息登记业务检查标识和本轮来源编号。
@@ -86,6 +89,10 @@ type modelReviewResponseItem struct {
 func (usage *Usage) captureModelReviewResponse(raw []byte) {
 	trace := usage.Trace
 	if trace == nil || len(raw) == 0 {
+		return
+	}
+	if trace.SemanticBundle != "" {
+		trace.captureSemanticReviewResponse(raw)
 		return
 	}
 	var response struct {

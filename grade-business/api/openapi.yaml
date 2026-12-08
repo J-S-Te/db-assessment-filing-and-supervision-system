@@ -18878,7 +18878,28 @@ components:
         attempt: {type: integer, minimum: 1}
         retryReason: {type: string}
         contentAvailable: {type: boolean, description: 该次调用有已留存的正文。}
-        detailTruncated: {type: boolean, description: 调用的结构化审核条目达到记录上限。}
+        detailTruncated: {type: boolean, description: 调用的结构化审核条目或已留存回包受到记录上限限制。}
+        semanticBundle: {type: string, enum: [A, B, C, D, E]}
+        objectId: {type: string, description: 本次请求的内部对象标识。}
+        recoveredFromContent: {type: boolean, description: 严格语义请求摘要来自同一次调用已有的脱敏正文。}
+        checkpoints:
+          type: array
+          description: 严格语义模式下此调用实际送出的原子动作。
+          items:
+            type: object
+            additionalProperties: false
+            required: [ruleId, field, title, action]
+            properties:
+              ruleId: {type: string}
+              field: {type: string}
+              scopeKey: {type: string}
+              title: {type: string}
+              action: {type: string, enum: [field, cross_material]}
+              mode: {type: string, enum: [AI_EXTRACT, AI_SEMANTIC]}
+              reportSection: {type: string}
+              sourceIds:
+                type: array
+                items: {type: string}
         returned:
           type: array
           items:
@@ -18890,7 +18911,16 @@ components:
               field: {type: string}
               status:
                 type: string
-                enum: [pass, fail, manual, not_applicable, observed, partial, unreadable, match, conflict, unresolved]
+                enum: [pass, fail, manual, not_applicable, observed, partial, unreadable, match, conflict, unresolved, returned]
+              receiptType: {type: string, enum: [facts, checks, passed_codes, subsystem_rows]}
+              reportedStatus:
+                type: string
+                enum: [pass, fail, manual, not_applicable]
+                description: 供应商原始声称的状态，业务验收另由后端核验结果记录。
+              sourceIds:
+                type: array
+                description: 回包引用且实际发送过的原文编号，出现编号不能证明引文核验通过。
+                items: {type: string}
               action: {type: string, enum: [cross_material]}
               kind: {type: string, enum: [defect, cross_defect, pending, compare, checked]}
               findingCount: {type: integer, minimum: 0}

@@ -38,17 +38,21 @@ type StageDetailItem struct {
 
 // StageDetailRequest 保存可确认已发出的物理请求及其脱敏回执摘要。
 type StageDetailRequest struct {
-	ID               string                           `json:"id"`
-	Stage            string                           `json:"stage"`
-	RuleIDs          []string                         `json:"ruleIds,omitempty"`
-	Outcome          string                           `json:"outcome"`
-	Validation       string                           `json:"validation,omitempty"`
-	DurationMS       *int64                           `json:"durationMs"`
-	Attempt          int                              `json:"attempt,omitempty"`
-	RetryReason      string                           `json:"retryReason,omitempty"`
-	Returned         []filingaudit.ModelReviewReceipt `json:"returned,omitempty"`
-	ContentAvailable bool                             `json:"contentAvailable,omitempty"`
-	DetailTruncated  bool                             `json:"detailTruncated,omitempty"`
+	ID                   string                           `json:"id"`
+	Stage                string                           `json:"stage"`
+	RuleIDs              []string                         `json:"ruleIds,omitempty"`
+	Outcome              string                           `json:"outcome"`
+	Validation           string                           `json:"validation,omitempty"`
+	DurationMS           *int64                           `json:"durationMs"`
+	Attempt              int                              `json:"attempt,omitempty"`
+	RetryReason          string                           `json:"retryReason,omitempty"`
+	Returned             []filingaudit.ModelReviewReceipt `json:"returned,omitempty"`
+	ContentAvailable     bool                             `json:"contentAvailable,omitempty"`
+	DetailTruncated      bool                             `json:"detailTruncated,omitempty"`
+	SemanticBundle       string                           `json:"semanticBundle,omitempty"`
+	ObjectID             string                           `json:"objectId,omitempty"`
+	Checkpoints          []filingaudit.ModelPendingCheck  `json:"checkpoints,omitempty"`
+	RecoveredFromContent bool                             `json:"recoveredFromContent,omitempty"`
 }
 
 type stageDetailCall struct {
@@ -126,7 +130,11 @@ func (s *Service) stageDetail(ctx context.Context, filing, jobID, stage string) 
 // 参数 ctx、filing、jobID、stage 为授权后的备案、批次、节点和查询上下文。
 // 返回值 物理请求及其已确认的归属，或查询错误。
 func (s *Service) stageCalls(ctx context.Context, filing, jobID, stage string) ([]stageDetailCall, error) {
-	rows, err := s.pool.Query(ctx, `SELECT outcome,validation_status,duration_ms,call_trace,call_content IS NOT NULL
+	rows, err := s.pool.Query(ctx, `SELECT outcome,validation_status,duration_ms,call_trace,call_content IS NOT NULL,
+		CASE WHEN $3='deepseek' AND COALESCE(call_trace->>'semanticBundle','')=''
+			AND NOT (call_trace ? 'pendingChecks' OR call_trace ? 'returned')
+			AND (call_content->>'requestTruncated') IS DISTINCT FROM 'true'
+			THEN call_content END
 		FROM filing_precheck_ai_usage WHERE filing_id=$1 AND job_id=$2 AND stage=$3
 		  AND (http_status IS NOT NULL OR call_trace->>'requestSentUnixMs' ~ '^[1-9][0-9]{0,15}$')
 		ORDER BY id`, filing, jobID, stage)
@@ -138,9 +146,12 @@ func (s *Service) stageCalls(ctx context.Context, filing, jobID, stage string) (
 	for rows.Next() {
 		call := stageDetailCall{StageDetailRequest: StageDetailRequest{Stage: stage}}
 		var trace filingaudit.ModelCallTrace
-		if err := rows.Scan(&call.Outcome, &call.Validation, &call.DurationMS, &trace, &call.ContentAvailable); err != nil {
+		var savedContent *filingaudit.ModelCallContent
+		if err := rows.Scan(&call.Outcome, &call.Validation, &call.DurationMS, &trace,
+			&call.ContentAvailable, &savedContent); err != nil {
 			return nil, err
 		}
+		call.RecoveredFromContent = trace.RestoreSemanticContent(savedContent)
 		call.ID = trace.CallID
 		if call.ID == "" {
 			call.ID = "request-" + strconv.Itoa(len(calls)+1)
@@ -149,6 +160,10 @@ func (s *Service) stageCalls(ctx context.Context, filing, jobID, stage string) (
 		call.RuleIDs, call.Returned = trace.RuleIDs, trace.Returned
 		call.DetailTruncated = trace.DetailTruncated
 		call.PendingChecks = trace.PendingChecks
+		if trace.SemanticBundle != "" {
+			call.SemanticBundle, call.ObjectID = trace.SemanticBundle, trace.ObjectID
+			call.Checkpoints = trace.PendingChecks
+		}
 		if detailFocus(trace) {
 			call.PendingChecks = append(slices.Clone(trace.PendingChecks), filingaudit.ModelPendingCheck{
 				RuleID: trace.RuleIDs[0], Field: trace.FocusField, ScopeKey: trace.ScopeKey,

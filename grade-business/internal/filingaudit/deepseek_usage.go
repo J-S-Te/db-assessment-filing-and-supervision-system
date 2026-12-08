@@ -33,6 +33,8 @@ type ModelCallTrace struct {
 	ScopeKey              string               `json:"scopeKey,omitempty"`
 	InputDigest           string               `json:"inputDigest,omitempty"`
 	RuleGroup             string               `json:"ruleGroup,omitempty"`
+	SemanticBundle        string               `json:"semanticBundle,omitempty"`
+	ObjectID              string               `json:"objectId,omitempty"`
 	Window                int                  `json:"window,omitempty"`
 	WindowCount           int                  `json:"windowCount,omitempty"`
 	RuleIDs               []string             `json:"ruleIds,omitempty"`
@@ -68,6 +70,7 @@ type ModelCallTrace struct {
 	MaterialDigest        string               `json:"materialDigest,omitempty"`
 	Dependencies          []string             `json:"dependencies,omitempty"`
 	EarlyComparison       bool                 `json:"earlyComparison,omitempty"`
+	semanticSourceIDs     map[string]bool
 }
 
 // recordVisualValidationReason 用途 记录视觉回包的固定校验分类。
@@ -235,6 +238,7 @@ func readUsageRuleScope(wire []byte, trace *ModelCallTrace) {
 // 返回值 消息属于结构化审核时为真，纠错指令等纯文字继续查找上一条审核消息。
 func readUsageEvidenceScope(userInput string, trace *ModelCallTrace) bool {
 	var scope struct {
+		semanticTraceRequest
 		Group      string `json:"ruleGroup"`
 		FocusField string `json:"focusField"`
 		Window     struct {
@@ -260,6 +264,9 @@ func readUsageEvidenceScope(userInput string, trace *ModelCallTrace) bool {
 		count := len(*scope.Sources)
 		trace.EvidenceSourceCount = &count
 		trace.ReadContextDigest, _ = fingerprint(*scope.Sources, scope.Window.Context)
+	}
+	if trace.readSemanticRequest(scope.semanticTraceRequest, scope.Sources) {
+		return true
 	}
 	trace.RuleGroup = usageRequestID(scope.Group)
 	trace.Window, trace.WindowCount = scope.Window.Number, scope.Window.Total
