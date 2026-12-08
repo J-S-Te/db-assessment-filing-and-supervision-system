@@ -353,12 +353,14 @@ func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var force bool
-	if values, ok := r.URL.Query()["force"]; ok {
-		if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
-			httpx.Error(w, 400, "invalid_input", "force 必须是 true 或 false")
-			return
+	for _, key := range []string{"force_refresh", "force"} {
+		if values, ok := r.URL.Query()[key]; ok {
+			if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
+				httpx.Error(w, 400, "invalid_input", key+" 必须是 true 或 false")
+				return
+			}
+			force = force || values[0] == "true"
 		}
-		force = values[0] == "true"
 	}
 	ctx := r.Context()
 	if images && authorizedBy != "" {
@@ -799,7 +801,8 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	deadline, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	current, err := s.source(deadline, id)
-	if errors.Is(err, ErrNotFound) || (err == nil && current.Revision != revision) {
+	if errors.Is(err, ErrNotFound) || (err == nil &&
+		(current.Revision != revision || materialDigestChanged(materials, current.Materials))) {
 		return result, nil
 	}
 	if err != nil {

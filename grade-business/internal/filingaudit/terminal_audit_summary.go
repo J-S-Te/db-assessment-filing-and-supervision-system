@@ -32,6 +32,9 @@ func ReconcileTerminalAuditSummary(checks []Result, coverage *Coverage, docs []D
 	}
 	settleCoverageCheckpoints(coverage, materialObjectKeys(docs))
 	blockUncoveredRulePasses(checks, coverage)
+	for i := range checks {
+		settleRuleSummaryStatus(&checks[i], coverage)
+	}
 }
 
 // publishTerminalReceipt 用途 让已定位的业务待核字段以同一原文回执进入待办和规则摘要。

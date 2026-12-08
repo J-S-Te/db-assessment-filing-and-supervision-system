@@ -8,7 +8,8 @@ import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDeci
   FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
 import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, groupTopologyCitations, issueInReviewScope,
   issueReviewCitations, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
-import { buildFilingReviewDownload, filingReviewPublication, hasSavedFilingRuleReview } from '../lib/filingReviewExport'
+import { buildFilingReviewDownload, filingAttentionRisk, filingIssueRisk, filingReviewPublication,
+  filingReviewRiskLabels, hasSavedFilingRuleReview, type FilingReviewRisk } from '../lib/filingReviewExport'
 import { useFilingAuditIssues } from '../lib/useFilingAuditIssues'
 import FilingIssueCard from './FilingIssueCard.vue'
 import FilingReviewCitation from './FilingReviewCitation.vue'
@@ -32,7 +33,9 @@ const failure = ref('')
 const previewRefresh = ref(0)
 let requests = new AbortController()
 const attachmentId = ref('')
-const showAll = ref(false)
+const showAll = ref(true)
+const riskFilter = ref<FilingReviewRisk>()
+const passedOpen = ref(false)
 const showPassedReview = ref(false)
 const showNotApplicableReview = ref(false)
 const target = shallowRef<WordEvidenceTarget>()
@@ -58,7 +61,7 @@ const allPublication = computed(() => filingReviewPublication(allRows.value, all
 const publication = computed(() => activeScope.value
   ? filingReviewPublication(scopedRows.value, scopedUnassigned.value, scopedCoverage.value, allPublication.value.compact)
   : allPublication.value)
-const passedCount = computed(() => publication.value.passedGroups.reduce((count, group) => count + group.entries.length, 0))
+const passedCount = computed(() => publication.value.riskCounts.passed)
 const outsideCount = computed(() => {
   const attachment = activeScope.value
   if (!attachment) return 0
@@ -73,22 +76,32 @@ const unassignedKey = 'unassigned-issues'
 const cards = computed(() => publication.value.cards.map(card => {
   const { row } = card
   const ruleId = card.ruleId ?? unassignedKey
+  const risk = riskFilter.value
+  const showRuleResult = !risk || card.summaryRisk === risk
   const summary = publication.value.summaries.get(ruleId)
-  const showSummary = Boolean(summary?.show)
-  const evidenceGroups = row ? groupTopologyCitations(row.scopeCitations, row.check?.topologyComparisons)
+  const showSummary = showRuleResult && Boolean(summary?.show)
+  const evidenceGroups = row && showRuleResult ? groupTopologyCitations(row.scopeCitations, row.check?.topologyComparisons)
     .flatMap(group => {
       const references = group.citations.filter(citation => row.citations.includes(citation))
       if (!references.length || (!showSummary && !group.comparison)) return []
       return [group.comparison ? group : { citations: references }]
     }) : []
+  const issues = card.issues.filter(issue => !risk || filingIssueRisk(issue) === risk)
+  const attention = card.attention.map((entry, index) => ({ ...entry, citationKey: 'attention:' + ruleId + ':' + index }))
+    .filter(entry => !risk || filingAttentionRisk(entry) === risk)
   return {
-    ...card, ruleId, item: row?.item, check: row?.check, evidenceGroups, showSummary,
+    ...card, ruleId, item: row?.item, check: row?.check, evidenceGroups, showSummary, issues, attention,
     summaryMessage: summary?.message ?? '',
   }
 }))
 const hiddenPassedCount = computed(() => cards.value.filter(({ passedOnly }) => passedOnly).length)
-const visibleCards = computed(() => cards.value.filter(({ passedOnly, item }) =>
-  !passedOnly || showPassedReview.value || item && hasRuleDraft(item)))
+const visibleCards = computed(() => cards.value.filter(({ passedOnly, item, issues, attention, summaryRisk }) => {
+  if (item && hasRuleDraft(item)) return true
+  const risk = riskFilter.value
+  if (risk === 'passed') return passedOnly && showPassedReview.value
+  if (risk) return issues.length > 0 || attention.length > 0 || summaryRisk === risk
+  return !passedOnly || showPassedReview.value
+}))
 const notApplicableRows = computed(() => visibleCards.value.filter(({ notApplicableOnly, item }) =>
   notApplicableOnly && (showNotApplicableReview.value || !item || !hasRuleDraft(item))))
 const rows = computed(() => {
@@ -184,11 +197,13 @@ function discardIssueRemarks() {
 async function reviewIssue(issue: FilingAuditIssue, decision: FilingIssueDecision, remark: string) {
   const { issueId } = issue
   if (issueSaves.value.has(issueId)) throw new ApiError(409, 'issue_review_pending', '该条复核正在保存。')
+  const original = auditIssues.value.find(item => item.issueId === issueId && item.review?.version === issue.review?.version)
+  if (!original) throw new ApiError(409, 'issue_snapshot_changed', '问题列表已更新，请重新读取后再复核。')
   const batch = issueDraftBatch
   const submittedDraft = issueRemarks.value[issueId]
   issueSaves.value.add(issueId)
   try {
-    await persistIssueReview(issue, decision, remark)
+    await persistIssueReview(original, decision, remark)
     if (issueDraftBatch === batch && issueRemarks.value[issueId] === submittedDraft) delete issueRemarks.value[issueId]
   } finally {
     issueSaves.value.delete(issueId)
@@ -301,6 +316,17 @@ async function changeScope(all: boolean) {
 }
 
 /**
+ * 用途 切换批注结论筛选并展开所选的已通过或不适用区域。
+ * 参数 risk 为批注结论，省略时显示当前材料范围的全部批注。
+ * 返回值 无。
+ */
+function changeRisk(risk?: FilingReviewRisk) {
+  riskFilter.value = risk
+  if (risk === 'passed') passedOpen.value = true
+  if (risk === 'not_applicable') showNotApplicableReview.value = true
+}
+
+/**
  * 用途 记录当前阅读的审核项及其在滚动区内的位置。
  * 参数 无。
  * 返回值 当前作用域的位置，滚动区未挂载时为空。
@@ -346,10 +372,15 @@ function restorePosition(preferred?: ReviewPosition, fallback?: ReviewPosition) 
  */
 async function returnToCitation() {
   const rule = selection.value?.rule
-  if (!showNotApplicableReview.value && notApplicableRows.value.some(card => card.ruleId === rule)) {
-    showNotApplicableReview.value = true
+  if (riskFilter.value && !workspace.value?.querySelector('[data-current-citation]')) {
+    changeRisk()
     await nextTick()
   }
+  if (selection.value?.issueId?.startsWith('passed:')) passedOpen.value = true
+  if (!showNotApplicableReview.value && notApplicableRows.value.some(card => card.ruleId === rule)) {
+    showNotApplicableReview.value = true
+  }
+  await nextTick()
   const button = workspace.value?.querySelector<HTMLElement>('[data-current-citation]')
   button?.focus({ preventScroll: true })
   button?.scrollIntoView({ block: 'center' })
@@ -616,7 +647,9 @@ watch(() => [props.path, props.revision] as const, ([path], before) => {
   if (path !== before?.[0]) {
     form.value = pendingMaterial.value = undefined
     attachmentId.value = ''
-    showAll.value = showPassedReview.value = showNotApplicableReview.value = false
+    showAll.value = true
+    riskFilter.value = undefined
+    passedOpen.value = showPassedReview.value = showNotApplicableReview.value = false
     positions.clear()
     if (commentPane.value) commentPane.value.scrollTop = 0
   }
@@ -657,7 +690,7 @@ watch([() => props.checks, () => props.coverage, auditIssues], () => {
     }
     return
   }
-  const issue = chosen.issueId ? auditIssues.value.find(item => item.issueId === chosen.issueId) : undefined
+  const issue = chosen.issueId ? allPublication.value.visibleIssues.find(item => item.issueId === chosen.issueId) : undefined
   const current = chosen.issueId
     ? issue && issueReviewCitations(issue)[chosen.index]?.evidence
     : checks.value.get(chosen.rule)?.evidence?.[chosen.index]
@@ -746,6 +779,13 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </header>
+        <div v-if="form" class="review-scope review-risk-filters" role="group" aria-label="按审核结论筛选">
+          <button type="button" :aria-pressed="!riskFilter" @click="changeRisk()">全部结论</button>
+          <button v-for="(label, risk) in filingReviewRiskLabels" :key="risk" type="button"
+            :data-review-risk="risk" :aria-pressed="riskFilter === risk" @click="changeRisk(risk)">
+            {{ label }} <span>{{ publication.riskCounts[risk] }}</span>
+          </button>
+        </div>
         <p v-if="form && activeScope" class="review-scope-notice muted" aria-live="polite">
           当前仅显示本附件相关批注。
           <button v-if="outsideCount" type="button" class="text-action" @click="changeScope(true)">
@@ -763,8 +803,8 @@ onBeforeUnmount(() => {
           </p>
           <p v-else-if="form && jobId && cardGroups.length && !issuesLoading && !issuesAvailable && !auditIssues.length"
             class="review-empty muted" role="status">该历史批次仅有规则级结论与参考原文。</p>
-          <p v-if="form && !cardGroups.length && !passedCount && !issuesLoading"
-            class="review-empty muted" role="status">当前附件暂无关联的审核批注。</p>
+          <p v-if="form && !cardGroups.length && (!passedCount || riskFilter && riskFilter !== 'passed') && !issuesLoading"
+            class="review-empty muted" role="status">当前筛选暂无审核批注。</p>
           <div v-if="cardGroups.length" ref="commentList">
             <component v-for="group in cardGroups" :is="group.tag" :key="group.tag"
               :class="{ 'review-item review-not-applicable': group.disclosure }"
@@ -820,16 +860,16 @@ onBeforeUnmount(() => {
                           </li>
                         </ol>
                         <ul v-if="attention.length" class="review-evidence" aria-label="待核及其他子项回执">
-                          <li v-for="(entry, entryIndex) in attention" :key="entryIndex">
+                          <li v-for="entry in attention" :key="entry.citationKey">
                             <strong>{{ [entry.label, entry.status ? executionLabels[entry.status] : '待核实'].filter(Boolean).join(' · ') }}</strong>
                             <p v-if="entry.message">{{ entry.message }}</p>
                             <ul v-if="entry.evidence.length" class="review-evidence">
                               <li v-for="(evidence, index) in entry.evidence" :key="index">
                                 <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
                                   :accessible="attachments.some(file => file.id === evidence.attachmentId)"
-                                  :active="selection?.issueId === 'attention:' + ruleId + ':' + entryIndex && selection?.index === index"
+                                  :active="selection?.issueId === entry.citationKey && selection?.index === index"
                                   :unavailable="!target" :review-range="!evidence.quote"
-                                  @select="selectEvidence(ruleId, index, evidence, 'attention:' + ruleId + ':' + entryIndex, !evidence.quote)" />
+                                  @select="selectEvidence(ruleId, index, evidence, entry.citationKey, !evidence.quote)" />
                               </li>
                             </ul>
                           </li>
@@ -904,7 +944,9 @@ onBeforeUnmount(() => {
               </ol>
             </component>
           </div>
-          <details v-if="passedCount || hiddenPassedCount" class="review-item review-passed">
+          <details v-if="(!riskFilter || riskFilter === 'passed') && (passedCount || hiddenPassedCount)"
+            class="review-item review-passed" :open="passedOpen"
+            @toggle.self="passedOpen = ($event.currentTarget as HTMLDetailsElement).open">
             <summary>{{ passedCount ? '已通过项 · ' + passedCount + ' 项' : '补充规则人工审核' }}</summary>
             <details v-for="group in publication.passedGroups" :key="group.ruleId" class="review-rule-details">
               <summary>{{ group.title }} · {{ group.entries.length }} 项</summary>
@@ -971,6 +1013,11 @@ onBeforeUnmount(() => {
   background: transparent; white-space: nowrap; font-size: .84rem; cursor: pointer; }
 .review-scope button[aria-pressed="true"] { color: #214f9f; background: #fff; font-weight: 600;
   box-shadow: 0 1px 3px #17345926; }
+.review-risk-filters { display: flex; flex-wrap: wrap; gap: .2rem; margin: .5rem .9rem; }
+.review-risk-filters span { margin-inline-start: .2rem; font-variant-numeric: tabular-nums; font-weight: 700; }
+.review-risk-filters [data-review-risk="defect"] span { color: #9b2437; }
+.review-risk-filters [data-review-risk="pending"] span { color: #7f5319; }
+.review-risk-filters [data-review-risk="passed"] span { color: #176346; }
 .review-scroll { height: var(--review-pane-height); overflow: auto; scrollbar-gutter: stable; }
 .review-empty { margin: .85rem; padding: 1rem; border: 1px dashed var(--review-border); border-radius: 9px; }
 .review-items { display: grid; gap: .7rem; list-style: none; margin: 0; padding: .8rem; }

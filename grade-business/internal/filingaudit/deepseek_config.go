@@ -16,6 +16,7 @@ import (
 
 // DeepSeekConfig 承载可调整的 DeepSeek 预审参数，不含凭据。
 type DeepSeekConfig struct {
+	SupportsSeed                      bool           `json:"supports_seed,omitempty"`
 	BaseURL                           string         `json:"-"`
 	VisionModel                       string         `json:"-"`
 	Model                             string         `json:"model"`
@@ -284,7 +285,7 @@ func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	config.IndependentReviewConcurrency = 0
 	// 引文回查仅标注终审输出，保留旧批次及模型检查点的档案指纹。
 	config.LocateEvidence = false
-	prompts := reviewPromptMaterial()
+	prompts := reviewPromptMaterial() + "\x00" + checkpointProtocol
 	if config.SemanticSectionBundles {
 		prompts += "\x00" + semanticBundlePrompt
 		if d.productionSemantic {

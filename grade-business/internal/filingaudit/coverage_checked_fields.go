@@ -26,7 +26,8 @@ func removeSettledFieldPlaceholders(coverage *Coverage) {
 				proven = true
 			}
 		}
-		if proven && check.target.AttachmentID != "" {
+		hasApplicabilityProof := check.Status == "not_applicable" && hasPhysicalReviewLocation(check.target)
+		if (proven || hasApplicabilityProof) && check.target.AttachmentID != "" {
 			settled[checkedFieldScope{check.RuleID, check.Key, check.ScopeKey, check.target.materialKey()}] = true
 		}
 	}

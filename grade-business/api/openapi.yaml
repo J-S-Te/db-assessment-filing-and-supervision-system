@@ -3075,9 +3075,13 @@ paths:
     post:
       operationId: startPrecheck
       parameters:
+      - name: force_refresh
+        in: query
+        description: 显式刷新忽略旧批次的快照及模型检查点。普通重新审核复用同一输入快照。
+        schema: {type: boolean, default: false}
       - name: force
         in: query
-        description: 显式重审忽略旧批次检查点，同一任务可续跑。排队任务可提升，普通任务执行中返回冲突。
+        description: 兼容旧客户端。显式重审忽略旧批次检查点，同一任务可续跑。排队任务可提升，普通任务执行中返回冲突。
         schema: {type: boolean, default: false}
       requestBody:
         required: false

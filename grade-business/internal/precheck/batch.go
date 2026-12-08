@@ -62,7 +62,7 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 			}
 			modelContext = filingaudit.WithPriorSummaryDuration(modelContext, run.summaryElapsed)
 			modelContext = filingaudit.WithSummaryOutputResumeJob(modelContext, run.job)
-			result, err = resumable.AssessWithCheckpoints(modelContext, docs, unit, recordProgress, run)
+			result, err = run.assessAuditSnapshot(modelContext, resumable, docs, materials, unit, recordProgress)
 		}
 		if run.err != nil {
 			if errors.Is(run.err, context.DeadlineExceeded) &&

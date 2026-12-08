@@ -242,7 +242,7 @@ function confirmStart() {
   const fromScratch = pendingStart.value
   if (fromScratch === undefined || startDisabled.value) return
   pendingStart.value = undefined
-  const endpoint = props.path + '/prechecks' + params({ force: fromScratch ? 'true' : undefined })
+  const endpoint = props.path + '/prechecks' + params({ force_refresh: fromScratch ? 'true' : undefined })
   return submit(endpoint, fromScratch ? 'fresh' : 'regular', {
     authorizeExternalProcessing: true,
     ...(authorizeTargetImages.value ? { authorizeTargetImages: true } : {}),

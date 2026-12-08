@@ -185,6 +185,8 @@ PDF 文字提取需要应用进程的 `PATH` 包含 Poppler 的 `pdfinfo`、`pdf
 
 ## 备案详情的 DeepSeek 预审
 
+同一备案的原件摘要、规则矩阵、单位名录、模型配置和整图授权均相同时，重新预审复用已核验的模型回执，并重新运行本地规则和展示归并。显式使用 `force_refresh=true` 可重新请求模型。尚未记录原件摘要的历史附件沿用原有检查点机制。文本与视觉请求统一使用 `temperature=0` 和 `top_p=1`，确认兼容端点支持 `seed` 后可在自定义配置中使用 `"supports_seed": true` 固定为 `42`。
+
 服务从运行环境的 `DEEPSEEK_API_KEY` 读取密钥，默认使用内置模型参数。如需调整参数，可复制 `config/filing-audit.deepseek.example.json` 为 `config/filing-audit.deepseek.local.json`，或用 `GRADE_BUSINESS_FILING_AI_CONFIG` 指定自定义参数文件的绝对路径。GitHub 测试部署通过同名仓库 Actions Secret 注入密钥。
 同一账号的视觉核验沿用当前 DeepSeek 端点，可通过 `DEEPSEEK_BASE_URL` 指定 HTTPS 兼容基址。视觉型号默认使用主模型，可用 `DEEPSEEK_VISION_MODEL` 覆盖，设为 `off` 关闭完整目标图核验。预审弹窗单独征得本次授权后，后台只发送已定位的定级报告网络拓扑图和备案表表四云平台备案证明；无法读取、缺少双边依据或服务不支持视觉时保留待核。当前批次授权随任务存档。
 
