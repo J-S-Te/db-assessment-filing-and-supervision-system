@@ -99,6 +99,15 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 	if err := s.setPreparationStatus(ctx, tx.QueryRow, &job); err != nil {
 		return Job{}, err
 	}
+	if job.Status == "queued" {
+		stage := "review"
+		if job.PreparingMaterials {
+			stage = "preparation"
+		}
+		if err := notifyQueueOnCommit(ctx, tx, stage); err != nil {
+			return Job{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Job{}, err
 	}

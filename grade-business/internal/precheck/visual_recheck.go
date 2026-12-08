@@ -95,7 +95,10 @@ func (s *Service) startVisualRecheck(ctx context.Context, filing, jobID string,
 		}
 		var err error
 		child, err = lockAndQueueVisualRecheck(ctx, tx, filing, recheck, s.profile())
-		return err
+		if err != nil {
+			return err
+		}
+		return notifyQueueOnCommit(ctx, tx, "review")
 	})
 	if err != nil {
 		return Job{}, err

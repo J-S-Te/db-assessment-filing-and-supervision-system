@@ -82,12 +82,22 @@ type cancellationSignal struct{ cancel context.CancelFunc }
 func (s *Service) Run(ctx context.Context) {
 	var active sync.Map
 	var workers sync.WaitGroup
+	initialDone, listenerDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(listenerDone)
+		s.watchQueueNotifications(ctx, initialDone)
+	}()
+	select {
+	case <-initialDone:
+	case <-ctx.Done():
+	}
 	jobqueue.RunNotified(ctx, 1, queuePollInterval, s.reviewWake, func(ctx context.Context) error {
 		return s.dispatchReadyFilings(ctx, &active, &workers)
 	}, func(error) {
 		slog.Warn("暂时无法读取待审核备案，将在下轮继续")
 	})
 	workers.Wait()
+	<-listenerDone
 }
 
 // dispatchReadyFilings 用途 发现有可领取任务的备案，为每个备案独立启动一次处理。
