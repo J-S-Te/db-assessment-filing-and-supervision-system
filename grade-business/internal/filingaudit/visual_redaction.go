@@ -30,6 +30,7 @@ func (d *DeepSeek) sealVisualInput(ctx context.Context, image Image) (Image, err
 	var count int
 	var err error
 	if len(image.Data) != 0 {
+		image.visualSourceDigest = visualRegionID(image)
 		image.Data, count, err = d.redactImage(ctx, image.Data)
 		if err != nil || len(image.Data) == 0 {
 			return Image{}, modelUnavailable

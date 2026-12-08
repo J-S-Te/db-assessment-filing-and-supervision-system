@@ -26,6 +26,9 @@ func TestVisualInputRequiresLocalRedaction(t *testing.T) {
 		bytes.Equal(safe.Data, image.Data) || bytes.Equal(safe.originalOCRImage, image.originalOCRImage) {
 		t.Fatalf("两处图像数据都应脱敏：calls=%d，err=%v", calls, err)
 	}
+	if visualRegionID(safe) != visualRegionID(image) {
+		t.Fatal("图像脱敏不能改变该原件裁切在前端和覆盖账本中的定位身份")
+	}
 	image.originalOCRImage = []byte("OCR 不可读图像")
 	if safe, err = model.sealVisualInput(t.Context(), image); err == nil || len(safe.Data) != 0 || len(safe.originalOCRImage) != 0 {
 		t.Fatalf("无法脱敏时应拦截该视觉请求，err=%v", err)

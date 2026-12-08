@@ -563,6 +563,9 @@ func imageObservationSource(doc Document, image Image, ordinal int, observed vis
 // 参数 image 为已经按当前部署审批裁切和脱敏的图像。
 // 返回值 裁切内容的摘要，无图像数据时为空。
 func visualRegionID(image Image) string {
+	if image.visualSourceDigest != "" {
+		return image.visualSourceDigest
+	}
 	if len(image.Data) == 0 {
 		return ""
 	}

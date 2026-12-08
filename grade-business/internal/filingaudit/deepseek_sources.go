@@ -23,6 +23,7 @@ type Image struct {
 	Data                  []byte
 	OCRImageDigest        string `json:"ocrImageDigest,omitempty"`
 	originalOCRImage      []byte
+	visualSourceDigest    string
 }
 
 const groupedSourceTextBudget = 12 << 10
