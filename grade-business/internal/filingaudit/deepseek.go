@@ -72,6 +72,7 @@ type DeepSeek struct {
 	responseCache      *modelResponseCache
 	imageTextVersion   string
 	recognizeImageText func(context.Context, []byte) (string, error)
+	redactImage        ImageRedactor
 }
 
 type promptSource struct {
@@ -133,6 +134,18 @@ type completionInput struct {
 	MaxTokens       int               `json:"max_tokens"`
 	Messages        []aiMessage       `json:"messages"`
 	ResponseFormat  map[string]string `json:"response_format"`
+}
+
+// MarshalJSON 用途 让文本及视觉共用固定的采样参数。
+// 参数 无。
+// 返回值 模型实际请求 JSON 及编码错误。
+func (input completionInput) MarshalJSON() ([]byte, error) {
+	type requestFields completionInput
+	return json.Marshal(struct {
+		requestFields
+		Temperature int `json:"temperature"`
+		TopP        int `json:"top_p"`
+	}{requestFields(input), 0, 1})
 }
 
 type aiCitation struct {
@@ -366,6 +379,14 @@ func waitModelRateLimit(ctx context.Context, attempt int) bool {
 // 参数 ctx、body 为请求生命周期和负载，validate 校验模型正文并判断证据是否需复核。
 // 返回值 模型正文和可安全展示的错误，终审截断时校验其中已完整返回的项。
 func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]byte) (bool, error)) ([]byte, error) {
+	if d.config.SupportsSeed {
+		var request map[string]json.RawMessage
+		if err := json.Unmarshal(body, &request); err != nil {
+			return nil, err
+		}
+		request["seed"] = json.RawMessage("42")
+		body, _ = json.Marshal(request)
+	}
 	stage, _ := ctx.Value(usageStageKey).(string)
 	var cache *modelResponseCache
 	var cacheKey string

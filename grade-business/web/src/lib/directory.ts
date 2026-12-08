@@ -15,6 +15,8 @@ export interface DirectoryEntry extends DirectoryOption {
   codeManaged?: boolean
   classification?: string
   district?: string
+  affiliation?: string
+  superiorDepartment?: string
   qualification?: string
   validUntil?: string
   institutionId?: string

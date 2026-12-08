@@ -92,6 +92,12 @@ export function reportOperations(actor, report) {
 export function canUploadReport(actor) {
   return Boolean(actor?.pages?.includes('/reports') && actor.permissions?.includes(caseEditPermission));
 }
+// 用途 根据已验证的平台权限在报告审核中提供备案材料审阅入口。
+// 参数 actor 为同源会话校验后的用户权限。
+// 返回值 可进入的监管备案列表路径，无相应权限时为空。
+export function filingWorkbenchPath(actor) {
+  if (actor?.pages?.includes('/filings') && actor.permissions?.includes('admin.grade.filing.audit')) return '/filings';
+}
 export function readAttachments(value) {
   const page = readPage(value);
   for (const item of page.items) {
@@ -354,6 +360,10 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     const navItems = [
       `<a class="nav-item active" href="${routeHref('reports', selectedID())}" title="报告审核" aria-current="page">${icon('file')}<span class="nav-text">报告审核</span></a>`,
     ];
+    const filingPath = filingWorkbenchPath(state.actor);
+    if (filingPath) {
+      navItems.push(`<a class="nav-item" href="${filingPath}" title="备案材料审阅">${icon('file')}<span class="nav-text">备案材料审阅</span></a>`);
+    }
     if (canUploadReport(state.actor)) {
       navItems.push(`<a class="nav-item" href="${reviewUploadPath}" title="上传报告审阅">${icon('upload')}<span class="nav-text">上传报告审阅</span></a>`);
     }

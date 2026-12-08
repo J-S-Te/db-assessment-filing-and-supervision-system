@@ -44,6 +44,11 @@ type auditMatrix struct {
 
 var ruleRegistry, checkpointRegistry, checkpointBundleReportSections, checkpointEvidenceKinds, checkpointInstructions = loadAuditMatrix()
 
+// AuditMatrixDigest 用途 标识本次编译使用的正式审核矩阵。
+// 参数 无。
+// 返回值 嵌入矩阵文件的 SHA-256 摘要。
+func AuditMatrixDigest() string { return usageDigest(embeddedAuditMatrix) }
+
 // loadAuditMatrix 用途 将随程序发布的契约载入审核计划，部署错误在启动时暴露。
 // 参数 无。
 // 返回值 正式规则、子项、章节包和使用类型化证据的子项索引。

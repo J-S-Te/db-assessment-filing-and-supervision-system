@@ -1,19 +1,25 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api, errorText, isAbort } from '../lib/api'
 import type { Attachment, CaseAttachmentPage, CaseDetail } from '../lib/domain'
 import { precheckFocusEvidence } from '../lib/precheckFocus'
+import { stageFilingCorrectionDraft } from '../lib/filingCorrectionDraft'
+import { hasPermission } from '../lib/session'
 import FilingMaterialReview from '../components/FilingMaterialReview.vue'
 import PrecheckPanel from '../components/PrecheckPanel.vue'
 
 const props = defineProps<{ id: string }>()
 const route = useRoute()
+const router = useRouter()
 const path = computed(() => '/filings/' + encodeURIComponent(props.id))
 const record = shallowRef<CaseDetail>()
 const attachments = shallowRef<Attachment[]>([])
 const revision = computed(() => `${record.value?.version ?? ''}:${attachments.value.map(item => item.id).join(',')}`)
 const failure = ref('')
+const correctionFailure = ref('')
+const canPrepareCorrection = computed(() => hasPermission('admin.grade.filing.audit') &&
+  Boolean(record.value?.allowedActions.includes('return_for_correction')))
 let request: AbortController | undefined
 
 /**
@@ -40,9 +46,30 @@ async function load() {
   }
 }
 
+/**
+ * 用途 将本案补正通知草稿带到备案详情的原有退回补正窗口。
+ * 参数 comment 为审核人选定的补正原因，不会自动提交。
+ * 返回值 完成导航的异步任务，取消或失败时清理暂存草稿。
+ */
+async function prepareCorrection(comment: string) {
+  const snapshot = record.value
+  if (!snapshot || !canPrepareCorrection.value) return
+  const destination = path.value
+  const cancel = stageFilingCorrectionDraft({ filingId: snapshot.id, version: snapshot.version, comment })
+  correctionFailure.value = ''
+  try {
+    const result = await router.push(destination)
+    if (result || router.currentRoute.value.path !== destination) cancel()
+  } catch {
+    cancel()
+    correctionFailure.value = '暂时无法打开退回补正，请重试。'
+  }
+}
+
 watch(path, () => {
   record.value = undefined
   attachments.value = []
+  correctionFailure.value = ''
   void load()
 }, { immediate: true })
 onBeforeUnmount(() => request?.abort())
@@ -60,6 +87,7 @@ onBeforeUnmount(() => request?.abort())
     {{ failure }} <button type="button" class="text-action" @click="load">重试</button>
   </p>
   <p v-else-if="!record" class="hint-row" role="status">正在读取备案材料…</p>
+  <p v-if="correctionFailure" class="form-message error-message" role="alert">{{ correctionFailure }}</p>
   <PrecheckPanel v-if="record" :path="path" :revision="revision" v-slot="precheck">
     <p v-if="precheck.failure" class="form-message error-message" role="alert">
       {{ precheck.failure }} <button type="button" class="text-action" @click="precheck.refresh">重试</button>
@@ -79,7 +107,9 @@ onBeforeUnmount(() => request?.abort())
       :focus-review-range="precheckFocusEvidence(precheck.job, route.query.focus)?.reviewRange"
       :job-id="precheck.job?.status === 'succeeded' ? precheck.job?.id : undefined"
       :can-review-issues="precheck.job?.status === 'succeeded'"
-      @refresh="precheck.refresh(); load()" />
+      :current-job="precheck.job?.status === 'succeeded' && !precheck.job.stale"
+      :can-prepare-correction="canPrepareCorrection"
+      @refresh="precheck.refresh(); load()" @prepare-correction="prepareCorrection" />
   </PrecheckPanel>
 </template>
 

@@ -101,6 +101,7 @@ func compareTargetTopologyAsset(job targetVisionJob, asset topologyVisionAsset,
 	}
 	image := job.doc.evidenceAt(job.image.Location, evidenceQuote(asset.DiagramQuote))
 	image.Kind, image.VisualRegionID = "image", visualRegionID(job.image)
+	image.PDFAnchor = job.image.PDFAnchor
 	source, ok := index[asset.Report.SourceID]
 	quote, exact := semanticQuoteSpan(source.Prompt.Text, asset.Report.Quote)
 	subject, sameID := targetAssetIdentity(asset, quote)

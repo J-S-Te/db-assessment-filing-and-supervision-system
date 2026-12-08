@@ -46,6 +46,7 @@ const editorVisible = ref(false)
 const historyDialog = ref<HTMLDialogElement>()
 const selected = ref<DirectoryEntry>()
 const defaultUnitType = '网络运营者'
+const unitAffiliations = ['中央', '省', '地', '县', '其他']
 const unitAreas = shallowRef<UnitArea[]>([])
 const unitAreasLoading = ref(false)
 const unitAreasError = ref('')
@@ -67,7 +68,7 @@ const historyLoading = ref(false)
 const historyError = ref('')
 const blank = {
   name: '', code: '', classification: '', district: '', qualification: '', validUntil: '', institutionId: '',
-  certificateNo: '',
+  certificateNo: '', affiliation: '', superiorDepartment: '',
 }
 const fields = reactive({ ...blank })
 const unitDistrict = computed({
@@ -185,10 +186,12 @@ function openEditor(item?: DirectoryEntry, kind: 'edit' | 'status' | 'link' = 'e
   notice.value = ''
   Object.assign(fields, blank)
   if (item) {
-    const { name, code, classification, district, qualification, validUntil, institutionId, certificateNo } = item
+    const { name, code, classification, district, affiliation, superiorDepartment,
+      qualification, validUntil, institutionId, certificateNo } = item
     Object.assign(fields, {
       name, code: isPeople.value ? '' : code ?? '',
       classification: classification ?? '', district: district ?? '',
+      affiliation: affiliation ?? '', superiorDepartment: superiorDepartment ?? '',
       qualification: qualification ?? '', validUntil: validUntil ?? '', institutionId: institutionId ?? '',
       certificateNo: certificateNo ?? '',
     })
@@ -220,7 +223,11 @@ function entryBody(kind: DirectoryCollection) {
   if (kind === 'units') return {
     name: common.name, classification: fields.classification.trim(),
     ...(!selected.value?.codeManaged ? { code: common.code.toUpperCase() } : {}),
-    ...(!props.institutional ? { district: unitDistrict.value.trim() } : {}),
+    ...(!props.institutional ? {
+      district: unitDistrict.value.trim(),
+      affiliation: fields.affiliation,
+      superiorDepartment: fields.superiorDepartment.trim(),
+    } : {}),
   }
   if (kind === 'institutions') return { ...common, validUntil: fields.validUntil }
   return {
@@ -319,6 +326,8 @@ function historyText(item?: DirectoryEntry) {
   const identifier = isPeople.value ? item.certificateNo : item.code
   return [
     item.name, item.institutionName || item.institutionId, identifier, item.qualification, item.validUntil,
+    item.affiliation && '隶属关系 ' + item.affiliation,
+    item.superiorDepartment && '上级行业主管部门 ' + item.superiorDepartment,
     item.status === 'inactive' ? '停用' : '启用',
   ].filter(Boolean).join(' · ')
 }
@@ -492,6 +501,17 @@ onScopeDispose(() => {
                 {{ unitAreasError }} <button class="text-action" type="button" @click="loadUnitAreas">重试读取区县</button>
               </small>
             </div>
+            <template v-if="!institutional">
+              <label class="field"><span>隶属关系</span>
+                <select v-model="fields.affiliation">
+                  <option value="">未核定</option>
+                  <option v-for="affiliation in unitAffiliations" :key="affiliation">{{ affiliation }}</option>
+                </select>
+              </label>
+              <label class="field"><span>上级行业主管部门</span>
+                <input v-model="fields.superiorDepartment" maxlength="200" placeholder="未核定留空，明确无主管部门填“无”">
+              </label>
+            </template>
           </template>
           <template v-else>
             <label v-if="collection === 'people'" class="field">

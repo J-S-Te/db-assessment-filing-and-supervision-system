@@ -66,6 +66,13 @@ func OriginalWordSource(source io.ReaderAt, size int64) (io.ReaderAt, int64, boo
 	return source, size, false
 }
 
+// ConvertedDOCXView 用途 用已转换的 Word 副本读取内容，同时保留核验时的原始字节。
+// 参数 converted、original、size 为转换产物、原始 DOC 输入及原文大小。
+// 返回值 在现有原件来源协议下可读取的 DOCX 视图。
+func ConvertedDOCXView(converted, original io.ReaderAt, size int64) io.ReaderAt {
+	return &convertedWordReader{converted, original, size}
+}
+
 // OpenWordDOCX 用途 为独立 Word 或归档成员提供统一的 DOCX 内容流。
 // 参数 ctx、name、source、size 为任务、原件名、原件字节流及大小。
 // 返回值 DOCX 内容流和大小、结束时需执行的清理函数，或转换错误。
@@ -93,7 +100,7 @@ func OpenWordDOCX(ctx context.Context, name string, source io.ReaderAt, size int
 		cleanup()
 		return nil, 0, nil, err
 	}
-	return &convertedWordReader{file, source, size}, info.Size(), func() {
+	return ConvertedDOCXView(file, source, size), info.Size(), func() {
 		file.Close()
 		cleanup()
 	}, nil
@@ -110,7 +117,7 @@ func convertDOC(ctx context.Context, source io.ReaderAt, size int64) (string, fu
 	if err != nil {
 		return "", nil, ErrDOCConverterUnavailable
 	}
-	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
+	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	select {
 	case docConversionSlots <- struct{}{}:

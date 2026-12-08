@@ -178,6 +178,11 @@ func (d *DeepSeek) observeImages(ctx context.Context, doc Document, images []Ima
 func (d *DeepSeek) observeImage(ctx context.Context, doc Document, image Image, ordinal int,
 	store ReviewCheckpoints,
 ) (*preparedSource, error) {
+	var err error
+	image, err = d.sealVisualInput(ctx, image)
+	if err != nil {
+		return nil, err
+	}
 	topology := isReportTopology(doc, image)
 	key, cached, err := d.visualCheckpoint(ctx, store, doc, image, topology)
 	if err != nil {
@@ -545,6 +550,7 @@ func imageObservationSource(doc Document, image Image, ordinal int, observed vis
 	source.Prompt.CertificateTechnology = image.CertificateTechnology
 	source.Prompt.Text, source.Prompt.Kind, source.Prompt.RuleID = observed.Value, kind, image.RuleID
 	source.Ref.Kind, source.Ref.Quote = kind, observed.Value
+	source.Ref.PDFAnchor = image.PDFAnchor
 	if isReportTopology(doc, image) || filingCertificateVisualTarget(image) {
 		source.Ref.VisualRegionID = visualRegionID(image)
 	}
@@ -557,6 +563,9 @@ func imageObservationSource(doc Document, image Image, ordinal int, observed vis
 // 参数 image 为已经按当前部署审批裁切和脱敏的图像。
 // 返回值 裁切内容的摘要，无图像数据时为空。
 func visualRegionID(image Image) string {
+	if image.visualSourceDigest != "" {
+		return image.visualSourceDigest
+	}
 	if len(image.Data) == 0 {
 		return ""
 	}

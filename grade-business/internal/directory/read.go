@@ -40,7 +40,7 @@ const exclusiveUnit = `EXISTS(
 
 const entriesProjection = `id,name,scope_name,code,classification,district,qualification,valid_until,
 	institution_id,institution_name,certificate_no,status,usable,can_edit,version,system_count,
-	in_review_count,owner_id,merged_into_id,merge_id,merged_at`
+	in_review_count,owner_id,merged_into_id,merge_id,merged_at,affiliation,superior_department`
 
 const partySource = `
 	SELECT p.id::text AS id,p.name,p.scope_name,p.code,p.classification,p.district,p.qualification,
@@ -54,13 +54,14 @@ const partySource = `
 	            AND ($2='' OR f.assessment_org=$2)) END AS system_count,
 	       0::bigint AS in_review_count,COALESCE(p.owner_institution_id::text,'') AS owner_id,
 	       COALESCE(p.merged_into_id::text,'') AS merged_into_id,
-	       COALESCE(p.merge_id::text,'') AS merge_id,p.merged_at
+	       COALESCE(p.merge_id::text,'') AS merge_id,p.merged_at,
+	       COALESCE(p.affiliation,'') AS affiliation,COALESCE(p.superior_department,'') AS superior_department
 	FROM directory_parties p
 	WHERE p.kind=$1 AND ($3='' OR p.id::text=$3) AND $4=''
 	AND ($2='' OR CASE p.kind WHEN 'institution' THEN p.scope_name=$2 ELSE ` + scopedUnit + ` END)
 	UNION ALL
 	SELECT '',legacy.name,legacy.name,'','','','','','','','','active',true,false,0,
-	       CASE WHEN $9::bool THEN 0 ELSE legacy.system_count END,0,'','','',NULL::timestamptz
+	       CASE WHEN $9::bool THEN 0 ELSE legacy.system_count END,0,'','','',NULL::timestamptz,'',''
 	FROM (
 	    SELECT CASE $1 WHEN 'unit' THEN f.organization_name ELSE f.assessment_org END AS name,
 	           count(*) AS system_count
@@ -85,7 +86,8 @@ const peopleSource = `
 	           + (SELECT count(*) FROM implementation_reports i WHERE ` + implementationInFlight + `
 	                AND i.directory_person_id=p.id)
 	       ) END AS in_review_count,'' AS owner_id,
-	       '' AS merged_into_id,'' AS merge_id,NULL::timestamptz AS merged_at
+	       '' AS merged_into_id,'' AS merge_id,NULL::timestamptz AS merged_at,
+	       '' AS affiliation,'' AS superior_department
 	FROM directory_people p JOIN directory_parties a ON p.institution_id=a.id
 	WHERE $1='person' AND ($2='' OR a.scope_name=$2) AND ($3='' OR p.id::text=$3)
 	AND ($4='' OR a.id::text=$4)
@@ -108,7 +110,7 @@ func entryTargets(item *entry) []any {
 		&item.Qualification, &item.ValidUntil, &item.InstitutionID, &item.InstitutionName,
 		&item.CertificateNo, &item.Status, &item.Usable, &item.CanEdit, &item.Version,
 		&item.SystemCount, &item.InReviewCount, &item.ownerID,
-		&item.MergedIntoID, &item.MergeID, &item.MergedAt}
+		&item.MergedIntoID, &item.MergeID, &item.MergedAt, &item.Affiliation, &item.SuperiorDepartment}
 }
 
 // queryDirectory 拼装已限定条目类型的查询，并统一使用参数绑定。

@@ -16,6 +16,7 @@ import (
 
 // DeepSeekConfig 承载可调整的 DeepSeek 预审参数，不含凭据。
 type DeepSeekConfig struct {
+	SupportsSeed                      bool           `json:"supports_seed,omitempty"`
 	BaseURL                           string         `json:"-"`
 	VisionModel                       string         `json:"-"`
 	Model                             string         `json:"model"`
@@ -56,7 +57,8 @@ type DeepSeekConfig struct {
 
 type deepSeekFile struct {
 	DeepSeekConfig
-	APIKey string `json:"api_key"`
+	APIKey              string `json:"api_key"`
+	MaxBatchConcurrency *int   `json:"max_batch_concurrency,omitempty"`
 }
 
 const LocalDeepSeekConfig = "./config/filing-audit.deepseek.local.json"
@@ -227,6 +229,15 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	if config.CaseModelConcurrency < 0 || config.CaseModelConcurrency > 4 {
 		return config, errors.New("DeepSeek case_model_concurrency 只接受 0（不限制单案）或 1–4")
 	}
+	if limit := config.MaxBatchConcurrency; limit != nil {
+		if *limit < 1 || *limit > maxBatchConcurrency {
+			return config, errors.New("DeepSeek max_batch_concurrency 只接受 1–5")
+		}
+		if config.caseConcurrencyExplicit && config.CaseModelConcurrency != *limit {
+			return config, errors.New("DeepSeek max_batch_concurrency 和 case_model_concurrency 的显式配置值不一致")
+		}
+		config.CaseModelConcurrency, config.caseConcurrencyExplicit = *limit, true
+	}
 	return config, nil
 }
 
@@ -284,7 +295,7 @@ func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	config.IndependentReviewConcurrency = 0
 	// 引文回查仅标注终审输出，保留旧批次及模型检查点的档案指纹。
 	config.LocateEvidence = false
-	prompts := reviewPromptMaterial()
+	prompts := reviewPromptMaterial() + "\x00" + checkpointProtocol
 	if config.SemanticSectionBundles {
 		prompts += "\x00" + semanticBundlePrompt
 		if d.productionSemantic {
@@ -336,8 +347,12 @@ func (d *DeepSeek) WithDefaultSemanticBundles() *DeepSeek {
 	configured := *d
 	configured.productionSemantic = true
 	configured.config.SemanticSectionBundles = true
-	configured.config.CaseModelConcurrency = semanticBundleConcurrency
-	configured.provider = newProviderAdmissionForCase(d.config.GlobalModelConcurrency, semanticBundleConcurrency)
+	limit := semanticBundleConcurrency
+	if d.config.caseConcurrencyExplicit && d.config.CaseModelConcurrency > 0 {
+		limit = min(d.config.CaseModelConcurrency, maxBatchConcurrency)
+	}
+	configured.config.CaseModelConcurrency = limit
+	configured.provider = newProviderAdmissionForCase(d.config.GlobalModelConcurrency, limit)
 	client := *d.client
 	client.Timeout = semanticRequestTimeout
 	configured.client = &client

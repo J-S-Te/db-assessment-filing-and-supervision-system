@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -34,6 +36,7 @@ type AuditEvidenceReader func(context.Context, []filingaudit.Document, string, i
 func (s *Service) FilingAuditContent(ctx context.Context, id string, materials []filingpolicy.Material,
 	read AuditDocumentReader, evidence AuditEvidenceReader,
 ) ([]filingaudit.Document, filingaudit.Unit, error) {
+	ctx = s.filingWordContext(ctx)
 	unit, err := s.FilingAuditUnit(ctx, id)
 	if err != nil {
 		return nil, unit, err
@@ -76,16 +79,22 @@ func (s *Service) FilingAuditContent(ctx context.Context, id string, materials [
 
 // FilingAuditUnit 用途 读取备案当前绑定的审核用单位名录。
 // 参数 ctx 控制查询，id 为备案标识。
-// 返回值 审核输入中的单位名称、信用代码、行政区划及查询错误。
+// 返回值 审核输入中的单位名称、信用代码、行政区划、受信字段指纹及查询错误。
 func (s *Service) FilingAuditUnit(ctx context.Context, id string) (filingaudit.Unit, error) {
 	var unit filingaudit.Unit
+	var affiliation, department string
 	err := s.db.QueryRow(ctx, `SELECT COALESCE(NULLIF(u.name,''), NULLIF(c.directory_snapshot#>>'{unit,name}',''),
 			NULLIF(c.organization_name,''),''),
 		COALESCE(NULLIF(u.code,''), c.directory_snapshot#>>'{unit,code}',''),
-		COALESCE(u.district,''), u.id IS NULL AND COALESCE(c.directory_snapshot#>>'{unit,id}','')=''
+		COALESCE(u.district,''), u.id IS NULL AND COALESCE(c.directory_snapshot#>>'{unit,id}','')='',
+		COALESCE(u.affiliation,''),COALESCE(u.superior_department,'')
 		FROM business_cases c LEFT JOIN directory_parties u ON u.id=c.directory_unit_id AND u.kind='unit'
 		WHERE c.id=$1 AND c.kind='filing' AND c.discarded_at IS NULL`, id).
-		Scan(&unit.Name, &unit.Code, &unit.District, &unit.DirectoryUnbound)
+		Scan(&unit.Name, &unit.Code, &unit.District, &unit.DirectoryUnbound, &affiliation, &department)
+	if err == nil && (affiliation != "" || department != "") {
+		digest := sha256.Sum256([]byte(affiliation + "\x00" + department))
+		unit.DirectoryAuthorityFingerprint = hex.EncodeToString(digest[:])
+	}
 	return unit, err
 }
 
@@ -127,7 +136,7 @@ func readAuditSource(ctx context.Context, doc filingaudit.Document, name string,
 	canReadEvidence := true
 	if strings.EqualFold(path.Ext(name), ".doc") {
 		var cleanup func()
-		source, size, cleanup, err = wordtext.OpenWordDOCX(ctx, name, source, size)
+		source, size, cleanup, _, err = openFilingWord(ctx, name, source, size, false)
 		if err == nil {
 			defer cleanup()
 			name = strings.TrimSuffix(name, path.Ext(name)) + ".docx"

@@ -71,7 +71,9 @@ func (s *Service) queuedReviewForSnapshot(ctx context.Context, filing string,
 		return queuedInitialReview(findings), ""
 	}
 	docs = includeUnreadableMaterials(filingaudit.FilingReviewMaterials(docs), snapshot.Materials)
-	review := s.localInitialReview(findings, docs, filingaudit.PlanAuditSubchecks(docs, unit))
+	plan := filingaudit.PlanAuditSubchecks(docs, unit)
+	plan = append(plan, filingaudit.PlanLocalSealChecks(docs, unit)...)
+	review := s.localInitialReview(findings, docs, plan)
 	if bounded.Err() != nil {
 		return queuedInitialReview(findings), ""
 	}

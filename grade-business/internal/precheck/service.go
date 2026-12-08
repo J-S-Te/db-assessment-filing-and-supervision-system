@@ -98,6 +98,7 @@ type Job struct {
 	Failure              string                       `json:"failure,omitempty"`
 	Stage                string                       `json:"progressStage,omitempty"`
 	PreparingMaterials   bool                         `json:"preparingMaterials,omitempty"`
+	ReviewStages         []ReviewStage                `json:"reviewStages,omitempty"`
 	StageDurationsMS     map[string]int64             `json:"stageDurationsMs,omitempty"`
 	StageStartedAt       *time.Time                   `json:"stageStartedAt,omitempty"`
 	CreatedAt            *time.Time                   `json:"createdAt,omitempty"`
@@ -128,6 +129,7 @@ type Service struct {
 	content        ContentSource
 	prepareContent ContentSource
 	unit           func(context.Context, string) (filingaudit.Unit, error)
+	directoryAudit func(context.Context, string, []filingaudit.Document) ([]filingaudit.AuditSubcheck, error)
 	assessor       Assessor
 	cancellations  sync.Map
 }
@@ -153,6 +155,13 @@ func (s *Service) WithAssessor(assessor Assessor) { s.assessor = assessor }
 // 返回值 无。
 func (s *Service) WithUnitSource(source func(context.Context, string) (filingaudit.Unit, error)) {
 	s.unit = source
+}
+
+// WithDirectoryAudit 用途 配置审核后台使用的本地单位名录和历史台账查询。
+// 参数 audit 根据已加载原件查询同案名录并返回可发布的本地回执。
+// 返回值 无。
+func (s *Service) WithDirectoryAudit(audit func(context.Context, string, []filingaudit.Document) ([]filingaudit.AuditSubcheck, error)) {
+	s.directoryAudit = audit
 }
 
 // profile 用途 返回结果应使用的模型或本地规则版本。
@@ -211,7 +220,11 @@ func (s *Service) startWithAuthorization(ctx context.Context, id string, force b
 	if err != nil {
 		return Job{}, err
 	}
-	return s.startBatch(ctx, id, snapshot, policy, force, authorizedBy)
+	job, err := s.startBatch(ctx, id, snapshot, policy, force, authorizedBy)
+	if err == nil {
+		err = s.setReviewStages(ctx, &job)
+	}
+	return job, err
 }
 
 // Get 用途 读取当前预审结论、汇总重复机器问题并核对材料版本。
@@ -285,6 +298,9 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
 	if err == nil {
 		err = s.setPreparationStatus(ctx, s.pool.QueryRow, &job)
 	}
+	if err == nil && !stageDetail {
+		err = s.setReviewStages(ctx, &job)
+	}
 	return job, err
 }
 
@@ -353,12 +369,14 @@ func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var force bool
-	if values, ok := r.URL.Query()["force"]; ok {
-		if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
-			httpx.Error(w, 400, "invalid_input", "force 必须是 true 或 false")
-			return
+	for _, key := range []string{"force_refresh", "force"} {
+		if values, ok := r.URL.Query()[key]; ok {
+			if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
+				httpx.Error(w, 400, "invalid_input", key+" 必须是 true 或 false")
+				return
+			}
+			force = force || values[0] == "true"
 		}
-		force = values[0] == "true"
 	}
 	ctx := r.Context()
 	if images && authorizedBy != "" {
@@ -799,7 +817,8 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	deadline, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	current, err := s.source(deadline, id)
-	if errors.Is(err, ErrNotFound) || (err == nil && current.Revision != revision) {
+	if errors.Is(err, ErrNotFound) || (err == nil &&
+		(current.Revision != revision || materialDigestChanged(materials, current.Materials))) {
 		return result, nil
 	}
 	if err != nil {
@@ -822,6 +841,15 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	var complete bool
 	coverageDocs := includeUnreadableMaterials(docs, materials)
 	subcheckPlan := filingaudit.PlanAuditSubchecks(coverageDocs, unit)
+	subcheckPlan = append(subcheckPlan, filingaudit.PlanLocalSealChecks(coverageDocs, unit)...)
+	var directoryPlan []filingaudit.AuditSubcheck
+	if s.directoryAudit != nil {
+		directoryPlan, err = s.directoryAudit(deadline, id, coverageDocs)
+		if err != nil {
+			return result, err
+		}
+		subcheckPlan = append(subcheckPlan, directoryPlan...)
+	}
 	defer func() {
 		if resultErr != nil || result.source == "" || result.failure != "" {
 			return
@@ -837,6 +865,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		filingaudit.ApplyProvenDateSubchecks(result.checks, subcheckPlan, docs)
 		filingaudit.PublishVerifiedPersonnel(result.checks, docs)
 		filingaudit.ApplyProvenFieldSubchecks(result.checks, subcheckPlan)
+		filingaudit.ApplyDirectoryAuditReceipts(result.checks, directoryPlan)
 		var modelIndustry string
 		if result.source == "deepseek" {
 			modelIndustry = batch.IndustryType
@@ -878,6 +907,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		result.coverage = filingaudit.AuditCoverage(coverageDocs, batch,
 			result.checks, complete && result.source == "deepseek")
 		filingaudit.RecordUnexecutedModelRules(result.coverage, unexecutedModelRules)
+		filingaudit.PublishLocalSealChecks(result.checks, result.coverage, docs)
 		filingaudit.ReconcileTerminalAuditSummary(result.checks, result.coverage, docs)
 		if s.prepareContent != nil {
 			filingaudit.EnforcePreparedCrossAnchors(result.checks, result.coverage, docs)

@@ -15,7 +15,7 @@ import (
 )
 
 // 表四改按证明行登记整图，旧特征须从同版原件重建图片候选。
-const preparedContentProtocol = "filing-prepared-content-v5"
+const preparedContentProtocol = "filing-prepared-content-v6"
 const preparedContentDomain = "filing-audit-prepared-content"
 
 var errPreparedContentNotReady = errors.New("本版备案材料尚无可用的预提取特征")

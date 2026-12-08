@@ -88,6 +88,7 @@ async function loadIssuePages(endpoint: string, signal: AbortSignal): Promise<Fi
  */
 export function useFilingAuditIssues(path: () => string, jobId: () => string | undefined) {
   const items = ref<FilingAuditIssue[]>([])
+  const materialRevision = ref<number>()
   const available = ref(false)
   const loading = ref(false)
   const failure = ref('')
@@ -139,6 +140,7 @@ export function useFilingAuditIssues(path: () => string, jobId: () => string | u
       const page = await loadIssuePages(batch.endpoint, request.signal)
       if (!isCurrent(batch) || request.signal.aborted) return
       batch.materialRevision = page.materialRevision
+      materialRevision.value = page.materialRevision
       items.value = page.items
       available.value = page.available
     } catch (error) {
@@ -191,6 +193,7 @@ export function useFilingAuditIssues(path: () => string, jobId: () => string | u
     cancelBatch()
     available.value = loading.value = false
     items.value = []
+    materialRevision.value = undefined
     failure.value = ''
     if (!next) return
     active = { endpoint: next, controller: new AbortController(), saves: new Map() }
@@ -198,7 +201,7 @@ export function useFilingAuditIssues(path: () => string, jobId: () => string | u
   }, { immediate: true })
   onScopeDispose(cancelBatch)
 
-  return { items, loading, failure, available, reload, review }
+  return { items, loading, failure, available, materialRevision, reload, review }
 }
 
 /**

@@ -20,6 +20,9 @@ const position = computed(() => {
 const remark = defineModel<string>('remark', { default: '' })
 const status = ref<'idle' | 'saving' | 'saved'>('idle')
 const failure = ref('')
+const attemptedDecision = ref<FilingIssueDecision>()
+const remarkDecision = computed(() => attemptedDecision.value ?? props.issue.review?.decision ??
+  (coverage.value ? 'checked' : undefined))
 const busy = computed(() => props.disabled || status.value === 'saving')
 let attempt = 0
 
@@ -32,6 +35,7 @@ async function save(decision: FilingIssueDecision) {
   const review = props.review
   const note = remark.value.trim()
   if (!review || busy.value || (coverage.value && !note)) return
+  attemptedDecision.value = decision
   const request = ++attempt
   failure.value = ''
   status.value = 'saving'
@@ -47,9 +51,21 @@ async function save(decision: FilingIssueDecision) {
   }
 }
 
+/**
+ * 用途 使用用户已选择或保存的结论更新同条说明。
+ * 参数 event 为说明输入框收到的键盘事件。
+ * 返回值 无，输入法组字期间及尚未选择缺陷结论时保持原内容。
+ */
+function saveRemark(event: KeyboardEvent) {
+  if (event.key !== 'Enter' || event.isComposing || !remarkDecision.value) return
+  event.preventDefault()
+  void save(remarkDecision.value)
+}
+
 watch(() => props.issue.issueId, () => {
   attempt++
   failure.value = ''
+  attemptedDecision.value = undefined
   status.value = 'idle'
 })
 onScopeDispose(() => { attempt++ })
@@ -73,29 +89,23 @@ onScopeDispose(() => { attempt++ })
       <span v-if="issue.review.reviewer"> · {{ issue.review.reviewer }}</span>
       <span v-if="issue.review.remark"> · {{ issue.review.remark }}</span>
     </p>
-    <details v-if="review" class="issue-review">
-      <summary>复核本条</summary>
-      <div class="issue-review-actions">
-        <label class="issue-note">
-          <span>复核说明{{ coverage ? '（必填）' : '（选填）' }}</span>
-          <input v-model="remark" type="text" maxlength="2000" :disabled="busy" :required="coverage" />
-        </label>
-        <div class="issue-buttons">
-          <button v-if="coverage" type="button" class="button neutral small"
-            :disabled="busy || !remark.trim()" @click="save('checked')">标记已核验</button>
-          <template v-else>
-            <button type="button" class="button neutral small" :disabled="busy"
-              @click="save('confirmed')">确认缺陷</button>
-            <button type="button" class="button neutral small" :disabled="busy"
-              @click="save('dismissed')">不采纳本条</button>
-          </template>
-          <span v-if="status !== 'idle'" class="muted" role="status">
-            {{ status === 'saving' ? '正在保存…' : '已保存' }}
-          </span>
-        </div>
-        <p v-if="failure" class="form-message error-message" role="alert">{{ failure }}</p>
-      </div>
-    </details>
+    <div v-if="review" class="issue-review-actions" aria-label="复核本条">
+      <button v-if="coverage" type="button" class="button neutral small issue-decision"
+        :disabled="busy || !remark.trim()" @click="save('checked')">标记已核验</button>
+      <template v-else>
+        <button type="button" class="button neutral small issue-decision" :disabled="busy"
+          @click="save('confirmed')">确认缺陷</button>
+        <button type="button" class="button neutral small issue-decision" :disabled="busy"
+          @click="save('dismissed')">不采纳本条</button>
+      </template>
+      <input v-model="remark" type="text" class="issue-note" maxlength="2000" :disabled="busy"
+        :required="coverage" :aria-label="coverage ? '复核说明（必填）' : '复核说明（选填）'"
+        :placeholder="remarkDecision ? '复核说明，回车保存' : '复核说明，选择结论保存'" @keydown="saveRemark" />
+      <span v-if="status !== 'idle'" class="muted" role="status">
+        {{ status === 'saving' ? '正在保存…' : '已保存' }}
+      </span>
+    </div>
+    <p v-if="failure" class="form-message error-message" role="alert">{{ failure }}</p>
   </article>
 </template>
 
@@ -110,17 +120,21 @@ onScopeDispose(() => { attempt++ })
   background: var(--review-panel, var(--paper));
   overflow-wrap: anywhere;
 }
-.issue-header, .issue-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: .42rem .55rem; }
+.issue-header, .issue-review-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .42rem .55rem; }
 .issue-status { padding: .12rem .42rem; border-radius: 4px; font-size: .79rem; color: #795014; background: #fdf3da; }
 .issue-status[data-status="confirmed"] { color: #9b2437; background: #fff0f0; }
-.issue-message, .issue-review-record, .issue-review-actions .form-message { margin: 0; }
+.issue-message, .issue-review-record, .form-message { margin: 0; }
 .issue-message { line-height: 1.55; }
 .issue-origin { background: none; border: 0; padding: 0; text-align: start; color: inherit;
   font: inherit; cursor: pointer; overflow-wrap: anywhere; text-decoration: underline dotted; }
 .issue-origin:hover, .issue-origin:focus-visible { color: var(--review-accent, #22519a); }
 .issue-review-record { font-size: .84rem; color: var(--muted); }
-.issue-review summary { cursor: pointer; width: fit-content; font-size: .84rem; font-weight: 600; }
-.issue-review-actions { display: grid; gap: .4rem; padding-block-start: .42rem; }
-.issue-note { display: grid; gap: .23rem; min-width: 0; font-size: .84rem; }
-.issue-note input { display: block; width: 100%; min-width: 0; }
+.issue-review-actions { font-size: .84rem; }
+.issue-review-actions .issue-decision, .issue-review-actions .issue-note {
+  box-sizing: border-box;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 .5rem;
+}
+.issue-note { flex: 1 1 9rem; min-width: 0; font-size: inherit; }
 </style>

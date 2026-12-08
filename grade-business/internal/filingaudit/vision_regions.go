@@ -263,8 +263,17 @@ func cropApprovedRegion(original Image, region VisionRegion) (Image, bool) {
 	if png.Encode(&data, result) != nil || data.Len() > maxVisionImageBytes {
 		return Image{}, false
 	}
+	var anchor PDFEvidenceAnchor
+	if region.PDFPage > 0 {
+		width, height := float64(region.ImageWidth), float64(region.ImageHeight)
+		anchor.Page = region.PDFPage
+		anchor.Normalized = PDFNormalizedEvidenceAnchor{Page: region.PDFPage, BBox: [4]float64{
+			float64(crop.Y) / height, float64(crop.X) / width,
+			float64(crop.Y+crop.Height) / height, float64(crop.X+crop.Width) / width,
+		}}
+	}
 	return Image{Approved: true, Topology: original.Topology, RuleID: region.RuleID, Question: maskPersonalData(region.Question),
-		CertificateTechnology: original.CertificateTechnology,
+		CertificateTechnology: original.CertificateTechnology, PDFAnchor: anchor,
 		Location: fmt.Sprintf("%s · %s 图像区域 (%d,%d %d×%d)", original.Location, region.RuleID,
 			crop.X, crop.Y, crop.Width, crop.Height), MIME: "image/png", Data: data.Bytes()}, true
 }

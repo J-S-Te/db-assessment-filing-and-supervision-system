@@ -35,7 +35,7 @@ func writeFilingLayout(ctx context.Context, w http.ResponseWriter, source io.Rea
 		return
 	}
 	legacy := strings.EqualFold(path.Ext(input.name), ".doc")
-	normalized, size, cleanup, err := wordtext.OpenWordDOCX(ctx, input.name, input, input.size)
+	normalized, size, cleanup, prefix, err := openFilingWord(ctx, input.name, input, input.size, anchored)
 	if errors.Is(err, wordtext.ErrDOCConverterUnavailable) {
 		httpx.Error(w, 503, "filing_layout_converter_unavailable", "当前服务未配置旧版 DOC 版式转换，请下载原件核对。")
 		return
@@ -51,7 +51,9 @@ func writeFilingLayout(ctx context.Context, w http.ResponseWriter, source io.Rea
 		httpx.Error(w, 422, "filing_layout_unreadable", "无法读取 Word 版式，请下载原件核对。")
 		return
 	}
-	if anchored {
+	if prefix != "" {
+		w.Header().Set("X-Filing-Word-Anchor-Prefix", prefix)
+	} else if anchored {
 		preview, prefix, err := wordtext.AnchoredDOCX(input, input.size)
 		if err == nil {
 			input.ReaderAt, input.size = bytes.NewReader(preview), int64(len(preview))

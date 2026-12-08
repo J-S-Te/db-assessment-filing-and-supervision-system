@@ -40,7 +40,14 @@ const defaultFlow = new Set(['queued', 'materials', 'deepseek', 'deepseek_compar
 const visualFlow = new Set(['queued', 'materials', 'deepseek_vision'])
 
 type FlowStage = typeof flowStages[number][0] | 'resume_wait'
-type FlowNode = { stage: FlowStage, label: string, status: 'complete' | 'current' | 'pending', duration?: number }
+type FlowNode = {
+  stage: FlowStage
+  label: string
+  status: 'complete' | 'current' | 'pending' | 'skipped'
+  duration?: number
+  reason?: string
+  imageCount?: number
+}
 
 const secondsFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
 
@@ -205,6 +212,11 @@ function waitingForPrecheckResume(job: Precheck) {
  */
 export function precheckFlowNodes(job?: Precheck, elapsedSinceObservation = 0): FlowNode[] {
   if (!job || job.stale) return []
+  if (job.reviewStages) return job.reviewStages.map(({ stage, label, status, durationMs, reason, imageCount }) => ({
+    stage, label, status: status === 'completed' ? 'complete' : status, reason, imageCount,
+    duration: status === 'skipped' ? 0 : status === 'current' && durationMs !== undefined
+      ? durationMs + Math.max(0, elapsedSinceObservation) : durationMs,
+  }))
   const queued = job.status === 'queued'
   const running = job.status === 'running'
   const waiting = waitingForPrecheckResume(job)

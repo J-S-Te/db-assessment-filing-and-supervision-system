@@ -26,6 +26,7 @@ const header = [
 ]
 
 type ReviewAttention = {
+  publicationKey?: string
   ruleId?: string
   kind: 'receipt' | 'pending' | 'gap'
   label?: string
@@ -35,6 +36,32 @@ type ReviewAttention = {
 }
 
 type PassedEntry = { label: string; details: Set<string>; evidence: FilingRuleEvidence[] }
+
+export const filingReviewRiskLabels = {
+  defect: '明确缺陷', pending: '待核实', passed: '已通过', not_applicable: '不适用',
+}
+export type FilingReviewRisk = keyof typeof filingReviewRiskLabels
+
+/**
+ * 用途 判断逐条问题是否仍需处理，采用最近一次人工复核结论。
+ * 参数 issue 为已发布的问题及其人工复核。
+ * 返回值 明确缺陷、待核实，或无待处理风险。
+ */
+export function filingIssueRisk(issue: FilingAuditIssue): FilingReviewRisk | undefined {
+  if (issue.review) return issue.review.decision === 'confirmed' ? 'defect' : undefined
+  return issue.status === 'confirmed' ? 'defect' : 'pending'
+}
+
+/**
+ * 用途 根据原子回执的有效状态确定批注分组。
+ * 参数 entry 为已收口的回执或覆盖缺口。
+ * 返回值 四类批注分组之一。
+ */
+export function filingAttentionRisk(entry: ReviewAttention): FilingReviewRisk {
+  if (entry.status === 'issue_found') return 'defect'
+  if (entry.status === 'not_applicable') return 'not_applicable'
+  return entry.status === 'checked' ? 'passed' : 'pending'
+}
 
 /**
  * 用途 从同一批结果整理供审阅卡片和 CSV 共用的通过、问题及待核记录。
@@ -81,7 +108,8 @@ export function filingReviewPublication<Row extends ExportRow>(rows: readonly Ro
     }
     const label = auditCheckpointLabel(item.key, item.title)
     if (!compact || item.status === 'issue_found' || item.status === 'not_applicable') {
-      attention.push({ ruleId, kind: 'receipt', label, message: localizeAuditCheckpointText(item.message ?? ''),
+      attention.push({ ruleId, kind: 'receipt', label, publicationKey: item.publicationKey,
+        message: localizeAuditCheckpointText(item.message ?? ''),
         status: item.status, evidence: item.evidence ?? [] })
       continue
     }
@@ -90,7 +118,7 @@ export function filingReviewPublication<Row extends ExportRow>(rows: readonly Ro
       !!entry.subcheckScopeKey && entry.subcheckScopeKey === item.scopeKey &&
       !item.evidence?.some(ref => ref.attachmentId !== entry.attachmentId))
     if (gap && visibleIssues.some(issue => matchesGapIssue(gap, issue))) continue
-    attention.push({ ruleId, kind: 'pending', label,
+    attention.push({ ruleId, kind: 'pending', label, publicationKey: item.publicationKey,
       message: localizeAuditCheckpointText(gap?.reason ?? item.message ?? '未完成'), status: item.status,
       evidence: item.evidence?.length ? item.evidence : gapEvidence(gap) })
   }
@@ -103,7 +131,8 @@ export function filingReviewPublication<Row extends ExportRow>(rows: readonly Ro
     if (represented || visibleIssues.some(issue => location && locationOf(issue) === location ||
       matchesGapIssue(gap, issue))) continue
     attention.push({ ruleId: filingReviewRuleId(gap.subcheckRuleId, gap.subcheckKey),
-      kind: compact ? 'pending' : 'gap', label: compact && gap.subcheckKey ? auditCheckpointLabel(gap.subcheckKey) : undefined,
+      kind: compact ? 'pending' : 'gap', publicationKey: gap.publicationKey,
+      label: compact && gap.subcheckKey ? auditCheckpointLabel(gap.subcheckKey) : undefined,
       message: localizeAuditCheckpointText(gap.reason), evidence: gapEvidence(gap) })
   }
   const tableSixNotes = [
@@ -113,14 +142,19 @@ export function filingReviewPublication<Row extends ExportRow>(rows: readonly Ro
   ].map(ruleSummaryLineKey).filter(Boolean)
   const summaries = new Map<string, { message: string; show: boolean }>()
   for (const { item, check } of rows) {
-    const represented = passed.filter(subcheck => filingReviewRuleId(subcheck.ruleId, subcheck.key) === item.ruleId)
+    const receipts = subchecks.filter(subcheck => filingReviewRuleId(subcheck.ruleId, subcheck.key) === item.ruleId)
+    const represented = receipts.filter(subcheck => subcheck.status === 'checked')
       .map(subcheck => ruleSummaryLineKey(subcheck.message ?? '')).filter(Boolean)
     if (item.ruleId === 'object_number') represented.push(...tableSixNotes)
     const message = filingRuleSummaryText(check?.message ?? '', represented, check?.status === 'manual')
     const detail = visibleIssues.some(issue => filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) === item.ruleId) ||
       attention.some(entry => entry.ruleId === item.ruleId && entry.status !== 'checked')
+    const settledManual = check?.status === 'manual' && receipts.length > 0 &&
+      receipts.every(receipt => receipt.status === 'checked') && !detail &&
+      !check.topologyComparisons?.some(comparison => comparison.status !== 'matched')
     const savedLegacySummary = !compact && check?.status !== 'manual' && hasSavedFilingRuleReview(item.review)
-    const show = Boolean(check && message && (check.status === 'pass' ? !compact : !detail || savedLegacySummary))
+    const show = Boolean(!settledManual && check && message &&
+      (check.status === 'pass' ? !compact : !detail || savedLegacySummary))
     summaries.set(item.ruleId, { message, show })
   }
   const passedGroups = filingReviewPassedGroups(rows, passed, ruleTitle)
@@ -129,7 +163,14 @@ export function filingReviewPublication<Row extends ExportRow>(rows: readonly Ro
     return evidence ? { ...issue, evidence } : issue
   })
   const cards = filingReviewCards(rows, publishedIssues, attention, summaries, passedGroups, ruleTitle)
-  return { compact, visibleIssues: publishedIssues, attention, titles, ruleTitle, summaries, passedGroups, cards }
+  const riskCounts = { defect: 0, pending: 0, passed: 0, not_applicable: 0 }
+  riskCounts.passed = passedGroups.reduce((total, group) => total + group.entries.length, 0)
+  for (const card of cards) {
+    for (const risk of [...card.issues.map(filingIssueRisk), ...card.attention.map(filingAttentionRisk), card.summaryRisk]) {
+      if (risk) riskCounts[risk]++
+    }
+  }
+  return { compact, visibleIssues: publishedIssues, attention, titles, ruleTitle, summaries, passedGroups, cards, riskCounts }
 }
 
 /**
@@ -164,9 +205,28 @@ function filingReviewCards<Row extends ExportRow>(rows: readonly Row[], issues: 
       !ruleAttention.length && !hasPassed && !check.topologyComparisons?.length) return []
     const passedOnly = Boolean(row && (hasPassed || emptySummary) && hasNoWork && !notApplicableOnly && !summary?.show)
     const priority = filingReviewCardPriority(row, ruleIssues, ruleAttention, Boolean(summary?.show))
+    const summaryRisk = filingReviewSummaryRisk(row, Boolean(summary?.show), ruleIssues, ruleAttention)
     return [{ ruleId, title: title(ruleId), row, issues: ruleIssues, attention: ruleAttention,
-      passedOnly, notApplicableOnly, priority }]
+      passedOnly, notApplicableOnly, priority, summaryRisk }]
   })
+}
+
+/**
+ * 用途 为无独立回执的历史规则保留实际审核结论。
+ * 参数 row、showSummary 为规则及其摘要是否发布，issues、attention 为规则的独立结论。
+ * 返回值 尚未由独立事项表示的规则级风险。
+ */
+function filingReviewSummaryRisk(row: ExportRow | undefined, showSummary: boolean,
+  issues: readonly FilingAuditIssue[], attention: readonly ReviewAttention[],
+): FilingReviewRisk | undefined {
+  const check = row?.check
+  const comparisons = check?.topologyComparisons ?? []
+  const defect = row?.item.review?.status === 'fail' || showSummary && check?.status === 'fail' ||
+    comparisons.some(entry => entry.status === 'different')
+  const pending = showSummary && check?.status === 'manual' || comparisons.some(entry => entry.status === 'pending')
+  const risk = defect ? 'defect' : pending ? 'pending' : check?.status === 'not_applicable' ? 'not_applicable' : undefined
+  if (issues.some(issue => filingIssueRisk(issue) === risk) || attention.some(entry => filingAttentionRisk(entry) === risk)) return
+  return risk
 }
 
 /**
@@ -179,10 +239,10 @@ function filingReviewCardPriority(row: ExportRow | undefined, issues: readonly F
 ) {
   const check = row?.check
   if (row?.item.review?.status === 'fail' || hasSummary && check?.status === 'fail' ||
-    issues.some(issue => issue.review ? issue.review.decision === 'confirmed' : issue.status === 'confirmed') ||
+    issues.some(issue => filingIssueRisk(issue) === 'defect') ||
     attention.some(entry => entry.status === 'issue_found') ||
     check?.topologyComparisons?.some(comparison => comparison.status === 'different')) return 0
-  if (hasSummary && check?.status === 'manual' || issues.some(issue => !issue.review && issue.status === 'pending') ||
+  if (hasSummary && check?.status === 'manual' || issues.some(issue => filingIssueRisk(issue) === 'pending') ||
     attention.some(entry => entry.status !== 'not_applicable') ||
     check?.topologyComparisons?.some(comparison => comparison.status === 'pending')) return 1
   return 2

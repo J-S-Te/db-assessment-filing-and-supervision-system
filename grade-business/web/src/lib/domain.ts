@@ -190,6 +190,14 @@ export interface Precheck {
   passed_rules?: string[]
   elapsed_ms?: number
   stageDurationsMs?: Partial<Record<NonNullable<Precheck['progressStage']> | 'queued', number>>
+  reviewStages?: {
+    stage: 'queued' | 'materials' | 'deepseek' | 'deepseek_vision' | 'deepseek_summary'
+    label: string
+    status: 'pending' | 'current' | 'completed' | 'skipped'
+    durationMs?: number
+    reason?: string
+    imageCount?: number
+  }[]
   materialReviewTotal?: number
   materialReviews?: {
     attachmentId: string

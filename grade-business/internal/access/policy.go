@@ -150,6 +150,7 @@ func regulatorAllowed(method, path string) bool {
 		"GET /filings/{id}/prechecks/{jobId}/stage-detail",
 		"GET /filings/{id}/prechecks/{jobId}/stage-detail/{callId}",
 		"GET /filings/{id}/prechecks/{jobId}/issues",
+		"GET /filings/{id}/prechecks/{jobId}/material-comparison",
 		"GET /filings/{id}/withdrawal",
 		"GET /reports", "GET /reports/{id}", "GET /reports/{id}/review-history",
 		"GET /filings/{id}/attachments", "GET /filings/{id}/attachments/{attachmentId}",

@@ -27,7 +27,12 @@ func initialAuditReview(docs []Document, plan []AuditSubcheck, prepared bool) (*
 		}
 		for _, doc := range docs {
 			if doc.Kind == form || doc.Kind == report {
-				plan = append(plan, initialSealSubcheck(doc))
+				sameSeal := slices.ContainsFunc(plan, func(item AuditSubcheck) bool {
+					return item.RuleID == "seals" && item.Status == "checked" && item.target.materialKey() == doc.materialKey()
+				})
+				if !sameSeal {
+					plan = append(plan, initialSealSubcheck(doc))
+				}
 			}
 		}
 	}

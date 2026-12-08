@@ -11,6 +11,8 @@ import (
 
 // Image 保存从实际备案附件提取的有界图片及其原件位置。
 type Image struct {
+	PDFAnchor             PDFEvidenceAnchor `json:"pdfAnchor,omitzero"`
+	PixelRedacted         bool              `json:"pixelRedacted,omitempty"`
 	Approved              bool
 	Topology              bool   `json:",omitempty"`
 	CertificateTechnology string `json:",omitempty"`
@@ -21,6 +23,7 @@ type Image struct {
 	Data                  []byte
 	OCRImageDigest        string `json:"ocrImageDigest,omitempty"`
 	originalOCRImage      []byte
+	visualSourceDigest    string
 }
 
 const groupedSourceTextBudget = 12 << 10
