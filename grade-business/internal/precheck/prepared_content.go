@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"grade-business/internal/filingaudit"
 	"grade-business/internal/jobqueue"
+	"grade-business/internal/localwork"
 	"grade-business/internal/privacy"
 )
 
@@ -20,33 +21,43 @@ const preparedContentDomain = "filing-audit-prepared-content"
 
 var errPreparedContentNotReady = errors.New("本版备案材料尚无可用的预提取特征")
 
-const eligiblePreparedFilingsSQL = " AND (pending.visual_recheck IS NOT NULL OR EXISTS (" +
-	"SELECT 1 FROM filing_audit_preparations p WHERE p.filing_id=pending.filing_id " +
-	"AND p.revision=pending.revision AND p.check_profile=$2 " +
-	"AND p.materials=pending.materials AND p.protocol=$1 AND p.prepared_at IS NOT NULL))"
+// preparedFilingsPredicate 用途 为领取与队列计数复用同版材料就绪条件。
+// 参数 protocol、profile 为固定 SQL 占位符，pending 为待领取批次别名。
+// 返回值 排除未准备批次的 SQL 条件，单图补审继续使用原批次。
+func preparedFilingsPredicate(protocol, profile string) string {
+	return ` AND (pending.visual_recheck IS NOT NULL OR EXISTS (
+		SELECT 1 FROM filing_audit_preparations p
+		JOIN business_cases c ON c.id=p.filing_id AND c.material_revision=p.revision AND c.discarded_at IS NULL
+		WHERE p.filing_id=pending.filing_id AND p.revision=pending.revision AND p.materials=pending.materials
+		AND p.protocol=` + protocol + ` AND p.check_profile=` + profile + ` AND p.prepared_at IS NOT NULL))`
+}
 
 const claimPreparationSQL = `
 WITH candidate AS (
-    SELECT j.filing_id,j.revision,$1::text AS check_profile,j.materials
+    SELECT j.filing_id,j.revision,j.materials
     FROM filing_prechecks j
     JOIN business_cases c ON c.id=j.filing_id AND c.material_revision=j.revision AND c.discarded_at IS NULL
     LEFT JOIN filing_audit_preparations p ON p.filing_id=j.filing_id
-    WHERE j.status IN ('queued','running') AND j.cancelled_at IS NULL
-        AND j.visual_recheck IS NULL
+    WHERE j.status IN ('queued','running') AND j.cancelled_at IS NULL AND j.visual_recheck IS NULL
+        AND (p.lease_until IS NULL OR p.lease_until<=statement_timestamp())
         AND (p.filing_id IS NULL OR p.revision<>j.revision OR p.check_profile<>$1
-             OR p.materials<>j.materials OR p.protocol<>$2 OR p.lease_until<=statement_timestamp())
+             OR p.materials<>j.materials OR p.protocol<>$2 OR p.prepared_at IS NULL)
     ORDER BY j.created_at,j.id LIMIT 1
 )
-INSERT INTO filing_audit_preparations AS p
+` + savePreparationClaimSQL + ` FROM candidate ` + acceptPreparationClaimSQL
+
+const savePreparationClaimSQL = `INSERT INTO filing_audit_preparations AS p
     (filing_id,revision,check_profile,materials,protocol,claim_token,lease_until)
-SELECT filing_id,revision,check_profile,materials,$2,gen_random_uuid(),statement_timestamp()+interval '60 seconds'
-FROM candidate
+SELECT filing_id,revision,$1,materials,$2,gen_random_uuid(),statement_timestamp()+interval '60 seconds'`
+
+const acceptPreparationClaimSQL = `
 ON CONFLICT (filing_id) DO UPDATE SET revision=EXCLUDED.revision,check_profile=EXCLUDED.check_profile,
     materials=EXCLUDED.materials,protocol=EXCLUDED.protocol,claim_token=EXCLUDED.claim_token,
     lease_until=EXCLUDED.lease_until,prepared_at=NULL,sealed_content=''
-WHERE p.revision<EXCLUDED.revision OR (p.revision=EXCLUDED.revision AND
+WHERE (p.lease_until IS NULL OR p.lease_until<=statement_timestamp()) AND
+    (p.revision<EXCLUDED.revision OR (p.revision=EXCLUDED.revision AND
     (p.check_profile<>EXCLUDED.check_profile OR p.materials<>EXCLUDED.materials
-     OR p.protocol<>EXCLUDED.protocol OR p.lease_until<=statement_timestamp()))
+     OR p.protocol<>EXCLUDED.protocol OR p.prepared_at IS NULL)))
 RETURNING filing_id::text,revision,claim_token::text,materials
 `
 
@@ -80,14 +91,14 @@ func (s *Service) UsePreparedContent() {
 	s.content = s.readPreparedContent
 }
 
-// RunPreparation 用途 运行单独的特征领取循环，支持服务关闭与过期任务接管。
+// RunPreparation 用途 运行与主审隔离的两路特征领取循环，支持服务关闭与过期任务接管。
 // 参数 ctx 为管理进程的生命周期上下文。
 // 返回值 无，未启用时直接退出。
 func (s *Service) RunPreparation(ctx context.Context) {
 	if s.prepareContent == nil {
 		return
 	}
-	jobqueue.Run(ctx, 1, pollInterval, s.prepareOnce, func(err error) {
+	jobqueue.RunNotified(ctx, preparationWorkers, queuePollInterval, s.preparationWake, s.prepareOnce, func(err error) {
 		if ctx.Err() == nil {
 			slog.Warn("备案材料预提取暂未完成", "error_type", fmt.Sprintf("%T", err))
 		}
@@ -102,12 +113,15 @@ func (s *Service) prepareOnce(ctx context.Context) error {
 	err := s.pool.QueryRow(ctx, claimPreparationSQL, s.profile(), preparedContentProtocol).
 		Scan(&claim.filing, &claim.revision, &claim.token, &claim.materials)
 	if errors.Is(err, pgx.ErrNoRows) {
+		claim, err = s.claimWarmPreparation(ctx)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("领取材料预提取: %w", err)
 	}
-	bounded, cancel := context.WithTimeout(ctx, 45*time.Second)
+	bounded, cancel := context.WithTimeout(localwork.LowPriority(ctx), 45*time.Second)
 	defer cancel()
 	if err := s.prepareClaimedContent(bounded, claim); err != nil {
 		if ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
@@ -115,6 +129,7 @@ func (s *Service) prepareOnce(ctx context.Context) error {
 		}
 		return err
 	}
+	s.NotifyPreparation()
 	return nil
 }
 
@@ -130,6 +145,9 @@ func (s *Service) finishTimedOutPreparation(ctx context.Context, claim preparati
 		WHERE filing_id=$1 AND revision=$2 AND claim_token=$3
 			AND prepared_at IS NULL AND lease_until>statement_timestamp()
 		RETURNING filing_id,revision,materials
+	), deferred_warm AS (
+		UPDATE filing_audit_warm_requests w SET available_at=statement_timestamp()+interval '5 minutes'
+		FROM expired e WHERE w.filing_id=e.filing_id AND w.revision=e.revision
 	)
 	UPDATE filing_prechecks j SET status='failed',finished_at=clock_timestamp(),
 		failure='材料准备超时，请重新发起预审。',
@@ -202,13 +220,21 @@ func (s *Service) prepareClaimedContent(ctx context.Context, claim preparationCl
 	if err != nil {
 		return fmt.Errorf("密封备案材料特征: %w", err)
 	}
-	_, err = s.pool.Exec(ctx, `UPDATE filing_audit_preparations p
-		SET sealed_content=$4,prepared_at=clock_timestamp(),lease_until=NULL
+	var published bool
+	err = s.pool.QueryRow(ctx, `WITH published AS (
+		UPDATE filing_audit_preparations p SET sealed_content=$4,prepared_at=clock_timestamp(),lease_until=NULL
 		WHERE p.filing_id=$1 AND p.revision=$2 AND p.claim_token=$3 AND p.lease_until>statement_timestamp()
 		AND EXISTS (SELECT 1 FROM business_cases c WHERE c.id=p.filing_id AND c.material_revision=p.revision
-		    AND c.discarded_at IS NULL)`, claim.filing, claim.revision, claim.token, sealed)
+		    AND c.discarded_at IS NULL) RETURNING p.filing_id,p.revision
+	), consumed AS (
+		DELETE FROM filing_audit_warm_requests w USING published p
+		WHERE w.filing_id=p.filing_id AND w.revision=p.revision
+	) SELECT EXISTS (SELECT 1 FROM published)`, claim.filing, claim.revision, claim.token, sealed).Scan(&published)
 	if err != nil {
 		return fmt.Errorf("保存备案材料特征: %w", err)
+	}
+	if published {
+		s.notifyReview()
 	}
 	slog.InfoContext(ctx, "备案材料预提取耗时", "filing_id", claim.filing,
 		"elapsed_ms", time.Since(started).Milliseconds())
@@ -272,24 +298,39 @@ func (s *Service) readPreparedSnapshot(ctx context.Context, id string, materials
 	return docs, saved.Unit, nil
 }
 
-// setPreparationStatus 用途 为当前可接续的排队任务显示预提取等待，已就绪和人工图像复核维持各自阶段。
+// setPreparationStatus 用途 为待处理批次查询未就绪原因及 FIFO 队列前方数量。
 // 参数 ctx、query、job 为请求上下文、数据库查询入口与待返回任务。
-// 返回值 读取当前材料准备状态的数据库错误。
+// 返回值 读取准备及排队状态的数据库错误。
 func (s *Service) setPreparationStatus(ctx context.Context,
 	query func(context.Context, string, ...any) pgx.Row, job *Job,
 ) error {
-	if s.prepareContent == nil || job.Status != "queued" || job.Stale {
+	if job.Status != "queued" || job.Stale {
 		return nil
 	}
-	err := query(ctx, `SELECT EXISTS (
-        SELECT 1 FROM filing_prechecks j
-        WHERE j.id=$1 AND j.status='queued' AND j.cancelled_at IS NULL AND j.visual_recheck IS NULL
-        AND NOT EXISTS (SELECT 1 FROM filing_audit_preparations p WHERE p.filing_id=j.filing_id
-            AND p.revision=j.revision AND p.materials=j.materials AND p.protocol=$2
-            AND p.check_profile=$3 AND p.prepared_at IS NOT NULL))`,
-		job.ID, preparedContentProtocol, s.profile()).Scan(&job.PreparingMaterials)
+	eligible, preparation := "", "false"
+	args := []any{job.ID}
+	if s.prepareContent != nil {
+		eligible = preparedFilingsPredicate("$2", "$3")
+		preparation = `NOT EXISTS (SELECT 1 FROM filing_prechecks pending WHERE pending.id=current.id` + eligible + `)`
+		args = append(args, preparedContentProtocol, s.profile())
+	}
+	const ahead = `SELECT count(DISTINCT pending.filing_id) FROM filing_prechecks pending
+		WHERE pending.filing_id<>current.filing_id AND (pending.created_at,pending.filing_id)<(current.created_at,current.filing_id)
+		AND ` + readyFilingsPredicate
+	var queueAhead int
+	statement := `SELECT ` + preparation + `, (` + ahead + eligible + `)
+		FROM filing_prechecks current WHERE current.id=$1 AND current.status='queued' AND current.cancelled_at IS NULL`
+	err := query(ctx, statement, args...).Scan(&job.PreparingMaterials, &queueAhead)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // 查询期间可能已领取或已结束，下轮读取新阶段。
+	}
 	if err != nil {
-		return fmt.Errorf("读取预审材料准备状态: %w", err)
+		return fmt.Errorf("读取预审排队状态: %w", err)
+	}
+	if job.PreparingMaterials {
+		job.QueueReason = "preprocessing"
+	} else {
+		job.QueueReason, job.QueueAhead = "capacity", &queueAhead
 	}
 	return nil
 }

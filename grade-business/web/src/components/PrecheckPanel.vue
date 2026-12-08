@@ -411,6 +411,9 @@ onBeforeUnmount(() => {
                 </span>
                 <span class="precheck-flow-label">{{ node.label }}</span>
                 <small v-if="node.status === 'skipped'">{{ node.reason || '已跳过' }}</small>
+                <small v-else-if="node.stage === 'queued' && node.status === 'current' && node.reason">
+                  {{ node.reason }}
+                </small>
                 <small v-else-if="node.status === 'complete' && node.imageCount !== undefined">{{ node.imageCount }} 张图像</small>
                 <span v-if="node.status === 'complete'" class="precheck-flow-status">已结束</span>
               </button>

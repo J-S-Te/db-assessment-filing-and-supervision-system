@@ -348,7 +348,13 @@ func (s *Service) changeStatus(ctx context.Context, kind, id string, input revie
 	if err != nil {
 		return mutation{}, err
 	}
-	return result, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return mutation{}, err
+	}
+	if kind == filing && input.Decision == submit {
+		s.notifyFilingWarmRequest()
+	}
+	return result, nil
 }
 
 // changeStatusInTx 用途 在同一事务中执行审核校验、状态流转和备案发号。

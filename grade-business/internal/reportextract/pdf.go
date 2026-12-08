@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"grade-business/internal/localwork"
 )
 
 const (
@@ -216,7 +218,7 @@ func runPDFTool(ctx context.Context, name string, input io.Reader, limit int,
 		}
 	}
 	output := &pdfOutput{remaining: limit}
-	cmd := exec.CommandContext(ctx, path, args...)
+	cmd := localwork.CommandContext(ctx, path, args...)
 	cmd.Stdin, cmd.Stdout = input, output
 	cmd.WaitDelay = time.Second
 	cmd.Env = []string{"LANG=C", "LC_ALL=C", "OMP_THREAD_LIMIT=1"}

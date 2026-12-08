@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -12,14 +13,45 @@ import (
 	"grade-business/internal/jobqueue"
 )
 
-const pollInterval = 250 * time.Millisecond
+const (
+	pollInterval       = 250 * time.Millisecond // 已领取任务的取消和心跳检测。
+	queuePollInterval  = 4 * time.Second
+	reviewWorkers      = 4
+	preparationWorkers = 2
+)
 
 const filingLockKey = `hashtextextended('filing-precheck:'||current_schema()||':'||$1::uuid::text, 0)`
 
-const readyFilingsSQL = `SELECT DISTINCT pending.filing_id::text FROM filing_prechecks AS pending
-	WHERE (pending.status='queued' OR (pending.status='running' AND pending.lease_until<=statement_timestamp()))
+const readyFilingsPredicate = `pending.cancelled_at IS NULL
+	AND (pending.status='queued' OR (pending.status='running' AND pending.lease_until<=statement_timestamp()))
 	AND NOT EXISTS (SELECT 1 FROM filing_prechecks AS active
 		WHERE active.filing_id=pending.filing_id AND active.status='running' AND active.lease_until>statement_timestamp())`
+
+// notifyReview 用途 补一枚可合并的主审调度信号，不阻塞提交方。
+// 参数 无。
+// 返回值 无；丢失的信号由定时扫表补偿。
+func (s *Service) notifyReview() {
+	select {
+	case s.reviewWake <- struct{}{}:
+	default:
+	}
+}
+
+// NotifyPreparation 用途 在上传提交或同版特征领取后唤醒空闲预提取工人。
+// 参数 无，持久化请求在唤醒前由发起方提交。
+// 返回值 无；重复信号合并。
+func (s *Service) NotifyPreparation() {
+	if s.prepareContent == nil {
+		return
+	}
+	for range cap(s.preparationWake) {
+		select {
+		case s.preparationWake <- struct{}{}:
+		default:
+			return
+		}
+	}
+}
 
 // 主动移交提供实际起点。非主动中断只有租约失效时刻可证实已公开供接管。
 const resumeWaitStartSQL = `CASE WHEN status='running' THEN COALESCE(resume_wait_started_at,
@@ -50,7 +82,7 @@ type cancellationSignal struct{ cancel context.CancelFunc }
 func (s *Service) Run(ctx context.Context) {
 	var active sync.Map
 	var workers sync.WaitGroup
-	jobqueue.Run(ctx, 1, pollInterval, func(ctx context.Context) error {
+	jobqueue.RunNotified(ctx, 1, queuePollInterval, s.reviewWake, func(ctx context.Context) error {
 		return s.dispatchReadyFilings(ctx, &active, &workers)
 	}, func(error) {
 		slog.Warn("暂时无法读取待审核备案，将在下轮继续")
@@ -62,12 +94,19 @@ func (s *Service) Run(ctx context.Context) {
 // 参数 ctx 为服务上下文，active 记录本进程在途备案，workers 跟踪处理退出。
 // 返回值 查询待办备案失败时返回数据库错误。
 func (s *Service) dispatchReadyFilings(ctx context.Context, active *sync.Map, workers *sync.WaitGroup) error {
-	query := readyFilingsSQL
+	numberActive := 0
+	active.Range(func(_, _ any) bool { numberActive++; return true })
+	if numberActive >= reviewWorkers {
+		return nil
+	}
+	query := `SELECT pending.filing_id::text FROM filing_prechecks AS pending WHERE ` + readyFilingsPredicate
 	var args []any
 	if s.prepareContent != nil {
-		query += eligiblePreparedFilingsSQL
+		query += preparedFilingsPredicate("$1", "$2")
 		args = append(args, preparedContentProtocol, s.profile())
 	}
+	query += ` GROUP BY pending.filing_id ORDER BY min(pending.created_at),pending.filing_id LIMIT ` +
+		strconv.Itoa(reviewWorkers)
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return err
@@ -77,12 +116,21 @@ func (s *Service) dispatchReadyFilings(ctx context.Context, active *sync.Map, wo
 		return err
 	}
 	for _, filing := range filings {
+		if numberActive >= reviewWorkers {
+			break
+		}
 		if _, exists := active.LoadOrStore(filing, struct{}{}); exists {
 			continue
 		}
+		numberActive++
 		workers.Go(func() {
-			defer active.Delete(filing)
-			if err := s.runOne(ctx, filing); err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			claimed := false
+			err := s.runOneWithClaimSignal(ctx, filing, func() { claimed = true })
+			active.Delete(filing)
+			if claimed {
+				s.notifyReview()
+			}
+			if err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 				slog.Warn("备案预审任务暂时无法处理，将在下轮继续", "filingId", filing)
 			}
 		})
@@ -115,7 +163,13 @@ func (s *Service) claimFiling(ctx context.Context, filing string) (filingClaim, 
 		return claim, err
 	}
 	run := &claim.run
-	err = tx.QueryRow(ctx, claimPrecheckSQL, maxPrecheckAttempts, int(run.lease.Seconds()), filing).
+	query := claimPrecheckSQL
+	args := []any{maxPrecheckAttempts, int(run.lease.Seconds()), filing}
+	if s.prepareContent != nil {
+		query = claimPreparedPrecheckSQL
+		args = append(args, preparedContentProtocol, s.profile())
+	}
+	err = tx.QueryRow(ctx, query, args...).
 		Scan(&run.job, &run.filing, &run.revision, &run.claim, &claim.materials, &claim.rules,
 			&run.policy, &run.force, &claim.durations, &run.aiTimeoutsWithoutProgress, &claim.visual,
 			&run.unitKey, &run.attempt, &run.authorized, &run.targetImages)

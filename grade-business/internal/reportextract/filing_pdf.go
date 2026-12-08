@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"strconv"
-	"strings"
 	"time"
 
 	"grade-business/internal/filingaudit"
@@ -16,17 +15,17 @@ import (
 // 参数 ctx 为任务上下文，image 为已校验格式和尺寸的报告图片。
 // 返回值 图中文字或本地工具、执行超时或输出边界错误。
 func FilingImageText(ctx context.Context, image []byte) (string, error) {
-	if len(image) == 0 || len(image) > 2<<20 {
-		return "", errDocument
-	}
-	deadline, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	if err := requireOCRLanguages(deadline); err != nil {
-		return "", err
-	}
-	text, err := runPDFTool(deadline, "tesseract", bytes.NewReader(image), 16<<10, errOCRUnavailable,
-		"stdin", "stdout", "-l", ocrLanguages, "--psm", "11", "--dpi", "150")
-	return strings.TrimSpace(string(text)), err
+	result, err := cachedFilingImageOCR(ctx, image, "sparse-text", func() (filingImageOCRResult, error) {
+		deadline, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		if err := requireOCRLanguages(deadline); err != nil {
+			return filingImageOCRResult{}, err
+		}
+		text, err := runPDFTool(deadline, "tesseract", bytes.NewReader(image), 16<<10, errOCRUnavailable,
+			"stdin", "stdout", "-l", ocrLanguages, "--psm", "11", "--dpi", "150")
+		return filingImageOCRResult{data: bytes.TrimSpace(text)}, err
+	})
+	return string(result.data), err
 }
 
 // FilingImageTextFailure 将本机图像转写错误转换成可展示的受控原因。

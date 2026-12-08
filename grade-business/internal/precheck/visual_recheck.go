@@ -100,6 +100,7 @@ func (s *Service) startVisualRecheck(ctx context.Context, filing, jobID string,
 	if err != nil {
 		return Job{}, err
 	}
+	s.notifyReview()
 	return s.Get(ctx, filing, child)
 }
 

@@ -99,7 +99,15 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 	if err := s.setPreparationStatus(ctx, tx.QueryRow, &job); err != nil {
 		return Job{}, err
 	}
-	return job, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return Job{}, err
+	}
+	if job.PreparingMaterials {
+		s.NotifyPreparation()
+	} else if job.Status == "queued" {
+		s.notifyReview()
+	}
+	return job, nil
 }
 
 // archiveBatch 在事务内把已锁定的旧批次移动到只读历史表。

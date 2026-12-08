@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"grade-business/internal/localwork"
 )
 
 const maxDOCXConversionBytes = 20 << 20
@@ -159,7 +161,7 @@ func runDOCConversion(ctx context.Context, binary, dir string, source io.ReaderA
 		return err
 	}
 	profileURL := url.URL{Scheme: "file", Path: filepath.ToSlash(profile)}
-	command := exec.CommandContext(ctx, binary, "-env:UserInstallation="+profileURL.String(),
+	command := localwork.CommandContext(ctx, binary, "-env:UserInstallation="+profileURL.String(),
 		"--headless", "--norestore", "--infilter=MS Word 97", "--convert-to", "docx:Office Open XML Text",
 		"--outdir", dir, input)
 	command.Dir = dir

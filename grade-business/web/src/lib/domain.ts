@@ -157,6 +157,8 @@ export interface Precheck {
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   stale: boolean
   preparingMaterials?: boolean
+  queueReason?: 'preprocessing' | 'capacity'
+  queueAhead?: number
   findings?: RuleFinding[]
   checks?: FilingRuleCheck[]
   checkSource?: 'deepseek' | 'local_rules'
