@@ -12,13 +12,15 @@ const pendingAuditPrompt = "\npendingChecks 是本次唯一的待核动作清单
 
 // ModelPendingCheck 记录一次模型请求负责的字段、检查动作、范围及原文编号。
 type ModelPendingCheck struct {
-	RuleID    string   `json:"ruleId"`
-	CheckKey  string   `json:"checkKey,omitempty"`
-	Field     string   `json:"field,omitempty"`
-	ScopeKey  string   `json:"scopeKey,omitempty"`
-	Title     string   `json:"title"`
-	Action    string   `json:"action"`
-	SourceIDs []string `json:"sourceIds,omitempty"`
+	RuleID        string   `json:"ruleId"`
+	CheckKey      string   `json:"checkKey,omitempty"`
+	Field         string   `json:"field,omitempty"`
+	ScopeKey      string   `json:"scopeKey,omitempty"`
+	Title         string   `json:"title"`
+	Action        string   `json:"action"`
+	SourceIDs     []string `json:"sourceIds,omitempty"`
+	Mode          string   `json:"mode,omitempty"`
+	ReportSection string   `json:"reportSection,omitempty"`
 }
 
 const (

@@ -174,8 +174,13 @@ func compareReportConclusionName(finding *reviewFinding, formDoc, reportDoc Docu
 	if bothActual {
 		finding.Evidence = []Evidence{reportRef, refs[0]}
 	}
-	if !hasBothNames || len(counts) > 0 && (len(counts) != 1 || counts[0] != "1") ||
-		hasAmbiguousObjectNumbers([]Document{formDoc, reportDoc}) || left[0] != reportName && !sameNumber {
+	batchNeedsPairing := len(counts) > 0 && (len(counts) != 1 || counts[0] != "1")
+	if batchNeedsPairing && bothActual && len(counts) == 1 && counts[0] != "0" {
+		// 本次对象总数由批次缺件规则负责，已经唯一配对的对象继续核对双方实填名称。
+		batchNeedsPairing = !semanticSameObject(formDoc, reportDoc)
+	}
+	if !hasBothNames || batchNeedsPairing || hasAmbiguousObjectNumbers([]Document{formDoc, reportDoc}) ||
+		left[0] != reportName && !sameNumber {
 		finding.Kind = "pending"
 		finding.Text = strings.TrimSuffix(finding.Text, "。") + "，请核对备案表表二 01 的同一对象名称。"
 		if bothActual && left[0] != reportName && !sameNumber {
