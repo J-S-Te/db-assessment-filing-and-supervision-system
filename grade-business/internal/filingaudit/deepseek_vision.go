@@ -178,6 +178,11 @@ func (d *DeepSeek) observeImages(ctx context.Context, doc Document, images []Ima
 func (d *DeepSeek) observeImage(ctx context.Context, doc Document, image Image, ordinal int,
 	store ReviewCheckpoints,
 ) (*preparedSource, error) {
+	var err error
+	image, err = d.sealVisualInput(ctx, image)
+	if err != nil {
+		return nil, err
+	}
 	topology := isReportTopology(doc, image)
 	key, cached, err := d.visualCheckpoint(ctx, store, doc, image, topology)
 	if err != nil {
@@ -545,6 +550,7 @@ func imageObservationSource(doc Document, image Image, ordinal int, observed vis
 	source.Prompt.CertificateTechnology = image.CertificateTechnology
 	source.Prompt.Text, source.Prompt.Kind, source.Prompt.RuleID = observed.Value, kind, image.RuleID
 	source.Ref.Kind, source.Ref.Quote = kind, observed.Value
+	source.Ref.PDFAnchor = image.PDFAnchor
 	if isReportTopology(doc, image) || filingCertificateVisualTarget(image) {
 		source.Ref.VisualRegionID = visualRegionID(image)
 	}

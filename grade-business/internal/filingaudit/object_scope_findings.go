@@ -194,6 +194,11 @@ func guardObjectFindings(checks []Result, docs []Document, strict bool) {
 	for i := range checks {
 		for j := range checks[i].findings {
 			finding := &checks[i].findings[j]
+			if finding.Field == crossDataFlowKey && finding.Source == "local_rules" && finding.Kind == "cross_defect" {
+				if _, ok := batchLocalFlowAnchors(finding.Subject, finding.Evidence, docs); ok {
+					continue
+				}
+			}
 			subject := objectKeyForSubject(finding.Subject, maps.Values(keys.byMaterial), keys.byName)
 			keep, crossing := filterObjectReferences(finding.Evidence, keys.evidenceOwner, subject,
 				strict || strings.TrimSpace(finding.Subject) == "")
@@ -290,6 +295,11 @@ func guardObjectIssues(issues []Issue, docs []Document, strict bool) []Issue {
 	keys := materialObjectKeys(docs)
 	for i := range issues {
 		issue := &issues[i]
+		if issue.Field == crossDataFlowKey && issue.Source == "local_rules" && issue.Kind == "cross_defect" {
+			if _, ok := batchLocalFlowAnchors(issue.Subject, issue.Evidence, docs); ok {
+				continue
+			}
+		}
 		subject := objectKeyForSubject(issue.Subject, maps.Values(keys.byMaterial), keys.byName)
 		keep, crossing := filterObjectReferences(issue.Evidence, keys.evidenceOwner, subject,
 			strict || strings.TrimSpace(issue.Subject) == "")

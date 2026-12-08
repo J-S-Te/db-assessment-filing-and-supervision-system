@@ -9,7 +9,7 @@ import (
 const topologyCaptionSubject = `本系统|系统|平台|网络|结构|架构|总体|整体|物理|逻辑|部署|安全|业务|现状`
 
 var topologyFigureNumber = regexp.MustCompile(`^图[0-9一二三四五六七八九十百]+`)
-var plainTopologyCaption = regexp.MustCompile(`^(?:` + topologyCaptionSubject + `)*拓扑图(?:示意)?$`)
+var plainTopologyCaption = regexp.MustCompile(`^(?:` + topologyCaptionSubject + `)*(?:拓扑图|架构图)(?:示意)?$`)
 var topologyOutline = regexp.MustCompile(`^\s*[0-9０-９]+(?:[.．][0-9０-９]+)*` +
 	`(?:[.．、:：)）]+|[\s　]+)\s*`)
 var topologyLeadIn = regexp.MustCompile(`^(?:该系统|本次|其|对象|` + topologyCaptionSubject +
@@ -27,7 +27,8 @@ func FilingTopologyCaption(text string) bool {
 		return true
 	}
 	return topologyFigureNumber.MatchString(caption) &&
-		(strings.HasSuffix(caption, "拓扑图") || strings.HasSuffix(caption, "拓扑图示意"))
+		(strings.HasSuffix(caption, "拓扑图") || strings.HasSuffix(caption, "拓扑图示意") ||
+			strings.HasSuffix(caption, "架构图") || strings.HasSuffix(caption, "架构图示意"))
 }
 
 // wordTopologyCaption 判断 Word 的明确图题或直接指向配图的短句。

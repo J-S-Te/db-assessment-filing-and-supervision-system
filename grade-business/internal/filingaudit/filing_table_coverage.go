@@ -36,7 +36,10 @@ func planFilingTableCoverage(docs []Document, unit Unit) []AuditSubcheck {
 	for number := 1; number <= 6; number++ {
 		plan = append(plan, filingTableCoverageCheck(inventory, number, required[number]))
 	}
-	return plan
+	if check, ok := filingBatchCountReceipt(inventory, population, docs); ok {
+		plan = append(plan, check)
+	}
+	return append(plan, planBatchCrossChecks(bindFilingBatchObjects(inventory, docs))...)
 }
 
 // filingTableRequirements 用途 按单位、同一对象、新技术、最终级别和数据分类推导各表数量依据。

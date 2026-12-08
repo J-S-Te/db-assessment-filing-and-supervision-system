@@ -387,7 +387,14 @@ func EnforcePreparedCrossAnchors(checks []Result, coverage *Coverage, docs []Doc
 			if finding.Kind != "cross_defect" {
 				continue
 			}
-			if refs, ok := locatedSemanticPair(finding.Evidence, docs); ok {
+			var refs []Evidence
+			var ok bool
+			if finding.Field == crossDataFlowKey && finding.Source == "local_rules" {
+				refs, ok = batchLocalFlowAnchors(finding.Subject, finding.Evidence, docs)
+			} else {
+				refs, ok = locatedSemanticPair(finding.Evidence, docs)
+			}
+			if ok {
 				finding.Evidence = refs
 				verifiedCross = true
 				check.Evidence = appendUniqueTopologyEvidence(check.Evidence, refs...)

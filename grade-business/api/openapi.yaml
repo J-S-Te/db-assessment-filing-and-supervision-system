@@ -3108,6 +3108,28 @@ paths:
           "$ref": "#/components/responses/Error"
         default:
           "$ref": "#/components/responses/Error"
+  "/filings/{id}/prechecks/{jobId}/material-comparison":
+    get:
+      operationId: compareFilingMaterialVersions
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 本批与上一份已审材料版本的问题变化
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [fixed, open, introduced]
+                properties:
+                  previousRevision: {type: integer, format: int64}
+                  fixed: {type: array, items: {$ref: '#/components/schemas/FilingAuditIssue'}}
+                  open: {type: array, items: {$ref: '#/components/schemas/FilingAuditIssue'}}
+                  introduced: {type: array, items: {$ref: '#/components/schemas/FilingAuditIssue'}}
+                  unavailable: {type: string}
+        default:
+          $ref: '#/components/responses/Error'
   "/filings/{id}/prechecks/{jobId}/issues":
     parameters:
     - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
@@ -14470,6 +14492,8 @@ components:
         code: {type: string, maxLength: 80, description: 被测单位和测评机构的证件编号。测评人员请求禁止此字段。}
         classification: {type: string}
         district: {type: string}
+        affiliation: {type: string, enum: ["", 中央, 省, 地, 县, 其他], description: 单位的已核定行政隶属关系，空字符串清除核定。}
+        superiorDepartment: {type: string, maxLength: 200, description: 单位的已核定上级行业主管部门。“无”表示明确无主管部门，空字符串清除核定。}
         qualification: {type: string}
         validUntil: {type: string, format: date}
         institutionId: {type: string, format: uuid}
@@ -14485,6 +14509,8 @@ components:
         code: {type: string, maxLength: 80, description: 被测单位和测评机构的证件编号。测评人员请求禁止此字段。}
         classification: {type: string}
         district: {type: string}
+        affiliation: {type: string, enum: ["", 中央, 省, 地, 县, 其他], description: 单位的已核定行政隶属关系，空字符串清除核定。}
+        superiorDepartment: {type: string, maxLength: 200, description: 单位的已核定上级行业主管部门。“无”表示明确无主管部门，空字符串清除核定。}
         qualification: {type: string}
         validUntil: {type: string, format: date}
         institutionId: {type: string, format: uuid}
@@ -14546,6 +14572,8 @@ components:
         codeManaged: {type: boolean, description: 机构端已核定单位的信用代码由系统管理员维护}
         classification: {type: string}
         district: {type: string}
+        affiliation: {type: string, enum: [中央, 省, 地, 县, 其他], description: 单位的已核定行政隶属关系，未核定时省略。}
+        superiorDepartment: {type: string, maxLength: 200, description: 单位的已核定上级行业主管部门。“无”表示明确无主管部门，未核定时省略。}
         qualification: {type: string}
         validUntil: {type: string, format: date}
         institutionId: {type: string, format: uuid}
@@ -19100,6 +19128,19 @@ components:
           type: string
           format: date-time
           description: 首次排队或当前执行阶段的开始时间
+        reviewStages:
+          type: array
+          description: 固定的首次排队、读取材料、独立审核、图像核验和汇总终审五段流程。
+          items:
+            type: object
+            required: [stage, label, status]
+            properties:
+              stage: {type: string}
+              label: {type: string}
+              status: {type: string, enum: [pending, current, completed, skipped]}
+              durationMs: {type: integer, format: int64, minimum: 0}
+              reason: {type: string}
+              imageCount: {type: integer, format: int64, minimum: 0}
         stageDurationsMs:
           type: object
           description: 首次排队及已结算执行阶段的耗时，单位毫秒

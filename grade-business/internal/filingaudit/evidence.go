@@ -14,6 +14,7 @@ const (
 
 // Document 是备案附件或其归档成员中已读取的正文。
 type Document struct {
+	SealObservations  []SealObservation `json:"sealObservations,omitempty"`
 	AttachmentID      string
 	FileName          string
 	Kind              string
@@ -54,8 +55,9 @@ type Line struct {
 
 // Unit 是业务名录中的在册责任单位。
 type Unit struct {
-	Name, Code, District string
-	DirectoryUnbound     bool `json:"directoryUnbound,omitempty"`
+	Name, Code, District          string
+	DirectoryUnbound              bool   `json:"directoryUnbound,omitempty"`
+	DirectoryAuthorityFingerprint string `json:"directoryAuthorityFingerprint,omitempty"`
 }
 
 // directoryName 用途 只返回已绑定的审核名录名称。

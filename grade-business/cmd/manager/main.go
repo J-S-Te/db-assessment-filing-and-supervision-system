@@ -241,7 +241,8 @@ func loadSettings() (settings, error) {
 		return cfg, err
 	}
 	// 兼容通道默认两路。严格通道采用生产语义包的独立名额和单请求期限。
-	cfg.filingAI = cfg.filingAI.WithDefaultCaseConcurrency(2).WithDefaultSemanticBundles()
+	cfg.filingAI = cfg.filingAI.WithDefaultCaseConcurrency(2).WithDefaultSemanticBundles().
+		WithImageRedaction(reportextract.RedactFilingImage)
 	cfg.reviewRoot = env("GRADE_BUSINESS_AI_REVIEW_DIR", filepath.Join(cfg.attachments, ".ai-review"))
 	cfg.reportAI, err = aireview.LoadEngine(os.Getenv("GRADE_BUSINESS_AI_REVIEW_CONFIG"))
 	return cfg, err
@@ -323,6 +324,9 @@ func serve(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return errors.New("业务材料存储初始化失败")
 	}
+	if err := records.EnableFilingWordCache(); err != nil {
+		return errors.New("备案旧 Word 缓存初始化失败")
+	}
 	var reportEngine aireview.Engine
 	if cfg.reportAI != nil {
 		reportEngine = cfg.reportAI
@@ -337,6 +341,7 @@ func serve(ctx context.Context, cfg settings) error {
 	}
 	checks := precheck.New(pool, materialSource(records), materialContent(records, cfg.filingAI))
 	checks.WithUnitSource(records.FilingAuditUnit)
+	checks.WithDirectoryAudit(records.FilingAuditDirectoryChecks)
 	if cfg.filingAI != nil {
 		checks.WithAssessor(cfg.filingAI)
 		if cfg.filingAI.SemanticBundlesEnabled() {
@@ -356,6 +361,7 @@ func serve(ctx context.Context, cfg settings) error {
 	}()
 	workers.Go(func() { checks.Run(worker) })
 	workers.Go(func() { checks.RunPreparation(worker) })
+	workers.Go(func() { records.RunFilingWordConversions(worker) })
 	workers.Go(func() { runtime.extractor.Run(worker) })
 	workers.Go(func() { reportReview.Run(worker) })
 	workers.Go(func() { runtime.observer.Run(worker, pool) })

@@ -400,22 +400,27 @@ onBeforeUnmount(() => {
             <li v-for="node in flowNodes" :key="node.stage" class="precheck-flow-step"
               :data-stage="node.stage" :data-state="node.status" :aria-current="node.status === 'current' ? 'step' : undefined">
               <button type="button" class="precheck-flow-trigger" :aria-controls="flowDetailId"
-                :aria-expanded="selectedFlowNode?.stage === node.stage"
+                :aria-expanded="selectedFlowNode?.stage === node.stage" :title="node.reason"
                 @click="selectedFlowStage = selectedFlowStage === node.stage ? undefined : node.stage">
                 <span class="precheck-flow-time">
-                  {{ node.duration === undefined ? (node.status === 'pending' ? '未开始' : '计时中')
-                    : formatPrecheckDuration(node.duration) }}
+                  {{ node.status === 'skipped' ? '0.0 秒' : node.duration !== undefined ? formatPrecheckDuration(node.duration)
+                    : node.status === 'pending' ? '未开始' : node.status === 'current' ? '计时中' : '—' }}
                 </span>
                 <span class="precheck-flow-dot" aria-hidden="true">
                   <Check v-if="node.status === 'complete'" :size="11" :stroke-width="3" />
                 </span>
                 <span class="precheck-flow-label">{{ node.label }}</span>
+                <small v-if="node.status === 'skipped'">{{ node.reason || '已跳过' }}</small>
+                <small v-else-if="node.status === 'complete' && node.imageCount !== undefined">{{ node.imageCount }} 张图像</small>
                 <span v-if="node.status === 'complete'" class="precheck-flow-status">已结束</span>
               </button>
             </li>
           </ol>
           <div v-if="flowNodes.length" :id="flowDetailId" :hidden="!selectedFlowNode">
-            <PrecheckStageDetail v-if="selectedFlowNode" :key="selectedFlowNode.stage" :path="path"
+            <p v-if="selectedFlowNode?.status === 'skipped'" class="precheck-stage-detail">
+              {{ selectedFlowNode.reason || '该阶段已跳过。' }}
+            </p>
+            <PrecheckStageDetail v-else-if="selectedFlowNode" :key="selectedFlowNode.stage" :path="path"
               :job-id="latest.id" :stage="selectedFlowNode.stage" :label="selectedFlowNode.label" :active="isActive" />
           </div>
         </div>
@@ -698,10 +703,10 @@ onBeforeUnmount(() => {
     @close="pendingStart = undefined">
     <form @submit.prevent="confirmStart">
       <h2>确认备案预审外部处理</h2>
-      <p>本次预审可能将备案材料中的脱敏文本和获准图像区域发送至外部模型服务。</p>
+      <p>预审可将脱敏后的材料文本发送至外部模型。图像按 Word 段落或 PDF 页码定位，发送前会在本地用 OCR 识别并遮盖敏感内容。</p>
       <label>
         <input v-model="authorizeTargetImages" type="checkbox">
-        同意本次将定级报告中的网络拓扑图和备案表表四中的云平台备案证明完整图像发送至外部模型核验。
+        同意本次将定位并脱敏后的定级报告网络拓扑图和备案表表四云平台备案证明图发送至外部模型核验。
       </label>
       <div class="page-actions">
         <button class="button neutral" type="button" @click="pendingStart = undefined">取消</button>
@@ -780,7 +785,12 @@ onBeforeUnmount(() => {
 }
 .precheck-flow-step[data-state='complete']::before,
 .precheck-flow-step[data-state='current']::before { border-color: var(--primary, #155f9e); }
-.precheck-flow-step[data-stage='resume_wait']::before { border-block-start-style: dashed; }
+.precheck-flow-step[data-stage='resume_wait']::before,
+.precheck-flow-step[data-state='skipped']::before,
+.precheck-flow-step[data-state='skipped'] + .precheck-flow-step::before {
+  border-block-start-style: dashed;
+  border-color: var(--line, #d8e3ed);
+}
 .precheck-flow-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .precheck-flow-dot {
   position: relative;
@@ -797,6 +807,7 @@ onBeforeUnmount(() => {
   background: var(--primary, #155f9e);
   color: white;
 }
+.precheck-flow-step[data-state='skipped'] .precheck-flow-dot { border-style: dashed; }
 .precheck-flow-step[data-state='current'] { color: var(--primary, #155f9e); font-weight: 700; }
 .precheck-flow-step[data-state='current'] .precheck-flow-dot {
   border-color: currentColor;

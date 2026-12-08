@@ -72,6 +72,7 @@ type DeepSeek struct {
 	responseCache      *modelResponseCache
 	imageTextVersion   string
 	recognizeImageText func(context.Context, []byte) (string, error)
+	redactImage        ImageRedactor
 }
 
 type promptSource struct {

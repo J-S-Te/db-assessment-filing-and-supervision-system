@@ -114,9 +114,6 @@ func readFilingEvidence(ctx context.Context, docs []filingaudit.Document, origin
 				filingaudit.LimitWordEvidenceToScope(doc.Lines)
 			}
 		}
-		if format == ".docx" && model.TargetVisionEnabled() {
-			doc.TargetImages = readTargetVisionImages(*doc, source, size)
-		}
 		if doc.Kind == "classification_report" && format == ".docx" {
 			doc.LocalTopologyText = readLocalTopologyText(ctx, doc.Lines, source, size, remaining)
 			if converted {
@@ -148,6 +145,13 @@ func readFilingEvidence(ctx context.Context, docs []filingaudit.Document, origin
 			}
 			recordFilingApprovedRegion(docs, target, image, ok)
 		})
+	if !restricted {
+		prepareFilingImageEvidence(ctx, &docs[0], format, source, size, model.TargetVisionEnabled(), true)
+	} else if format == ".docx" && model.TargetVisionEnabled() {
+		for i := range docs {
+			prepareFilingImageEvidence(ctx, &docs[i], format, source, size, true, false)
+		}
+	}
 }
 
 // filingEvidenceNeedsAnchors 用途为区分完整分件和只保留了部分原件的读取范围。

@@ -58,6 +58,7 @@ type manualIssueInput struct {
 // 返回值 无。
 func (s *Service) RegisterIssueReviews(mux *http.ServeMux, readBatch issueBatchReader) {
 	mux.HandleFunc("GET "+issueReviewPath, s.listIssueReviews)
+	mux.HandleFunc("GET "+materialComparisonPath, s.compareFilingMaterialsHTTP)
 	mux.HandleFunc("POST "+issueReviewPath, func(w http.ResponseWriter, r *http.Request) {
 		s.postManualIssue(w, r, readBatch)
 	})

@@ -257,7 +257,7 @@ func recordInventorySheets(inventory *filingTableInventory, doc *Document, group
 	for _, group := range groups {
 		number := group.table.number
 		sheet := filingTableSheet{doc: doc, group: group, ref: inventorySheetEvidence(*doc, group)}
-		if number >= 2 && number <= 5 {
+		if number >= 2 && number <= 6 {
 			sheet.object = filingBranchObjectAt(*doc, group)
 		}
 		if number == 1 {

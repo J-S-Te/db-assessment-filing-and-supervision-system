@@ -12,11 +12,12 @@ import (
 	"time"
 )
 
-// TestAuditRefactorProductionSemanticRequests 用途 验证生产协议下五包并发、单请求超时和故障缺口。
+// TestAuditRefactorProductionSemanticRequests 用途 验证显式允许五路时的生产并发、超时和故障缺口。
 // 参数 t 为回环模型测试上下文。
 // 返回值 无。
 func TestAuditRefactorProductionSemanticRequests(t *testing.T) {
 	cfg := defaultDeepSeekConfig()
+	cfg.CaseModelConcurrency, cfg.caseConcurrencyExplicit = 5, true
 	model := newDeepSeek(cfg, "synthetic").WithDefaultCaseConcurrency(2).WithDefaultSemanticBundles()
 	if model.client.Timeout != 75*time.Second || model.Timeout() != 75*time.Second {
 		t.Errorf("语义审核的单请求预算应为 75 秒，实际为 %s", model.client.Timeout)

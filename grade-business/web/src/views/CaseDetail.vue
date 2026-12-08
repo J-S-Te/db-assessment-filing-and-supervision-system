@@ -18,6 +18,7 @@ import { formatReportConclusion, reportConclusionLabel } from '../lib/assessment
 import { directorySnapshotLabel } from '../lib/directory'
 import { refreshWorkbench } from '../lib/workbench'
 import { filingDocumentKind } from '../lib/materialIssues'
+import { takeFilingCorrectionDraft } from '../lib/filingCorrectionDraft'
 import { caseLabels, formatTime, knownActions, levels, statuses,
   type Attachment, type CaseAttachmentPage, type CaseDetail, type CaseKind, type CaseMutation,
   type Page, type Review, type ReviewAction,
@@ -57,6 +58,9 @@ const historyError = ref('')
 const dialog = ref<HTMLDialogElement>()
 const command = ref<ReviewAction | 'submit'>('submit')
 const comment = ref('')
+const commentLimit = 1000
+const commentTooLong = computed(() => [...comment.value.trim()].length > commentLimit)
+const correctionDraftFailure = ref('')
 const assignedFilingNumber = ref('')
 const confirmedFilingIndustry = ref('')
 const needsFilingIndustry = ref(false)
@@ -201,13 +205,13 @@ function jumpToFilingSection(id: string) {
 
 /**
  * 用途 打开本次业务操作的确认窗口，并重置行业核实输入。
- * 参数 value 为当前记录支持的流转动作。
+ * 参数 value 为流转动作，draftComment 为材料审阅带入的补正原因。
  * 返回值 无。
  */
-function confirm(value: ReviewAction | 'submit') {
+function confirm(value: ReviewAction | 'submit', draftComment = '') {
   if (changing.value || loading.value || reportSourceSaving.value || !record.value?.allowedActions.includes(value)) return
   command.value = value
-  comment.value = ''
+  comment.value = draftComment
   assignedFilingNumber.value = assignsFilingNumber.value ? record.value.number : ''
   confirmedFilingIndustry.value = ''
   needsFilingIndustry.value = false
@@ -247,6 +251,7 @@ async function act() {
     actionError.value = '请填写退回原因。'
     return
   }
+  if (commentTooLong.value) return
   changing.value = true
   actionError.value = ''
   actionNotice.value = ''
@@ -287,6 +292,7 @@ function navigateRecord() {
   attachmentPage.value = { items: [] }
   history.value = []
   actionNotice.value = ''
+  correctionDraftFailure.value = ''
   dialog.value?.close()
   return refresh()
 }
@@ -303,6 +309,16 @@ function syncVisibleReport() {
 }
 
 watch(path, navigateRecord, { immediate: true })
+watch(record, snapshot => {
+  if (props.kind !== 'filings' || !snapshot) return
+  const draft = takeFilingCorrectionDraft(snapshot.id)
+  if (!draft) return
+  if (!canReviewCase.value || draft.version !== snapshot.version || !snapshot.allowedActions.includes('return_for_correction')) {
+    correctionDraftFailure.value = '备案状态或版本已变化，请重新审阅当前材料后生成补正草稿。'
+    return
+  }
+  confirm('return_for_correction', draft.comment)
+}, { flush: 'post' })
 onMounted(() => {
   reportRefresh = setInterval(syncVisibleReport, 10_000)
   document.addEventListener('visibilitychange', syncVisibleReport)
@@ -364,6 +380,9 @@ onBeforeUnmount(() => {
             :href="'#' + section.id" @click.prevent="jumpToFilingSection(section.id)">{{ section.title }}</a>
         </nav>
         <p v-if="actionNotice" class="form-message success-message detail-notice" role="status">{{ actionNotice }}</p>
+        <p v-if="correctionDraftFailure" class="form-message warning-message detail-notice" role="status">
+          {{ correctionDraftFailure }}
+        </p>
         <FilingWithdrawalPanel v-if="hasPermission('admin.grade.filing.audit') && kind === 'filings' && record.initialReviewAudience"
           :path="path" :version="record.version" :disabled="changing" @changed="refresh" />
         <div v-if="returnReason" class="form-message warning-message detail-notice">
@@ -497,8 +516,11 @@ onBeforeUnmount(() => {
         <p v-if="command === 'submit'">{{ submitText }}后将进入待初审状态。</p>
         <label v-else class="field">
           <span>{{ command === 'return_for_correction' ? '退回原因' : '审核意见（选填）' }}</span>
-          <textarea v-model="comment" rows="4" maxlength="1000" :required="command === 'return_for_correction'"
+          <textarea v-model="comment" rows="4" :maxlength="commentLimit" :required="command === 'return_for_correction'"
             :disabled="changing" placeholder="填写本次审核意见" />
+          <small v-if="commentTooLong" class="form-message warning-message" role="alert">
+            审核意见超过 {{ commentLimit }} 字，请删减后再提交。
+          </small>
         </label>
         <label v-if="assignsFilingNumber" class="field">
           <span>正式备案编号</span>
@@ -517,7 +539,7 @@ onBeforeUnmount(() => {
         <div class="form-actions">
           <button type="button" class="button neutral" :disabled="changing" @click="dialog?.close()">取消</button>
           <button v-if="stale" type="button" class="button neutral" @click="reloadForReview">重新加载记录</button>
-          <button class="button primary" type="submit" :disabled="changing || stale">确认提交</button>
+          <button class="button primary" type="submit" :disabled="changing || stale || commentTooLong">确认提交</button>
         </div>
       </form>
     </dialog>

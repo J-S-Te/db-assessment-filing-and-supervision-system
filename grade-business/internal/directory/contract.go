@@ -36,28 +36,30 @@ var (
 )
 
 type entry struct {
-	ID              string     `json:"id,omitempty"`
-	Name            string     `json:"name"`
-	ScopeName       string     `json:"scopeName,omitempty"`
-	Code            string     `json:"code,omitempty"`
-	CodeManaged     bool       `json:"codeManaged,omitempty"`
-	Classification  string     `json:"classification,omitempty"`
-	District        string     `json:"district,omitempty"`
-	Qualification   string     `json:"qualification,omitempty"`
-	ValidUntil      string     `json:"validUntil,omitempty"`
-	InstitutionID   string     `json:"institutionId,omitempty"`
-	InstitutionName string     `json:"institutionName,omitempty"`
-	CertificateNo   string     `json:"certificateNo,omitempty"`
-	Status          string     `json:"status"`
-	Usable          bool       `json:"usable"`
-	CanEdit         bool       `json:"canEdit"`
-	Version         int64      `json:"version,omitempty"`
-	SystemCount     int64      `json:"systemCount,omitempty"`
-	InReviewCount   int64      `json:"inReviewCount,omitempty"`
-	MergedIntoID    string     `json:"mergedIntoId,omitempty"`
-	MergeID         string     `json:"mergeId,omitempty"`
-	MergedAt        *time.Time `json:"mergedAt,omitempty"`
-	ownerID         string
+	ID                 string     `json:"id,omitempty"`
+	Name               string     `json:"name"`
+	ScopeName          string     `json:"scopeName,omitempty"`
+	Code               string     `json:"code,omitempty"`
+	CodeManaged        bool       `json:"codeManaged,omitempty"`
+	Classification     string     `json:"classification,omitempty"`
+	District           string     `json:"district,omitempty"`
+	Affiliation        string     `json:"affiliation,omitempty"`
+	SuperiorDepartment string     `json:"superiorDepartment,omitempty"`
+	Qualification      string     `json:"qualification,omitempty"`
+	ValidUntil         string     `json:"validUntil,omitempty"`
+	InstitutionID      string     `json:"institutionId,omitempty"`
+	InstitutionName    string     `json:"institutionName,omitempty"`
+	CertificateNo      string     `json:"certificateNo,omitempty"`
+	Status             string     `json:"status"`
+	Usable             bool       `json:"usable"`
+	CanEdit            bool       `json:"canEdit"`
+	Version            int64      `json:"version,omitempty"`
+	SystemCount        int64      `json:"systemCount,omitempty"`
+	InReviewCount      int64      `json:"inReviewCount,omitempty"`
+	MergedIntoID       string     `json:"mergedIntoId,omitempty"`
+	MergeID            string     `json:"mergeId,omitempty"`
+	MergedAt           *time.Time `json:"mergedAt,omitempty"`
+	ownerID            string
 }
 
 type option struct {
@@ -86,9 +88,11 @@ type event struct {
 
 type change struct {
 	personChange
-	Code           *string `json:"code"`
-	Classification *string `json:"classification"`
-	District       *string `json:"district"`
+	Code               *string `json:"code"`
+	Classification     *string `json:"classification"`
+	District           *string `json:"district"`
+	Affiliation        *string `json:"affiliation"`
+	SuperiorDepartment *string `json:"superiorDepartment"`
 }
 
 type personChange struct {
@@ -146,6 +150,10 @@ func textAllowed(raw string, limit int, optional bool) bool {
 // 参数 kind 为目标类型，scope 为机构范围，input 为请求修改。
 // 返回值 字段集合及角色范围合法时为真。
 func validateChangeKind(kind, scope string, input change) bool {
+	hasAuthorityFields := input.Affiliation != nil || input.SuperiorDepartment != nil
+	if hasAuthorityFields && (kind != unit || scope != "") {
+		return false
+	}
 	switch kind {
 	case unit:
 		return input.Qualification == nil && input.ValidUntil == nil &&
@@ -167,6 +175,7 @@ func mergeChange(current entry, input change) entry {
 	for _, update := range []struct{ newValue, oldValue *string }{
 		{input.Name, &current.Name}, {input.Code, &current.Code}, {input.Classification, &current.Classification},
 		{input.District, &current.District}, {input.Qualification, &current.Qualification},
+		{input.Affiliation, &current.Affiliation}, {input.SuperiorDepartment, &current.SuperiorDepartment},
 		{input.ValidUntil, &current.ValidUntil}, {input.InstitutionID, &current.InstitutionID},
 		{input.CertificateNo, &current.CertificateNo}, {input.Status, &current.Status},
 	} {
@@ -199,11 +208,24 @@ func validEntry(kind string, item entry) bool {
 	}
 	switch kind {
 	case unit:
-		return unitCodeAllowed(item.Code)
+		return unitCodeAllowed(item.Code) && validUnitAffiliation(item.Affiliation) &&
+			textAllowed(item.SuperiorDepartment, 200, true)
 	case institution:
 		return item.ValidUntil != ""
 	case person:
 		return validID(item.InstitutionID)
+	default:
+		return false
+	}
+}
+
+// validUnitAffiliation 用途 校验单位所登记的标准隶属类别。
+// 参数 value 为名录提交值，空值表示尚未核定。
+// 返回值 可保存的隶属类别或空值时为真。
+func validUnitAffiliation(value string) bool {
+	switch value {
+	case "", "中央", "省", "地", "县", "其他":
+		return true
 	default:
 		return false
 	}

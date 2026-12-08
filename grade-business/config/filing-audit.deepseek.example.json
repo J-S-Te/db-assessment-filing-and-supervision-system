@@ -1,6 +1,7 @@
 {
   "model": "deepseek-flash",
   "semantic_section_bundles": true,
+  "max_batch_concurrency": 4,
   "reasoning_effort": "max",
   "include_images": false,
   "vision_regions": [],

@@ -110,11 +110,12 @@ func (h endpoint) filingMaterialTextFromScope(w http.ResponseWriter, r *http.Req
 		writeFilingPDFMember(w, r, file, item.Attachment, member)
 		return
 	}
+	ctx := h.service.filingWordContext(r.Context())
 	if wordLayout {
-		writeFilingLayout(r.Context(), w, file, item.Attachment, isPackage, member, r.URL.Query().Get("anchors") == "1")
+		writeFilingLayout(ctx, w, file, item.Attachment, isPackage, member, r.URL.Query().Get("anchors") == "1")
 		return
 	}
-	documents, err := filingTextDocuments(r.Context(), file, item.Attachment, isPackage, member)
+	documents, err := filingTextDocuments(ctx, file, item.Attachment, isPackage, member)
 	if errors.Is(err, ErrNotFound) {
 		respondError(w, err)
 		return
@@ -216,7 +217,7 @@ func previewFilingMember(ctx context.Context, member *zip.File, category string)
 // 返回值 保留顺序的正文和表格文字，或文档无法解析错误。
 func parseFilingWord(ctx context.Context, source io.ReaderAt, size int64, name, category string,
 ) (filingTextDocument, error) {
-	normalized, length, cleanup, err := wordtext.OpenWordDOCX(ctx, name, source, size)
+	normalized, length, cleanup, _, err := openFilingWord(ctx, name, source, size, false)
 	if err != nil {
 		return filingTextDocument{}, err
 	}

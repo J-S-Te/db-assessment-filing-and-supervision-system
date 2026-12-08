@@ -117,10 +117,12 @@ func insertEntry(ctx context.Context, tx pgx.Tx, kind string, item entry) (strin
 			item.ValidUntil, item.Status)
 	} else {
 		row = tx.QueryRow(ctx, `INSERT INTO directory_parties(
-			kind,scope_name,name,code,classification,district,qualification,valid_until,status,owner_institution_id)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')::date,$9,NULLIF($10,'')::uuid)
+			kind,scope_name,name,code,classification,district,qualification,valid_until,status,owner_institution_id,
+			affiliation,superior_department)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')::date,$9,NULLIF($10,'')::uuid,NULLIF($11,''),NULLIF($12,''))
 			RETURNING id::text`, kind, item.ScopeName, item.Name, item.Code, item.Classification,
-			item.District, item.Qualification, item.ValidUntil, item.Status, item.ownerID)
+			item.District, item.Qualification, item.ValidUntil, item.Status, item.ownerID,
+			item.Affiliation, item.SuperiorDepartment)
 	}
 	err := row.Scan(&id)
 	return id, err
@@ -312,9 +314,10 @@ func updateEntry(ctx context.Context, tx pgx.Tx, kind string, item entry) error 
 		return err
 	}
 	_, err := tx.Exec(ctx, `UPDATE directory_parties SET name=$2,code=$3,classification=$4,
-		district=$5,qualification=$6,valid_until=NULLIF($7,'')::date,status=$8,version=version+1
+		district=$5,qualification=$6,valid_until=NULLIF($7,'')::date,status=$8,version=version+1,
+		affiliation=NULLIF($9,''),superior_department=NULLIF($10,'')
 		WHERE id=$1`, item.ID, item.Name, item.Code, item.Classification, item.District,
-		item.Qualification, item.ValidUntil, item.Status)
+		item.Qualification, item.ValidUntil, item.Status, item.Affiliation, item.SuperiorDepartment)
 	return err
 }
 

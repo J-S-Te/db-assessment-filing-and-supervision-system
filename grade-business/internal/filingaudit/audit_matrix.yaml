@@ -21,6 +21,9 @@ bundles:
   E: [R03, R04, R06, R08, R09]
 # 新增地方子项时复用现有执行模式、章节包和适用条件。
 checkpoints:
+  - {rule: object_number, id: filing_batch_object_count, mode: CODE_ONLY, bundle: A, when: filing_form}
+  - {rule: assets, id: CROSS_NEW_TECH_CONFLICT, mode: CODE_ONLY, bundle: B, when: same_object_form_and_report, report: R02}
+  - {rule: carried_data, id: CROSS_DATA_FLOW_CONFLICT, mode: CODE_ONLY, bundle: E, when: same_object_form_and_report, report: R04}
   - {rule: object_number, id: object_number, mode: CODE_ONLY, bundle: A, when: filing_form}
   - {rule: object_number, id: report_object_number, mode: AI_EXTRACT, bundle: A, when: report_contains_same_kind_object_number, report: R02}
   - {rule: object_number, id: object_number_pair, mode: CODE_ONLY, bundle: A, when: report_contains_same_kind_object_number, report: R02}

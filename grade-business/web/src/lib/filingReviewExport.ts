@@ -26,6 +26,7 @@ const header = [
 ]
 
 type ReviewAttention = {
+  publicationKey?: string
   ruleId?: string
   kind: 'receipt' | 'pending' | 'gap'
   label?: string
@@ -107,7 +108,8 @@ export function filingReviewPublication<Row extends ExportRow>(rows: readonly Ro
     }
     const label = auditCheckpointLabel(item.key, item.title)
     if (!compact || item.status === 'issue_found' || item.status === 'not_applicable') {
-      attention.push({ ruleId, kind: 'receipt', label, message: localizeAuditCheckpointText(item.message ?? ''),
+      attention.push({ ruleId, kind: 'receipt', label, publicationKey: item.publicationKey,
+        message: localizeAuditCheckpointText(item.message ?? ''),
         status: item.status, evidence: item.evidence ?? [] })
       continue
     }
@@ -116,7 +118,7 @@ export function filingReviewPublication<Row extends ExportRow>(rows: readonly Ro
       !!entry.subcheckScopeKey && entry.subcheckScopeKey === item.scopeKey &&
       !item.evidence?.some(ref => ref.attachmentId !== entry.attachmentId))
     if (gap && visibleIssues.some(issue => matchesGapIssue(gap, issue))) continue
-    attention.push({ ruleId, kind: 'pending', label,
+    attention.push({ ruleId, kind: 'pending', label, publicationKey: item.publicationKey,
       message: localizeAuditCheckpointText(gap?.reason ?? item.message ?? '未完成'), status: item.status,
       evidence: item.evidence?.length ? item.evidence : gapEvidence(gap) })
   }
@@ -129,7 +131,8 @@ export function filingReviewPublication<Row extends ExportRow>(rows: readonly Ro
     if (represented || visibleIssues.some(issue => location && locationOf(issue) === location ||
       matchesGapIssue(gap, issue))) continue
     attention.push({ ruleId: filingReviewRuleId(gap.subcheckRuleId, gap.subcheckKey),
-      kind: compact ? 'pending' : 'gap', label: compact && gap.subcheckKey ? auditCheckpointLabel(gap.subcheckKey) : undefined,
+      kind: compact ? 'pending' : 'gap', publicationKey: gap.publicationKey,
+      label: compact && gap.subcheckKey ? auditCheckpointLabel(gap.subcheckKey) : undefined,
       message: localizeAuditCheckpointText(gap.reason), evidence: gapEvidence(gap) })
   }
   const tableSixNotes = [
