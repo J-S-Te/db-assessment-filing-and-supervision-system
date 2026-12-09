@@ -153,7 +153,7 @@ elif /bin/mkdir "${slot}2" 2>/dev/null; then
 else
   exit 79
 fi
-trap '/bin/rmdir "$held"' EXIT
+trap '/bin/rmdir "$held" || true' EXIT
 /bin/sleep 0.12
 `
 	}
