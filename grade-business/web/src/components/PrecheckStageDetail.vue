@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { api, ApiError, errorText, isAbort, params } from '../lib/api'
+import { downloadText, safeDownloadPart } from '../lib/download'
 import { filingRuleExecutionLabels } from '../lib/domain'
-import type { PrecheckStageDetail, PrecheckTraceStage } from '../lib/domain'
+import type { PrecheckCallContent as PrecheckCallContentData, PrecheckStageDetail, PrecheckStageItem, PrecheckTraceStage } from '../lib/domain'
 import PrecheckCallContent from './PrecheckCallContent.vue'
 
 const props = defineProps<{ path: string; jobId: string; stage: PrecheckTraceStage; label: string; active: boolean }>()
@@ -12,6 +13,8 @@ const failure = ref('')
 const titleId = useId()
 const requestList = ref<HTMLUListElement>()
 const selectedCall = ref<string>()
+const itemDownloading = ref<string>()
+const itemDownloadFailure = ref('')
 const requestIds = computed(() => new Set(detail.value?.requests?.map(call => call.id)))
 const itemSections = computed(() => detail.value ? [
   { title: '逐项核验', items: detail.value.items },
@@ -68,6 +71,54 @@ function traceLabel(labels: Record<string, string>, value?: string) {
  * 参数 id 为同一节点内已展示的物理请求编号。
  * 返回值 无，浏览器将目标回执滚动到可见位置。
  */
+/**
+ * 用途 下载当前节点的完整明细 JSON，包含逐项结果和请求元数据。
+ * 参数 无。
+ * 返回值 无。
+ */
+function downloadDetail() {
+  if (!detail.value) return
+  const payload = { ...detail.value, jobId: props.jobId, label: props.label }
+  downloadText(
+    `precheck-${safeDownloadPart(props.jobId)}-${safeDownloadPart(props.stage)}-detail.json`,
+    JSON.stringify(payload, null, 2),
+  )
+}
+
+/**
+ * 用途 下载一条逐项核验记录及其关联的全部 AI 调用正文。
+ * 参数 item 为当前逐项记录。
+ * 返回值 无；读取调用正文失败时显示错误。
+ */
+async function downloadItem(item: PrecheckStageItem) {
+  if (!detail.value || itemDownloading.value) return
+  itemDownloading.value = item.id
+  itemDownloadFailure.value = ''
+  try {
+    const ids = new Set(item.callIds ?? [])
+    const calls = (detail.value.requests ?? []).filter(call => ids.has(call.id))
+    const contents = await Promise.all(calls.map(async call => {
+      if (!call.contentAvailable) return { ...call, content: null }
+      const endpoint = `${props.path}/prechecks/${encodeURIComponent(props.jobId)}/stage-detail/` +
+        `${encodeURIComponent(call.id)}` + params({ stage: props.stage })
+      const content = await api<PrecheckCallContentData>(endpoint)
+      return { ...call, content }
+    }))
+    const payload = {
+      jobId: props.jobId, stage: props.stage, label: props.label,
+      item, calls: contents,
+    }
+    downloadText(
+      `precheck-${safeDownloadPart(props.jobId)}-${safeDownloadPart(props.stage)}-item-${safeDownloadPart(item.id)}.json`,
+      JSON.stringify(payload, null, 2),
+    )
+  } catch (error) {
+    itemDownloadFailure.value = errorText(error)
+  } finally {
+    itemDownloading.value = undefined
+  }
+}
+
 function focusRequest(id: string) {
   const anchor = `${titleId}-request-${id}`
   const row = Array.from(requestList.value?.children ?? [])
@@ -117,7 +168,10 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="stage-detail" :aria-labelledby="titleId">
-    <h3 :id="titleId">{{ label }}明细</h3>
+    <div class="stage-detail-heading">
+      <h3 :id="titleId">{{ label }}明细</h3>
+      <button v-if="detail" type="button" class="text-action" @click="downloadDetail">下载节点明细</button>
+    </div>
     <p v-if="failure" class="stage-notice" role="alert">
       {{ failure }}
       <button type="button" class="text-action" :disabled="loading" @click="read">重新查询明细</button>
@@ -140,6 +194,13 @@ onBeforeUnmount(() => {
               {{ [item.ruleId, item.field].filter(Boolean).join(' · ') }}
             </p>
             <p v-if="item.message">{{ item.message }}</p>
+            <div class="stage-item-actions">
+              <button type="button" class="text-action" :disabled="itemDownloading === item.id"
+                @click="downloadItem(item)">
+                {{ itemDownloading === item.id ? '正在整理…' : '下载该条记录' }}
+              </button>
+              <span v-if="itemDownloadFailure" role="alert">{{ itemDownloadFailure }}</span>
+            </div>
             <p v-if="item.callIds?.length" class="stage-identifiers">
               请求编号
               <template v-for="id in item.callIds" :key="id">
@@ -160,6 +221,7 @@ onBeforeUnmount(() => {
             tabindex="-1" :aria-label="`AI 请求 ${call.id}`">
             <p class="stage-identifiers">请求编号 <code>{{ call.id }}</code></p>
             <div class="stage-request-meta">
+              <span v-if="call.kind === 'quality'" class="stage-executor">语义质量</span>
               <span>{{ traceLabel(outcomeLabels, call.outcome) }}</span>
               <span>{{ call.attempt != null ? `第 ${call.attempt} 次` : '尝试序号未记录' }}</span>
               <span v-if="call.durationMs != null">{{ seconds.format(call.durationMs / 1000) }} 秒</span>
@@ -180,12 +242,17 @@ onBeforeUnmount(() => {
               </li>
             </ul>
             <p v-else class="stage-notice">暂无已记录的逐项回执。</p>
-            <button type="button" class="text-action call-content-toggle"
+            <p v-if="!call.contentAvailable" class="stage-notice">
+              正文未留存；请求结果：{{ traceLabel(outcomeLabels, call.outcome) }}。
+              <template v-if="stage === 'deepseek_vision'">图像原图不进入调用台账，避免实填信息泄露。</template>
+            </p>
+            <button v-else type="button" class="text-action call-content-toggle"
               :aria-expanded="selectedCall === call.id"
               @click="selectedCall = selectedCall === call.id ? undefined : call.id">
               {{ selectedCall === call.id ? '收起调用正文' : '查看调用正文' }}
             </button>
-            <PrecheckCallContent v-if="selectedCall === call.id" :key="call.id"
+            <PrecheckCallContent v-if="call.contentAvailable && selectedCall === call.id" :key="call.id"
+              :call-id="call.id" :stage="stage"
               :endpoint="call.contentAvailable
                 ? path + '/prechecks/' + encodeURIComponent(jobId) + '/stage-detail/' +
                   encodeURIComponent(call.id) + params({ stage })
@@ -211,6 +278,7 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 .stage-detail :is(h3, h4, p) { margin: 0; }
+.stage-detail-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
 .stage-detail h3 { color: var(--primary, #155f9e); font-size: 1rem; }
 .stage-detail h4 { margin-block-end: .35rem; font-size: .9rem; }
 .stage-detail-group { min-inline-size: 0; }
@@ -221,7 +289,9 @@ onBeforeUnmount(() => {
   padding: .45rem 0;
   border-block-start: 1px solid var(--line, #d8e3ed);
 }
-.call-content-toggle { justify-self: start; }
+.call-content-toggle, .stage-item-actions { justify-self: start; }
+.stage-item-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.stage-item-actions [role='alert'] { color: var(--danger, #a02b2b); }
 .stage-item-heading, .stage-request-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .65rem; }
 .stage-request-meta { font-variant-numeric: tabular-nums; }
 .stage-executor {

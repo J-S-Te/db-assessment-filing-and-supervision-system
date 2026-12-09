@@ -1,0 +1,37 @@
+# AI 预审模块验收验证日志
+生成时间: 2026-12-07 00:27:22 CST
+
+## Git
+HEAD: cfb52e2e38dc7241f644485e8d38605190e00d1f
+已跟踪测试修改数: 0
+新增测试文件数: 0
+
+## Build / Vet
+OK
+OK
+
+## Go 全量
+ok  	grade-business/internal/supervision	0.183s
+?   	grade-business/internal/tagcatalog	[no test files]
+ok  	grade-business/internal/wordtext	0.293s
+ok  	grade-business/internal/workflowreminders	0.399s
+?   	grade-business/migrations	[no test files]
+ok  	grade-business/tests/filing_audit_plan	0.097s
+
+## 竞态
+ok  	grade-business/internal/precheck	1.801s
+
+## Python
+Ran 44 tests in 0.172s
+
+OK
+
+## 基准
+BenchmarkPlanAuditSubchecks-15             	       5	  77769608 ns/op	10784921 B/op	  158632 allocs/op
+BenchmarkReviewDocumentsDistribution/0s-15 	       5	  45969858 ns/op	        45.00 p50_ms	        48.00 p95_ms	32031334 B/op	  181981 allocs/op
+BenchmarkGlobalAdmissionThroughput-15      	       5	 464489958 ns/op	         8.612 cases/s	        40.00 requests/run
+PASS
+ok  	grade-business/internal/filingaudit	3.726s
+
+生产代码: 47314
+gofmt 未格式化:        0

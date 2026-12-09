@@ -24,7 +24,7 @@ type phase2ObservedRequest struct {
 // 参数 t 为具有正式备案表物理栏位和独立报告正文的测试上下文。
 // 返回值 无。输出请求次数和字符数，代码专属字段仍外发时失败。
 func TestAuditRefactorPhase2Payload(t *testing.T) {
-	const credit = "91330100T0XYNTHA2Q"
+	const credit = "91330100MA27XG8T26"
 	const district = "012345"
 	tables := inventoryFixtureTables("第二级")
 	tables[0].rows = append(tables[0].rows, []string{"02 统一社会信用代码", credit},
@@ -204,7 +204,7 @@ func TestAuditRefactorPhase2CodeReceipts(t *testing.T) {
 	original := inventoryWordFixture(t, "", tables)
 	reportDoc := goldenReport("26001", "合成甲系统", "第二级", "第四级", true)
 	docs := []Document{original, reportDoc}
-	unit := Unit{Name: "合成备案单位", Code: "91330100T0XYNTHA2Q"}
+	unit := Unit{Name: "合成备案单位", Code: "91330100MA27XG8T26"}
 	plan := phase2LocalPlan(docs, PlanAuditSubchecks(docs, unit))
 	for _, id := range []string{unitCreditField, "service_matrix"} {
 		if !slices.ContainsFunc(plan, func(check AuditSubcheck) bool {

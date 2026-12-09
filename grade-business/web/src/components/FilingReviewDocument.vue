@@ -264,7 +264,7 @@ onBeforeUnmount(() => {
           @quote-located="searchedPage = $event" @page-rendered="onPDFPageRendered"
           @update:page="page = $event" @update:total="pageCount = $event" @failed="layoutFailure = true" />
       </template>
-      <div v-for="url in wordLayouts" v-show="url === activeWordLayout" :key="url">
+      <div v-for="url in wordLayouts" v-show="url === activeWordLayout" :key="url" class="word-review-layout">
         <FilingWordOriginal :url="url" :active="url === activeWordLayout"
           :citation="url === activeWordLayout ? layoutCitation : undefined"
           :review-at-start="Boolean(target?.reviewRange && !target.paragraph)"

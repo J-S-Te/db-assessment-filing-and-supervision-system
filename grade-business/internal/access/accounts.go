@@ -215,7 +215,7 @@ func newPassword(password string) ([]byte, []byte, error) {
 // 参数 password 和 salt 为口令与账号的独立随机盐。
 // 返回值 固定长度摘要或算法错误。
 func derive(password string, salt []byte) ([]byte, error) {
-	return pbkdf2.Key(sha256.New, password, salt, passwordIterations, 32)
+	return pbkdf2.Key(sha256.New, password, salt, 600_000, 32)
 }
 
 // passwordMatches 对登录密码做固定工作量比较。

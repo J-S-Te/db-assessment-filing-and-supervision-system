@@ -57,6 +57,7 @@ type manualIssueInput struct {
 // 参数 mux 为备案路由表，readBatch 为预审服务读取批次有效状态的入口。
 // 返回值 无。
 func (s *Service) RegisterIssueReviews(mux *http.ServeMux, readBatch issueBatchReader) {
+	s.RegisterConclusionReviews(mux)
 	mux.HandleFunc("GET "+issueReviewPath, s.listIssueReviews)
 	mux.HandleFunc("GET "+materialComparisonPath, s.compareFilingMaterialsHTTP)
 	mux.HandleFunc("POST "+issueReviewPath, func(w http.ResponseWriter, r *http.Request) {

@@ -87,7 +87,7 @@ R05 姓名与三处已填姓名均明确不同时判 fail，引用 R05 及表一
 responsible_entity。对 R01 保留责任主体、角色及职责对应子项。
 表一网络安全、数据安全部门与 R01、R05 按同一角色比对。建设、运维、安全主管、定级责任分别核对，不能因单位不同直接判冲突。
 assets。` + topologyAssetReviewRule + `
-结合表二 06、07 与表四，分别审核实际部署、互联、边界和采用技术。局域网、专网和公有云可并存。表六存储位置仅供分辨数据存储与系统部署，数据位置差异归 carried_data。
+结合表二 06、07 与表四，分别审核实际部署、互联、边界和采用技术。局域网、专网和公有云可并存。表四“公有云”包含政务云、行业云等第三方云平台部署方式，报告写“政务云部署”与表四勾选“公有云”不矛盾。表六存储位置仅供分辨数据存储与系统部署，不是部署模式，数据位置差异归 carried_data，不能仅凭它与表四部署模式不同判不一致。
 无可用图像依据时写“拓扑图无法核验，需人工进行图文对照”，保留可定位的报告原文，不推定图未送检或原件缺图。
 表二 03、表四与报告 R02-08 比较适用技术，不能依据报告反推表内勾选。分别核对平台和本对象的实际使用场景与等级。
 business_description。对 R03 保留业务独立性的判断依据、正文与子系统表的差异，以及系统互联和 R03-06 数据调用的独立核对结果。
@@ -156,6 +156,8 @@ type BatchResult struct {
 	WindowLedger          []WindowReviewCoverage `json:"windowLedger,omitempty"`
 	GradeSubchecks        []AuditSubcheck        `json:"gradeSubchecks,omitempty"`
 	SubcheckPlan          []AuditSubcheck        `json:"-"`
+	ActualRead            []string               `json:"actualRead,omitempty"`
+	Quality               *QualityReview         `json:"quality,omitempty"`
 	TopologyObservations  []Evidence             `json:"topologyObservations,omitempty"`
 	ocrText               string
 	comparisonFinished    bool
@@ -211,6 +213,15 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	})
 	if len(docs) == 0 {
 		return batch, ErrNoReviewMaterials
+	}
+	var sourceReads *sourceReadRecorder
+	if d.config.ObserveSourceReads {
+		ctx, sourceReads = withSourceReadRecorder(ctx)
+		defer func() {
+			if len(published.ActualRead) == 0 {
+				published.ActualRead = sourceReads.Keys()
+			}
+		}()
 	}
 	batchModel := *d
 	batchModel.responseCache = newModelResponseCache()
@@ -367,6 +378,9 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		func(item AuditSubcheck) bool { return item.Status == "execution_failed" }) {
 		if d.config.RequireGradeObligationReceipts {
 			batch.GradeSubchecks = collectGradeCoverage(gradePlan, reviewed)
+		}
+		if sourceReads != nil {
+			batch.ActualRead = sourceReads.Keys()
 		}
 		err = store.Save(ctx, batchKey, batch)
 	}
@@ -877,6 +891,8 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	rules, reused := plan.semantic, plan.deterministic
 	ctx = withTerminalSummaryRoute(ctx, plan.dateRoute)
 	rules, reused = settledTerminalRules(ctx, rules, reused)
+	// 本地复用不足以覆盖完整目录时，不能把“无需终审”误判为已完成。
+	rules = completeSummaryRules(rules, reused)
 	var results []Result
 	var err error
 	if len(rules) != 0 {
@@ -1602,4 +1618,20 @@ func preserveReportGradeConflicts(results []Result, files []reviewedDocument) {
 	}
 	confirmed.Status = "fail"
 	results[levelIndex] = confirmed
+}
+
+func completeSummaryRules(rules []Rule, reused []Result) []Rule {
+	if len(rules) != 0 || len(reused) >= len(catalog) {
+		return rules
+	}
+	covered := make(map[string]bool, len(reused))
+	for _, item := range reused {
+		covered[item.RuleID] = true
+	}
+	for _, rule := range catalog {
+		if !covered[rule.ID] {
+			rules = append(rules, rule)
+		}
+	}
+	return rules
 }

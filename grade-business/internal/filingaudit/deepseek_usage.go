@@ -33,6 +33,7 @@ type ModelCallTrace struct {
 	ScopeKey              string               `json:"scopeKey,omitempty"`
 	InputDigest           string               `json:"inputDigest,omitempty"`
 	RuleGroup             string               `json:"ruleGroup,omitempty"`
+	CallKind              string               `json:"callKind,omitempty"`
 	SemanticBundle        string               `json:"semanticBundle,omitempty"`
 	ObjectID              string               `json:"objectId,omitempty"`
 	Window                int                  `json:"window,omitempty"`
@@ -88,6 +89,7 @@ const (
 	usageObserverKey usageContextKey = iota
 	usageStageKey
 	usageTraceKey
+	usageCallKindKey
 	maxUsageTokens = 10_000_000
 )
 
@@ -103,6 +105,13 @@ func WithUsageObserver(ctx context.Context, observe func(context.Context, Usage)
 // 返回值 携带阶段标识的上下文。
 func withUsageStage(ctx context.Context, stage string) context.Context {
 	return context.WithValue(ctx, usageStageKey, stage)
+}
+
+// withUsageCallKind 用途 标记非规则审核的模型调用，供流程详情区分。
+// 参数 ctx、kind 为调用上下文及稳定调用类型。
+// 返回值 携带调用类型的上下文。
+func withUsageCallKind(ctx context.Context, kind string) context.Context {
+	return context.WithValue(ctx, usageCallKindKey, kind)
 }
 
 // withUsageAttempt 为本次实发请求记录首次请求摘要及当前重试原因。
@@ -190,6 +199,9 @@ func modelCallTrace(ctx context.Context, wire []byte, stage string, started time
 	trace, _ := ctx.Value(usageTraceKey).(ModelCallTrace)
 	trace.CallID = rand.Text()
 	trace.StartedUnixMS = started.UnixMilli()
+	if kind, _ := ctx.Value(usageCallKindKey).(string); kind != "" {
+		trace.CallKind = kind
+	}
 	if trace.Attempt == 0 {
 		trace.Attempt = 1
 	}
@@ -201,6 +213,7 @@ func modelCallTrace(ctx context.Context, wire []byte, stage string, started time
 	}
 	if stage != ObservingImages {
 		readUsageRuleScope(wire, &trace)
+		recordWireSourceReads(ctx, wire)
 	}
 	trace.LogicalTaskID, _ = fingerprint(stage, trace.ScopeKey, trace.RuleGroup, trace.RuleIDs,
 		trace.SubcheckIDs, trace.Window, trace.FocusField, trace.DependencyDigest)

@@ -166,7 +166,9 @@ test('各时间线节点可展开，逐项只显示服务端归属的请求次�
 
     const aiRow = find(panel, node => node.type === 'li' && readableText(node).includes('系统名称'))
     assert.match(readableText(aiRow), /系统名称.*逐字段审核.*AI.*已发送.*2 次.*call-first.*call-retry/s)
+    assert.ok(find(aiRow, node => node.type === 'button' && readableText(node) === '下载该条记录'), '逐项记录应提供合并下载按钮')
     assert.doesNotMatch(readableText(aiRow), /call-other/)
+    assert.ok(find(panel, node => node.type === 'button' && readableText(node) === '下载节点明细'), '阶段明细应提供下载按钮')
     const jump = find(aiRow, node => node.type === 'button' && readableText(node) === 'call-retry')
     assert.ok(jump, '可以通过请求编号直接定位对应回执')
     jump.props.onClick()
@@ -175,6 +177,7 @@ test('各时间线节点可展开，逐项只显示服务端归属的请求次�
     await setImmediate()
     assert.match(readableText(focusedRequest), /实际送审材料.*<script>实际回复<\/script>/s)
     assert.equal(find(focusedRequest, node => node.type === 'script'), undefined)
+    assert.ok(find(focusedRequest, node => node.type === 'button' && readableText(node) === '下载调用正文'), '调用正文应提供下载按钮')
     assert.match(readableText(focusedRequest), /call-retry.*第 2 次/s)
     assert.match(readableText(panel), /材料对照.*复用代码预核结果/s)
     assert.match(readableText(panel), /文档识别.*代码.*0 次.*AI 请求记录 · 3 次/s)

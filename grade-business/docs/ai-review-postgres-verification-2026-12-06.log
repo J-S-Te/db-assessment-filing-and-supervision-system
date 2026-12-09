@@ -1,0 +1,67 @@
+# PostgreSQL 隔离库验证日志
+生成时间: 2026-12-06 23:05:04 CST
+环境: postgres:16-alpine 临时容器，独立 schema + 全量迁移
+命令: GRADE_BUSINESS_TEST_DSN=... go test ./internal/precheck/ -run <claim/reclaim/resume/wallclock> -v
+
+=== RUN   TestForcePrecheckClaimConflict
+--- PASS: TestForcePrecheckClaimConflict (1.03s)
+=== RUN   TestClaimReadsAuthorization
+--- PASS: TestClaimReadsAuthorization (0.90s)
+=== RUN   TestIncompleteReviewReclaimsSameBatch
+=== RUN   TestIncompleteReviewReclaimsSameBatch/缺项后恢复
+2026/12/06 23:05:08 INFO 备案预审保存进度 jobId=d51a8d28-00d8-4dae-b17f-5784335f6ed4 checkpoint=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc rules=1 committedUnixMs=1796569508979
+2026/12/06 23:05:08 INFO 备案预审存储操作耗时 jobId=d51a8d28-00d8-4dae-b17f-5784335f6ed4 input_and_lease.calls=1 input_and_lease.elapsed_ms=1 checkpoint_read.calls=1 checkpoint_read.elapsed_ms=0 checkpoint_write.calls=1 checkpoint_write.elapsed_ms=1
+2026/12/06 23:05:08 INFO 备案预审复用已保存进度 jobId=d51a8d28-00d8-4dae-b17f-5784335f6ed4 checkpoint=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc rules=1
+2026/12/06 23:05:08 INFO 备案预审本地已结清规则 filingId=c998ca4f-0481-41a4-b6fd-2a0b6cee41b2 rules=[unit_information:fail]
+2026/12/06 23:05:08 INFO 备案预审可剪枝规则 filingId=c998ca4f-0481-41a4-b6fd-2a0b6cee41b2 rules=[unit_information:fail]
+2026/12/06 23:05:08 INFO 备案预审可本地结清规则 filingId=c998ca4f-0481-41a4-b6fd-2a0b6cee41b2 rules=[unit_information]
+2026/12/06 23:05:08 INFO 备案预审模型用量汇总 jobId=d51a8d28-00d8-4dae-b17f-5784335f6ed4 total="{Stage:all Calls:0 UsageUnknownCalls:0 ReasoningUnknownCalls:0 CacheUnknownCalls:0 InputTokens:0 CompletionTokens:0 OutputTokens:0 ReasoningTokens:0 CacheHitTokens:0 CacheMissTokens:0 TextInputBytes:0 TextMeasuredCalls:0 EvidenceSources:0 EvidenceMeasuredCalls:0 ImageCount:0 RequestDurationMS:0}" stages=[]
+2026/12/06 23:05:08 INFO 备案预审存储操作耗时 jobId=d51a8d28-00d8-4dae-b17f-5784335f6ed4 input_and_lease.calls=1 input_and_lease.elapsed_ms=1 checkpoint_read.calls=1 checkpoint_read.elapsed_ms=0
+=== RUN   TestIncompleteReviewReclaimsSameBatch/持续缺项
+2026/12/06 23:05:09 INFO 备案预审保存进度 jobId=54d072a9-568d-4fb2-b2a5-d3e4e2aef0a3 checkpoint=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc rules=1 committedUnixMs=1796569509908
+2026/12/06 23:05:09 INFO 备案预审存储操作耗时 jobId=54d072a9-568d-4fb2-b2a5-d3e4e2aef0a3 input_and_lease.calls=1 input_and_lease.elapsed_ms=1 checkpoint_read.calls=1 checkpoint_read.elapsed_ms=0 checkpoint_write.calls=1 checkpoint_write.elapsed_ms=1
+2026/12/06 23:05:09 INFO 备案预审复用已保存进度 jobId=54d072a9-568d-4fb2-b2a5-d3e4e2aef0a3 checkpoint=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc rules=1
+2026/12/06 23:05:09 INFO 备案预审存储操作耗时 jobId=54d072a9-568d-4fb2-b2a5-d3e4e2aef0a3 input_and_lease.calls=1 input_and_lease.elapsed_ms=1 checkpoint_read.calls=1 checkpoint_read.elapsed_ms=0
+2026/12/06 23:05:09 INFO 备案预审复用已保存进度 jobId=54d072a9-568d-4fb2-b2a5-d3e4e2aef0a3 checkpoint=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc rules=1
+2026/12/06 23:05:09 INFO 备案预审本地已结清规则 filingId=dd77e871-ad68-4768-8bc9-d4a8e8bc691a rules=[unit_information:fail]
+2026/12/06 23:05:09 INFO 备案预审可剪枝规则 filingId=dd77e871-ad68-4768-8bc9-d4a8e8bc691a rules=[unit_information:fail]
+2026/12/06 23:05:09 INFO 备案预审可本地结清规则 filingId=dd77e871-ad68-4768-8bc9-d4a8e8bc691a rules=[unit_information]
+2026/12/06 23:05:09 INFO 备案预审模型用量汇总 jobId=54d072a9-568d-4fb2-b2a5-d3e4e2aef0a3 total="{Stage:all Calls:0 UsageUnknownCalls:0 ReasoningUnknownCalls:0 CacheUnknownCalls:0 InputTokens:0 CompletionTokens:0 OutputTokens:0 ReasoningTokens:0 CacheHitTokens:0 CacheMissTokens:0 TextInputBytes:0 TextMeasuredCalls:0 EvidenceSources:0 EvidenceMeasuredCalls:0 ImageCount:0 RequestDurationMS:0}" stages=[]
+2026/12/06 23:05:09 INFO 备案预审存储操作耗时 jobId=54d072a9-568d-4fb2-b2a5-d3e4e2aef0a3 input_and_lease.calls=1 input_and_lease.elapsed_ms=1 checkpoint_read.calls=1 checkpoint_read.elapsed_ms=0
+=== RUN   TestIncompleteReviewReclaimsSameBatch/累计终审预算耗尽
+2026/12/06 23:05:10 INFO 备案预审保存进度 jobId=e01eb129-128d-48ce-aac5-6b1735d3c486 checkpoint=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc rules=1 committedUnixMs=1796569510913
+2026/12/06 23:05:10 INFO 备案预审本地已结清规则 filingId=5543f5de-7e7b-4a3c-a311-505d3ade1878 rules=[unit_information:fail]
+2026/12/06 23:05:10 INFO 备案预审可剪枝规则 filingId=5543f5de-7e7b-4a3c-a311-505d3ade1878 rules=[unit_information:fail]
+2026/12/06 23:05:10 INFO 备案预审可本地结清规则 filingId=5543f5de-7e7b-4a3c-a311-505d3ade1878 rules=[unit_information]
+2026/12/06 23:05:10 INFO 备案预审模型用量汇总 jobId=e01eb129-128d-48ce-aac5-6b1735d3c486 total="{Stage:all Calls:0 UsageUnknownCalls:0 ReasoningUnknownCalls:0 CacheUnknownCalls:0 InputTokens:0 CompletionTokens:0 OutputTokens:0 ReasoningTokens:0 CacheHitTokens:0 CacheMissTokens:0 TextInputBytes:0 TextMeasuredCalls:0 EvidenceSources:0 EvidenceMeasuredCalls:0 ImageCount:0 RequestDurationMS:0}" stages=[]
+2026/12/06 23:05:10 INFO 备案预审存储操作耗时 jobId=e01eb129-128d-48ce-aac5-6b1735d3c486 input_and_lease.calls=1 input_and_lease.elapsed_ms=3 checkpoint_read.calls=1 checkpoint_read.elapsed_ms=0 checkpoint_write.calls=1 checkpoint_write.elapsed_ms=2
+=== RUN   TestIncompleteReviewReclaimsSameBatch/整案请求预算耗尽
+2026/12/06 23:05:11 INFO 备案预审保存进度 jobId=a5dca1b2-d3ac-4956-9d88-5aa6579049cd checkpoint=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc rules=1 committedUnixMs=1796569511797
+2026/12/06 23:05:11 INFO 备案预审本地已结清规则 filingId=1f15bef2-bda8-43ae-8e1c-fa13772d9834 rules=[unit_information:fail]
+2026/12/06 23:05:11 INFO 备案预审可剪枝规则 filingId=1f15bef2-bda8-43ae-8e1c-fa13772d9834 rules=[unit_information:fail]
+2026/12/06 23:05:11 INFO 备案预审可本地结清规则 filingId=1f15bef2-bda8-43ae-8e1c-fa13772d9834 rules=[unit_information]
+2026/12/06 23:05:11 INFO 备案预审模型用量汇总 jobId=a5dca1b2-d3ac-4956-9d88-5aa6579049cd total="{Stage:all Calls:0 UsageUnknownCalls:0 ReasoningUnknownCalls:0 CacheUnknownCalls:0 InputTokens:0 CompletionTokens:0 OutputTokens:0 ReasoningTokens:0 CacheHitTokens:0 CacheMissTokens:0 TextInputBytes:0 TextMeasuredCalls:0 EvidenceSources:0 EvidenceMeasuredCalls:0 ImageCount:0 RequestDurationMS:0}" stages=[]
+2026/12/06 23:05:11 INFO 备案预审存储操作耗时 jobId=a5dca1b2-d3ac-4956-9d88-5aa6579049cd input_and_lease.calls=1 input_and_lease.elapsed_ms=2 checkpoint_read.calls=1 checkpoint_read.elapsed_ms=0 checkpoint_write.calls=1 checkpoint_write.elapsed_ms=1
+--- PASS: TestIncompleteReviewReclaimsSameBatch (3.79s)
+    --- PASS: TestIncompleteReviewReclaimsSameBatch/缺项后恢复 (0.99s)
+    --- PASS: TestIncompleteReviewReclaimsSameBatch/持续缺项 (0.96s)
+    --- PASS: TestIncompleteReviewReclaimsSameBatch/累计终审预算耗尽 (0.97s)
+    --- PASS: TestIncompleteReviewReclaimsSameBatch/整案请求预算耗尽 (0.87s)
+=== RUN   TestResumeProgressKeepsMaterialScope
+--- PASS: TestResumeProgressKeepsMaterialScope (0.90s)
+=== RUN   TestModelBudgetIsAtomicAndSurvivesReclaim
+--- PASS: TestModelBudgetIsAtomicAndSurvivesReclaim (1.06s)
+=== RUN   TestWorkerShutdownResumesSummaryCheckpoint
+2026/12/06 23:05:14 INFO 备案预审保存进度 jobId=d6afed78-76ac-4ab7-83ed-36002254aa1c checkpoint=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb rules=1 committedUnixMs=1796569514812
+2026/12/06 23:05:16 INFO 备案预审存储操作耗时 jobId=d6afed78-76ac-4ab7-83ed-36002254aa1c input_and_lease.calls=1 input_and_lease.elapsed_ms=1 checkpoint_read.calls=1 checkpoint_read.elapsed_ms=0 checkpoint_write.calls=1 checkpoint_write.elapsed_ms=1
+2026/12/06 23:05:16 INFO 备案预审复用已保存进度 jobId=d6afed78-76ac-4ab7-83ed-36002254aa1c checkpoint=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb rules=1
+2026/12/06 23:05:16 INFO 备案预审模型用量汇总 jobId=d6afed78-76ac-4ab7-83ed-36002254aa1c total="{Stage:all Calls:0 UsageUnknownCalls:0 ReasoningUnknownCalls:0 CacheUnknownCalls:0 InputTokens:0 CompletionTokens:0 OutputTokens:0 ReasoningTokens:0 CacheHitTokens:0 CacheMissTokens:0 TextInputBytes:0 TextMeasuredCalls:0 EvidenceSources:0 EvidenceMeasuredCalls:0 ImageCount:0 RequestDurationMS:0}" stages=[]
+2026/12/06 23:05:16 INFO 备案预审存储操作耗时 jobId=d6afed78-76ac-4ab7-83ed-36002254aa1c input_and_lease.calls=1 input_and_lease.elapsed_ms=1 checkpoint_read.calls=1 checkpoint_read.elapsed_ms=0
+--- PASS: TestWorkerShutdownResumesSummaryCheckpoint (2.33s)
+=== RUN   TestWallClockSettlesAcrossReclaims
+2026/12/06 23:05:16 WARN 备案预审自洽校验未通过 filingId=00000000-0000-4000-8000-000000000001 jobId=d99a33ce-79b6-4d8e-ad49-558a1b027ceb code=coverage_missing ruleId="" issueId=""
+--- PASS: TestWallClockSettlesAcrossReclaims (0.86s)
+=== RUN   TestWallClockTerminalPaths
+--- PASS: TestWallClockTerminalPaths (0.87s)
+PASS
+ok  	grade-business/internal/precheck	11.947s

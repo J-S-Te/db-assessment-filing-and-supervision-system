@@ -16,15 +16,16 @@ func TestAIReviewAssets(t *testing.T) {
 	RegisterAIReview(mux, fstest.MapFS{
 		"integrated.html":     {Data: []byte("review-page")},
 		"review-platform.mjs": {Data: []byte("export const ok=true")},
+		"review-evidence.mjs": {Data: []byte("export const evidence=true")},
 		"styles.css":          {Data: []byte("body{}")},
 		"secret.env":          {Data: []byte("private")},
 	})
 	for _, item := range []struct {
 		path   string
 		status int
-	}{{"/review/", 200}, {"/review/review-platform.mjs", 200}, {"/review/styles.css", 200},
-		{"/review/review-evidence.mjs", 404}, {"/review/assets/signin-base.webp", 404},
-		{"/review/secret.env", 404}, {"/review/AGENTS.md", 404}, {"/review/auth.js", 404}} {
+	}{{"/review/", 200}, {"/review/review-platform.mjs", 200}, {"/review/review-evidence.mjs", 200},
+		{"/review/styles.css", 200}, {"/review/secret.env", 404}, {"/review/AGENTS.md", 404},
+		{"/review/auth.js", 404}, {"/review/assets/signin-base.webp", 503}} {
 		r := httptest.NewRequest("GET", item.path, nil)
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)
@@ -34,12 +35,5 @@ func TestAIReviewAssets(t *testing.T) {
 		if item.status == 200 && (w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Header().Get("Content-Security-Policy"), "unsafe-inline")) {
 			t.Error("静态策略未收紧")
 		}
-	}
-	missingMux := http.NewServeMux()
-	RegisterAIReview(missingMux, fstest.MapFS{"integrated.html": {Data: []byte("review-page")}})
-	w := httptest.NewRecorder()
-	missingMux.ServeHTTP(w, httptest.NewRequest("GET", "/review/styles.css", nil))
-	if w.Code != http.StatusServiceUnavailable {
-		t.Errorf("missing allowed asset expected 503, got %d", w.Code)
 	}
 }

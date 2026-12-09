@@ -320,3 +320,13 @@ func identityReceipt(t *testing.T, checks []AuditSubcheck, key, status string) A
 	}
 	return found[0]
 }
+
+// TestBlankFormDatePlaceholderIsDefect 用途 验证表三日期栏只有“年 月 日”占位时直接判未填写。
+func TestBlankFormDatePlaceholderIsDefect(t *testing.T) {
+	doc := auditFixture(form, "合成备案表.doc", "系统名称：合成业务系统",
+		"表三定级对象定级情况", "定级时间： 年 月 日", "填表日期： 年 月 日")
+	check := formDateSubcheck(doc)
+	if check.Status != "issue_found" || !strings.Contains(check.Message, "未填写") {
+		t.Fatalf("空白日期占位应判缺项，实际 %+v", check)
+	}
+}

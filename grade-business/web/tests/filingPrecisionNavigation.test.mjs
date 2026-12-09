@@ -29,7 +29,7 @@ test('Word 网格按合并单元格坐标定位，错段再按归一原句定位
   assert.equal(wordLayoutGridCell(rows, 2, 3), second)
   assert.equal(wordLayoutGridCell(rows, 2, 4), undefined)
   assert.equal(wordLayoutParagraphIndex({ fileName: '报告.docx', sections: [] }, 10,
-    ['相邻段落', '合成 CATI　系统，已上线'], { quote: '合成CATI系统, 已上线', anchorIndexes: [0], recoverOffset: true }), 1)
+    ['相邻段落', '民意 CATI　系统，已上线'], { quote: '民意CATI系统, 已上线', anchorIndexes: [0], recoverOffset: true }), 1)
 })
 
 test('内嵌拓扑图接受连续及空白分隔的原件段号，PDF 同页不同 BBox 不互换', () => {

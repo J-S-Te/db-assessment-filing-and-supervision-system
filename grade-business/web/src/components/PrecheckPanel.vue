@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { Check, CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import { filingAuditScopeLabels, filingRuleExecutionLabels as ruleExecutionLabels } from '../lib/domain'
+import { canReuseCompletedAudit } from '../lib/filingReviewExport'
 import { filingReviewRuleId, issueReviewCitations } from '../lib/filingReviewEvidence'
 import { precheckGapReview } from '../lib/precheckFocus'
 import type { FilingAuditIssue, FilingRuleEvidence, Precheck, PrecheckTraceStage } from '../lib/domain'
@@ -22,6 +23,7 @@ const latest = shallowRef<Precheck>()
 const loading = ref(false)
 type PrecheckStartMode = 'regular' | 'fresh' | 'visual'
 const starting = ref<PrecheckStartMode>()
+const reuseNotice = ref('')
 const authorizeTargetImages = ref(false)
 const pendingStart = ref<boolean>()
 const cancelling = ref(false)
@@ -229,6 +231,15 @@ async function submit(endpoint: string, mode: PrecheckStartMode, body?: object) 
  */
 function start(fromScratch = false) {
   if (startDisabled.value) return
+  reuseNotice.value = ''
+  if (!fromScratch && latest.value?.status === 'succeeded' &&
+    canReuseCompletedAudit(latest.value.stale, latest.value.coverage)) {
+    const incomplete = latest.value.coverage?.status !== 'complete' || latest.value.coverage.quality?.status !== 'complete'
+    reuseNotice.value = incomplete
+      ? '材料与规则未变化，已复用上次审核结果；覆盖或质量不完整，建议从头重审。'
+      : '材料与规则未变化，已复用上次完整审核结果；如需重新生成，请点“从头重新预审”。'
+    return
+  }
   authorizeTargetImages.value = false
   pendingStart.value = fromScratch
 }
@@ -356,6 +367,7 @@ onBeforeUnmount(() => {
       <p v-else-if="starting" class="hint-row" role="status">
         {{ starting === 'visual' ? '正在提交此处图像复核…' : '正在提交预审…' }}
       </p>
+      <p v-if="reuseNotice" class="hint-row" role="status">{{ reuseNotice }}</p>
       <p v-else-if="!latest && !failure" class="hint-row">提交后可先查看预审首版，审核完成后本页自动更新。</p>
       <template v-else-if="latest && (!failure || retryingRead)">
         <p v-if="latest.status === 'cancelled'" class="hint-row" role="status">本次预审已结束，可重新发起。</p>

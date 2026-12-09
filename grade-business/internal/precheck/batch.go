@@ -3,6 +3,7 @@ package precheck
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -30,7 +31,9 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 			docs[i].LocalTopologyText = nil
 		}
 		checks, err := s.assessor.Assess(modelContext, docs, unit)
-		return filingaudit.BatchResult{Checks: checks}, err, nil
+		result := filingaudit.BatchResult{Checks: checks}
+		s.attachSemanticQuality(modelContext, &result, docs)
+		return result, err, nil
 	}
 	docs = includeUnreadableMaterials(docs, materials)
 	// 长文案例的终审耗时接近单件之和：按每份材料三个请求估算并整批留两分钟余量，
@@ -63,6 +66,7 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 			modelContext = filingaudit.WithPriorSummaryDuration(modelContext, run.summaryElapsed)
 			modelContext = filingaudit.WithSummaryOutputResumeJob(modelContext, run.job)
 			result, err = run.assessAuditSnapshot(modelContext, resumable, docs, materials, unit, recordProgress)
+			s.attachSemanticQuality(modelContext, &result, docs)
 		}
 		if run.err != nil {
 			if errors.Is(run.err, context.DeadlineExceeded) &&
@@ -77,6 +81,7 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 		return result, err, progressErr
 	}
 	result, err := model.AssessBatch(modelContext, docs, unit, recordProgress)
+	s.attachSemanticQuality(modelContext, &result, docs)
 	return result, err, progressErr
 }
 
@@ -108,4 +113,28 @@ func includeUnreadableMaterials(docs []filingaudit.Document, materials []Materia
 		}
 	}
 	return docs
+}
+
+// attachSemanticQuality 用途 在合规批次结果上附加独立的语义质量审核。
+// 参数 ctx、result、docs 为调用上下文、待补结果的批次和本批原件。
+// 返回值 无；质量审核失败不改变合规审核结论。
+func (s *Service) attachSemanticQuality(ctx context.Context, result *filingaudit.BatchResult, docs []filingaudit.Document) {
+	quality, ok := s.assessor.(interface {
+		ReviewQuality(context.Context, []filingaudit.Document) (filingaudit.QualityReview, error)
+	})
+	if !ok {
+		return
+	}
+	qualityCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	defer cancel()
+	review, err := quality.ReviewQuality(qualityCtx, docs)
+	if err != nil {
+		slog.Warn("语义质量审核未完成", "err", err)
+		result.Quality = &filingaudit.QualityReview{Status: "partial"}
+		return
+	}
+	if review.Status == "" || review.Status == "disabled" {
+		return
+	}
+	result.Quality = &review
 }

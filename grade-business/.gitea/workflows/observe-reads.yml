@@ -1,0 +1,53 @@
+name: Enable observe source reads
+on:
+  push:
+    branches: [ops/enable-observe-reads]
+jobs:
+  configure:
+    runs-on: ubuntu-vm
+    steps:
+      - name: Configure and restart
+        shell: bash
+        run: |
+          set -euo pipefail
+          cfg=/opt/grade-business/config/filing-audit.deepseek.local.json
+          if ! sudo -n test -f "$cfg"; then
+            echo "配置文件不存在: $cfg" >&2
+            sudo -n ls -la /opt/grade-business/config >&2 || true
+            exit 1
+          fi
+          backup="${cfg}.bak.$(date +%Y%m%d%H%M%S)"
+          sudo -n cp -a "$cfg" "$backup"
+          rollback() {
+            sudo -n cp -a "$backup" "$cfg"
+            sudo -n systemctl restart grade-business.service || true
+          }
+          trap rollback ERR
+          sudo -n python3 - "$cfg" <<'PY'
+          import json
+          import sys
+          path = sys.argv[1]
+          with open(path, encoding="utf-8") as handle:
+              config = json.load(handle)
+          config["observe_source_reads"] = True
+          with open(path, "w", encoding="utf-8") as handle:
+              json.dump(config, handle, ensure_ascii=False, indent=2)
+              handle.write("\n")
+          with open(path, encoding="utf-8") as handle:
+              check = json.load(handle)
+          if check.get("observe_source_reads") is not True:
+              raise SystemExit("observe_source_reads 未生效")
+          print("observe_source_reads=true")
+          PY
+          sudo -n systemctl restart grade-business.service
+          trap - ERR
+          for _ in $(seq 1 30); do
+            if curl -fsS --max-time 3 http://192.168.3.38:18444/readyz >/dev/null; then
+              echo "部署探针 READY"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "健康检查超时" >&2
+          rollback
+          exit 1

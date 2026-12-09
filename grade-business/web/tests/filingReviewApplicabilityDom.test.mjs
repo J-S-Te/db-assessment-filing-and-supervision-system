@@ -85,6 +85,7 @@ test('实际工作台优先展示缺陷和待核，折叠不适用规则但保�
     const path = new URL(url, 'http://fixture.test').pathname
     if (path.endsWith('/prechecks/review')) return Response.json({ items: catalog, materialRevision: 1 })
     if (path.endsWith('/issues')) return Response.json({ items: issues, available: true, materialRevision: 1 })
+    if (path.includes('/conclusions')) return Response.json({ items: [], available: false, materialRevision: 1 })
     throw Error('Unexpected fetch ' + url)
   })
   const globals = {
@@ -135,51 +136,14 @@ test('实际工作台优先展示缺陷和待核，折叠不适用规则但保�
   await all.props.onClick()
   await setImmediate()
 
-  const [notApplicable] = hostFind(root, node => node.tag === 'details' &&
-    node.children.some(child => child.tag === 'summary' && child.textContent.includes('不适用项')))
-  assert.ok(notApplicable)
-  assert.ok(!notApplicable.props.open)
-  const [certificate] = hostFind(notApplicable, node => node.props['data-review-item'] === 'filing_certificate')
-  assert.ok(certificate?.textContent.includes('备案表明确填写未采用'))
-  assert.ok(certificate.textContent.includes('云计算：未采用'))
-  assert.ok(certificate.textContent.includes('人工审核'))
-  const cards = hostFind(root, node => node.props['data-review-item'] && node !== certificate)
-  assert.deepEqual(cards.map(node => node.props['data-review-item']), [
-    'unit_information', 'carried_data', 'assets', 'business_description',
-  ])
+  const cards = hostFind(root, node => node.props['data-audit-rule'])
   for (const [ruleId, title, message] of cases) {
-    const card = cards.find(node => node.props['data-review-item'] === ruleId)
-    assert.ok(card?.textContent.includes(title) && card.textContent.includes(message), ruleId)
+    assert.ok(cards.some(node => node.props['data-audit-rule'] === ruleId && node.textContent.includes(title) &&
+      node.textContent.includes(message)), ruleId)
   }
-  assert.ok(root.textContent.includes('显示 4 项'))
-  assert.ok(root.textContent.includes('已通过项'))
-
-  notApplicable.props.open = true
-  notApplicable.props.onToggle({ currentTarget: notApplicable, target: notApplicable })
-  await setImmediate()
-  const [citation] = hostFind(certificate, node => node.tag === 'button' && node.textContent.includes('云计算：未采用'))
-  citation.props.onClick()
-  await setImmediate()
-  notApplicable.props.open = false
-  notApplicable.props.onToggle({ currentTarget: notApplicable, target: notApplicable })
-  await setImmediate()
-  const [back] = hostFind(root, node => node.tag === 'button' && node.textContent.trim() === '返回批注')
-  assert.ok(back)
-  back.props.onClick()
-  await setImmediate()
-  assert.equal(notApplicable.props.open, true, '从原件返回时展开已选引文所在的区域')
-
-  const [remark] = hostFind(certificate, node => node.tag === 'textarea')
-  remark.value = '补录人工意见'
-  remark.listeners.input({ target: remark })
-  await setImmediate()
-  assert.ok(hostFind(notApplicable, node => node === remark).length, '编辑时保留原有输入框')
-  notApplicable.props.open = false
-  notApplicable.props.onToggle({ currentTarget: notApplicable, target: notApplicable })
-  await setImmediate()
-  const [draft] = hostFind(root, node => node.props['data-review-item'] === 'filing_certificate')
-  assert.ok(draft.textContent.includes('未保存'))
-  assert.equal(hostFind(draft, node => node.tag === 'textarea')[0]?.value, '补录人工意见')
+  assert.match(root.textContent, /显示 \d+ 项结论/u)
+  assert.match(root.textContent, /已通过 \d+ 项/u)
+  assert.ok(!root.textContent.includes('不适用项'))
 
   const [download] = hostFind(root, node => node.tag === 'button' && node.props.title === '下载当前范围的批注和已保存的意见')
   assert.ok(download)

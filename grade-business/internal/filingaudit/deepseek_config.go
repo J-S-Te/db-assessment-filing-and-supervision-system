@@ -22,6 +22,7 @@ type DeepSeekConfig struct {
 	Model                             string         `json:"model"`
 	ReasoningEffort                   string         `json:"reasoning_effort"`
 	DocumentReasoningEffort           string         `json:"document_reasoning_effort"`
+	SummaryReasoningEffort            string         `json:"summary_reasoning_effort,omitempty"`
 	IncludeImages                     bool           `json:"include_images"` // 历史配置兼容，视觉只读取明确批准的区域。
 	VisionRegions                     []VisionRegion `json:"vision_regions,omitempty"`
 	TimeoutSeconds                    int            `json:"timeout_seconds"`
@@ -42,6 +43,8 @@ type DeepSeekConfig struct {
 	SemanticSectionBundles            bool           `json:"semantic_section_bundles,omitempty"`
 	PruneLocalRules                   bool           `json:"prune_local_rules,omitempty"`
 	ObjectScopedSources               bool           `json:"object_scoped_sources,omitempty"`
+	ObserveSourceReads                bool           `json:"observe_source_reads,omitempty"`
+	SemanticQuality                   bool           `json:"semantic_quality,omitempty"`
 	RequireTerminalObligationReceipts bool           `json:"require_terminal_obligation_receipts,omitempty"`
 	GlobalModelConcurrency            int            `json:"global_model_concurrency,omitempty"`
 	CaseModelConcurrency              int            `json:"case_model_concurrency,omitempty"`
@@ -202,8 +205,10 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	if config.DocumentReasoningEffort == "" {
 		config.DocumentReasoningEffort = config.ReasoningEffort
 	}
-	if !validReasoningEffort(config.ReasoningEffort) || !validReasoningEffort(config.DocumentReasoningEffort) {
-		return config, errors.New("DeepSeek reasoning_effort 和 document_reasoning_effort 只接受 none、low、high 或 max")
+	config.SummaryReasoningEffort = strings.ToLower(strings.TrimSpace(config.SummaryReasoningEffort))
+	if !validReasoningEffort(config.ReasoningEffort) || !validReasoningEffort(config.DocumentReasoningEffort) ||
+		config.SummaryReasoningEffort != "" && !validReasoningEffort(config.SummaryReasoningEffort) {
+		return config, errors.New("DeepSeek reasoning_effort、document_reasoning_effort 和 summary_reasoning_effort 只接受 none、low、high 或 max")
 	}
 	if config.TimeoutSeconds < 5 || config.TimeoutSeconds > 900 || config.MaxTokens < 2048 ||
 		config.MaxTokens > 393216 {

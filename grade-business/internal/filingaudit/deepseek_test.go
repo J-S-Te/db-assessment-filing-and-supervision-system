@@ -207,3 +207,16 @@ func TestDeepSeekConfigPath(t *testing.T) {
 		t.Fatal("LoadDeepSeek 接受了包含 .. 的配置路径")
 	}
 }
+
+// TestSummaryReasoningOverride 用途 验证终审思考档位可按部署配置降低而不改变其他阶段。
+func TestSummaryReasoningOverride(t *testing.T) {
+	config, err := readDeepSeekConfig(strings.NewReader(
+		`{"reasoning_effort":"max","document_reasoning_effort":"high","summary_reasoning_effort":"low"}`))
+	if err != nil || config.SummaryReasoningEffort != "low" {
+		t.Fatalf("终审档位应保留 low：%+v，%v", config.DeepSeekConfig, err)
+	}
+	model := newDeepSeek(config.DeepSeekConfig, "fixture-key")
+	if got := model.reasoningForRules(SummarizingReview, []Rule{{ID: "protection_level"}}); got != "low" {
+		t.Fatalf("终审应使用 low，实际 %s", got)
+	}
+}

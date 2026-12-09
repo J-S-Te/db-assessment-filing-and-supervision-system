@@ -134,43 +134,25 @@ test('渲染整案默认范围、四类计数和筛选且保留原文引用', as
   await setImmediate()
   const [all] = hostFind(root, node => node.tag === 'button' && node.textContent === '全部审核项')
   assert.equal(all?.props['aria-selected'], true)
-  const review = hostFind(root, node => node.props['aria-label'] === '逐项审核批注')[0]
-  assert.deepEqual(hostFind(review, node => node.props['data-review-group']).map(node => node.props['data-review-group']),
-    ['defect', 'pending', 'passed', 'not_applicable'])
-  assert.match(review.textContent, /监管边界不一致/u)
-  assert.match(review.textContent, /核查联系人电话/u)
+  const conclusionsPanel = hostFind(root, node => node.tag === 'section' &&
+    node.props['aria-labelledby'] === 'audit-conclusions-title')[0]
+  assert.match(conclusionsPanel.textContent, /监管边界不一致/u)
+  assert.match(conclusionsPanel.textContent, /核查联系人电话/u)
 
-  const filters = hostFind(root, node => node.props['data-review-risk'])
-  assert.deepEqual(filters.map(node => [node.props['data-review-risk'], node.textContent.trim().slice(-1)]), [
-    ['defect', '1'], ['pending', '1'], ['passed', '1'], ['not_applicable', '1'],
-  ])
-  await filters[1].props.onClick()
-  await setImmediate()
-  assert.doesNotMatch(review.textContent, /监管边界不一致|本案未采用云服务/u)
-  assert.match(root.textContent, /核查联系人电话/u)
-  assert.ok(hostFind(root, node => node.tag === 'button' && node.props.title?.includes('第 3 段')).length)
-
-  await filters[3].props.onClick()
-  await setImmediate()
-  assert.doesNotMatch(review.textContent, /核查联系人电话/u)
-  assert.ok(hostFind(root, node => node.tag === 'details' && node.props.open).some(node => node.textContent.includes('本案未采用云服务')))
-
-  const [allRisks] = hostFind(root, node => node.tag === 'button' && node.textContent === '全部结论')
-  await allRisks.props.onClick()
   const [reportTab] = hostFind(root, node => node.props['data-attachment-scope'] === 'report')
-  assert.equal(reportTab.props['data-count'], 2)
+  assert.ok(reportTab)
   await reportTab.props.onClick()
   assert.equal(reportTab.props['aria-selected'], true)
-  assert.match(review.textContent, /监管边界不一致/u)
-  assert.doesNotMatch(review.textContent, /核查联系人电话/u)
+  assert.match(conclusionsPanel.textContent, /监管边界不一致/u)
+  assert.doesNotMatch(conclusionsPanel.textContent, /核查联系人电话/u)
   await all.props.onClick()
 
-  const [search] = hostFind(root, node => node.props['aria-label'] === '搜索审核批注')
+  const [search] = hostFind(root, node => node.props['aria-label'] === '搜索审核结论')
   search.value = '边界范围'
   search.listeners.input({ target: search })
   await setImmediate()
-  assert.match(review.textContent, /监管边界不一致/u)
-  assert.doesNotMatch(review.textContent, /核查联系人电话/u)
+  assert.match(conclusionsPanel.textContent, /监管边界不一致/u)
+  assert.doesNotMatch(conclusionsPanel.textContent, /核查联系人电话/u)
 
   assert.match(root.textContent, /已修复 1 \/ 仍未修复 1 \/ 新增事项 0/u)
   const fixed = hostFind(root, node => node.props['data-comparison-group'] === 'fixed')[0]

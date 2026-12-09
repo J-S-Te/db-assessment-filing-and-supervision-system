@@ -130,7 +130,7 @@
 .regulator-shell .v2-content {
   position: relative;
   isolation: isolate;
-  min-height: calc(100dvh - var(--topbar-h) - 10px);
+  min-height: 0;
   padding: clamp(18px, 2.4vw, 36px);
   background:
     repeating-linear-gradient(0deg, #4d76930a 0 1px, transparent 1px 33px),

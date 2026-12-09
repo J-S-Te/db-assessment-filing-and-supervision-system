@@ -13,11 +13,9 @@ import (
 func TestPasswordStorageSHA256(t *testing.T) {
 	const password = "fixture-password-Sha256"
 	const expected = "e064bca775e917f7dcbfec29e9d4395ca40b124712489dff469a7536b34af506"
-	if passwordIterations == 600_000 {
-		digest, err := derive(password, []byte("0123456789abcdef"))
-		if err != nil || hex.EncodeToString(digest) != expected {
-			t.Fatal("口令派生与 PBKDF2-HMAC-SHA-256 测试向量不一致")
-		}
+	digest, err := derive(password, []byte("0123456789abcdef"))
+	if err != nil || hex.EncodeToString(digest) != expected {
+		t.Fatal("口令派生与 PBKDF2-HMAC-SHA-256 测试向量不一致")
 	}
 	firstSalt, firstHash, err := newPassword(password)
 	if err != nil {

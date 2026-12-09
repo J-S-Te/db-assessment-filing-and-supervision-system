@@ -134,8 +134,9 @@ func cloudDeploymentName(raw string) string {
 		return "私有云"
 	case "混合", "混合云":
 		return "混合云"
-	case "政务云":
-		return "政务云"
+	case "政务", "政务云":
+		// 政务云是第三方公有云的一种部署形态，不能和“公有云”判成两种互斥模式。
+		return "公有云"
 	}
 	return ""
 }

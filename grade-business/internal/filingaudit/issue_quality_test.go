@@ -100,3 +100,15 @@ func TestDropDuplicateCoverageIssues(t *testing.T) {
 		}
 	}
 }
+
+// TestPassSummaryLineNotPublishedAsIssue 用途 验证已核对字段的通过说明不会被发布成规则问题。
+func TestPassSummaryLineNotPublishedAsIssue(t *testing.T) {
+	checks := []Result{{RuleID: "protection_level", Status: "manual",
+		Message: "已从本对象的实际原文核对字段\n请核对报告的业务信息等级"}}
+	issues := AuditIssues(checks, nil)
+	for _, issue := range issues {
+		if strings.Contains(issue.Message, "已从本对象的实际原文核对字段") {
+			t.Fatalf("通过说明不应发布为问题：%+v", issue)
+		}
+	}
+}

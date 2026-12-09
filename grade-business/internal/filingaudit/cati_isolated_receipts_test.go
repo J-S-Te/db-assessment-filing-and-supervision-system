@@ -108,8 +108,8 @@ func TestPreparedClassificationUsesSignedReportDate(t *testing.T) {
 // 返回值 无。
 func TestReviewUnboundCreditChecksum(t *testing.T) {
 	for _, test := range []struct{ code, status, message string }{
-		{"91350100T0XYNTHA1X", "checked", "18位信用代码编码规则校验通过（未绑定名录库）"},
-		{"91350100T0XYNTHA1Y", "issue_found", "校验位"},
+		{"91350100M000100Y43", "checked", "18位信用代码编码规则校验通过（未绑定名录库）"},
+		{"91350100M000100Y44", "issue_found", "校验位"},
 	} {
 		doc := identityWordFixture(t, [][]string{{"02", "统一社会信用代码", test.code}}, "合成系统")
 		result := planIdentitySubchecks([]Document{doc}, Unit{DirectoryUnbound: true})

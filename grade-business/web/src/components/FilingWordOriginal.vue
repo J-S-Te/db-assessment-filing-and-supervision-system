@@ -66,7 +66,8 @@ async function read() {
     convertedLegacy = legacy
     documentHTML.value = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
       <meta http-equiv="Content-Security-Policy" content="${policy}">
-      <style>body{margin:0;background:#e9f0f8}.docx-wrapper{min-width:max-content}
+      <style>html{overscroll-behavior-y:contain}
+      body{margin:0;background:#e9f0f8}.docx-wrapper{min-width:max-content}
       [data-word-layout-citation]{outline:3px solid #b42318;outline-offset:-2px}
       p[data-word-layout-citation]:not(td p,th p){background-color:#ffe9e7!important}
       [data-word-layout-citation]{animation:word-citation-pulse 1.45s ease-out}
