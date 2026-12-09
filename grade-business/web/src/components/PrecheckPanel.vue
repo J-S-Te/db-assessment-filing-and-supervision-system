@@ -24,6 +24,8 @@ const loading = ref(false)
 type PrecheckStartMode = 'regular' | 'fresh' | 'visual'
 const starting = ref<PrecheckStartMode>()
 const reuseNotice = ref('')
+// 暂时关闭节点明细和调用正文入口，保留后端与组件实现。
+const reviewInternalsEnabled = false
 const authorizeTargetImages = ref(false)
 const pendingStart = ref<boolean>()
 const cancelling = ref(false)
@@ -412,8 +414,9 @@ onBeforeUnmount(() => {
             <li v-for="node in flowNodes" :key="node.stage" class="precheck-flow-step"
               :data-stage="node.stage" :data-state="node.status" :aria-current="node.status === 'current' ? 'step' : undefined">
               <button type="button" class="precheck-flow-trigger" :aria-controls="flowDetailId"
-                :aria-expanded="selectedFlowNode?.stage === node.stage" :title="node.reason"
-                @click="selectedFlowStage = selectedFlowStage === node.stage ? undefined : node.stage">
+                :aria-expanded="reviewInternalsEnabled && selectedFlowNode?.stage === node.stage" :title="node.reason"
+                :disabled="!reviewInternalsEnabled"
+                @click="reviewInternalsEnabled && (selectedFlowStage = selectedFlowStage === node.stage ? undefined : node.stage)">
                 <span class="precheck-flow-time">
                   {{ node.status === 'skipped' ? '0.0 秒' : node.duration !== undefined ? formatPrecheckDuration(node.duration)
                     : node.status === 'pending' ? '未开始' : node.status === 'current' ? '计时中' : '—' }}
@@ -431,7 +434,7 @@ onBeforeUnmount(() => {
               </button>
             </li>
           </ol>
-          <div v-if="flowNodes.length" :id="flowDetailId" :hidden="!selectedFlowNode">
+          <div v-if="reviewInternalsEnabled && flowNodes.length" :id="flowDetailId" :hidden="!selectedFlowNode">
             <p v-if="selectedFlowNode?.status === 'skipped'" class="precheck-stage-detail">
               {{ selectedFlowNode.reason || '该阶段已跳过。' }}
             </p>

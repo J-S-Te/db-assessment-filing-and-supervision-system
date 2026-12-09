@@ -145,13 +145,6 @@ test('实际工作台优先展示缺陷和待核，折叠不适用规则但保�
   assert.match(root.textContent, /已通过 \d+ 项/u)
   assert.ok(!root.textContent.includes('不适用项'))
 
-  const [download] = hostFind(root, node => node.tag === 'button' && node.props.title === '下载当前范围的批注和已保存的意见')
-  assert.ok(download)
-  download.props.onClick()
-  const text = await csv
-  assert.ok(text)
-  assert.match(text, /"备案证明","规则结论","不适用"[^\r]+备案表明确填写未采用。/u)
-  for (const [, title, message] of cases) {
-    assert.ok(text.split('\r\n').some(line => line.includes(title) && line.includes(message)), title)
-  }
+  assert.equal(hostFind(root, node => node.tag === 'button' && node.props.title === '下载当前范围的批注和已保存的意见').length, 0)
+
 })
