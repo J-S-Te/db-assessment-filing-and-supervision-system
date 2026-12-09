@@ -150,6 +150,8 @@ const conclusionReviewLabels = { confirmed: '确认缺陷', dismissed: '不采�
 const conclusionChangeLabels = { new: '新增', changed: '已变化', existing: '仍存在', fixed: '已修复' } as const
 const conclusionKinds = ['defect', 'pending', 'attention', 'conflict'] as const
 const qualityIncomplete = computed(() => props.coverage?.quality?.status === 'partial')
+// 暂时关闭材料审阅导出，保留实现以便后续恢复。
+const reviewExportsEnabled = false
 const batchPendingSaving = ref(false)
 const batchPendingFailure = ref('')
 const batchPendingFindings = computed(() => visibleConclusionGroups.value.flatMap(group =>
@@ -1079,15 +1081,15 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="review-toolbar-actions">
-            <button type="button" class="button neutral small" :disabled="!canDownload"
+            <button v-if="reviewExportsEnabled" type="button" class="button neutral small" :disabled="!canDownload"
               title="下载当前范围的批注和已保存的意见" @click="downloadComments">
               <Download :size="15" aria-hidden="true" />下载批注
             </button>
-            <button type="button" class="button neutral small" :disabled="!canDownload"
+            <button v-if="reviewExportsEnabled" type="button" class="button neutral small" :disabled="!canDownload"
               title="按统一结论下载一行一个事项" @click="downloadConclusions">
               <Download :size="15" aria-hidden="true" />下载结论清单
             </button>
-            <button type="button" class="button neutral small" :disabled="!Object.keys(conclusionReviews).length"
+            <button v-if="reviewExportsEnabled" type="button" class="button neutral small" :disabled="!Object.keys(conclusionReviews).length"
               title="仅导出人工确认的结论作为绝对召回基准" @click="downloadBenchmarkLabels">
               <Download :size="15" aria-hidden="true" />下载基准标注
             </button>

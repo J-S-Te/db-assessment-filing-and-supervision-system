@@ -135,12 +135,6 @@ test('实际工作台组件按 CSV 渲染四类待核和缺陷，隐藏无事项
   }
   assert.match(root.textContent, /显示 \d+ 项结论/u)
   assert.match(root.textContent, /已通过 \d+ 项/u)
-  const [download] = hostFind(root, node => node.tag === 'button' && node.props.title === '下载当前范围的批注和已保存的意见')
-  assert.ok(download)
-  download.props.onClick()
-  const text = await csv
-  assert.ok(text)
-  for (const [, title, message] of cases) {
-    assert.ok(text.split('\r\n').some(line => line.includes(title) && line.includes(message)), title)
-  }
+  assert.equal(hostFind(root, node => node.tag === 'button' && node.props.title === '下载当前范围的批注和已保存的意见').length, 0)
+
 })
