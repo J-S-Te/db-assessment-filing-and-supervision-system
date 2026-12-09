@@ -270,3 +270,11 @@ func TestDeepSeekUsageResponseTimeout(t *testing.T) {
 		t.Fatalf("读响应超时应有独立原因、HTTP 状态和耗时：%+v, %v", got, err)
 	}
 }
+
+// TestModelCallTracePreservesQualityKind 用途 验证质量调用可在流程详情中单独识别。
+func TestModelCallTracePreservesQualityKind(t *testing.T) {
+	trace := modelCallTrace(withUsageCallKind(t.Context(), "quality"), nil, "deepseek", time.Now())
+	if trace.CallKind != "quality" {
+		t.Fatalf("质量调用类型丢失：%+v", trace)
+	}
+}

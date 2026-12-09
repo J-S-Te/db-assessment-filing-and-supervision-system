@@ -40,6 +40,7 @@ type StageDetailItem struct {
 type StageDetailRequest struct {
 	ID                   string                           `json:"id"`
 	Stage                string                           `json:"stage"`
+	Kind                 string                           `json:"kind,omitempty"`
 	RuleIDs              []string                         `json:"ruleIds,omitempty"`
 	Outcome              string                           `json:"outcome"`
 	Validation           string                           `json:"validation,omitempty"`
@@ -152,6 +153,7 @@ func (s *Service) stageCalls(ctx context.Context, filing, jobID, stage string) (
 			return nil, err
 		}
 		call.RecoveredFromContent = trace.RestoreSemanticContent(savedContent)
+		call.Kind = trace.CallKind
 		call.ID = trace.CallID
 		if call.ID == "" {
 			call.ID = "request-" + strconv.Itoa(len(calls)+1)

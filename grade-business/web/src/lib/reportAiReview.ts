@@ -1,6 +1,5 @@
 export type ReviewPriority = 'P0' | 'P1' | 'P2'
 export type Decision = 'CONFIRMED' | 'DISMISSED' | 'NEEDS_CHECK'
-export type ReviewVerdict = 'PENDING' | 'CONFIRMED' | 'DISMISSED'
 export interface HumanDecision {
   decision: Decision
   comment: string
@@ -43,31 +42,9 @@ export const decisionLabels: Record<Decision, string> = {
   NEEDS_CHECK: '待核实',
 }
 
-export const verdictLabels: Record<ReviewVerdict, string> = {
-  PENDING: '待复核',
-  CONFIRMED: '不通过',
-  DISMISSED: '通过',
-}
-
-/** 区分人工尚未复核与已明确判定（不通过 / 通过），避免待复核项与已确认项混淆。 */
-export function reviewVerdict(issue: Pick<Issue, 'human_decision'>): ReviewVerdict {
-  if (issue.human_decision?.decision === 'CONFIRMED') return 'CONFIRMED'
-  if (issue.human_decision?.decision === 'DISMISSED') return 'DISMISSED'
-  return 'PENDING'
-}
-
-/** 统计当前批次复核三态数量与已复核总数。 */
-export function reviewSummary(items: readonly Pick<Issue, 'human_decision'>[]) {
-  let pending = 0
-  let confirmed = 0
-  let dismissed = 0
-  for (const item of items) {
-    const verdict = reviewVerdict(item)
-    if (verdict === 'CONFIRMED') confirmed += 1
-    else if (verdict === 'DISMISSED') dismissed += 1
-    else pending += 1
-  }
-  return { total: items.length, pending, confirmed, dismissed, reviewed: confirmed + dismissed }
+/** 将未复核的问题默认显示为不通过，通过需要已有人工判定。 */
+export function displayedDecision(issue: Pick<Issue, 'human_decision'>): Exclude<Decision, 'NEEDS_CHECK'> {
+  return issue.human_decision?.decision === 'DISMISSED' ? 'DISMISSED' : 'CONFIRMED'
 }
 export const runLabels: Record<string, string> = {
   QUEUED: '排队中', PARSING: '解析中', REVIEWING: '审核中', VALIDATING: '结果校验中',
@@ -230,68 +207,17 @@ export interface RunCapabilities {
 export interface ReviewJob {
   id: string
   reportId: string
-  requestedBy?: string
   attachmentId: string
-  fileName?: string
   sourceSha256: string
   pages: string
   mode: ReviewMode
   status: string
-  cancelRequested?: boolean
-  stale?: boolean
   failureCode?: string
-  createdAt?: string
-  startedAt?: string
-  finishedAt?: string
 }
 
 export interface ReviewJobPage {
   items: ReviewJob[]
   materialRevision: number
-  hasMore?: boolean
-}
-
-export interface UploadedReportSummary {
-  id: string
-  kind: string
-  fileName: string
-  size: number
-  uploadedAt: string
-  latestRunStatus?: string
-  latestRunAt?: string
-}
-
-const activeStatuses = new Set(['QUEUED', 'PARSING', 'REVIEWING', 'VALIDATING'])
-
-/** 判断任务是否仍处于排队或执行中。 */
-export function isActiveJobStatus(status?: string) {
-  return Boolean(status && activeStatuses.has(status))
-}
-
-/** 仅允许任务发起人或系统管理员取消运行中的任务。 */
-export function canCancelJob(
-  job: Pick<ReviewJob, 'status' | 'requestedBy' | 'cancelRequested'> | null | undefined,
-  actor: { id?: string; roleCode?: string } | null | undefined,
-) {
-  if (!job || !actor || !isActiveJobStatus(job.status) || job.cancelRequested) return false
-  return actor.roleCode === 'ROLE_SYS_ADMIN' || Boolean(job.requestedBy && actor.id === job.requestedBy)
-}
-
-/** 生成用于批次下拉框的简明中文标签（时间 · 模式 · 状态）。 */
-export function formatBatchLabel(job: Pick<ReviewJob, 'createdAt' | 'mode' | 'status' | 'cancelRequested'>) {
-  const parts: string[] = []
-  if (job.createdAt) {
-    const date = new Date(job.createdAt)
-    if (Number.isFinite(date.valueOf())) {
-      parts.push(date.toLocaleString('zh-CN', {
-        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-        hour12: false, timeZone: 'Asia/Shanghai',
-      }))
-    }
-  }
-  parts.push(reviewModeLabels[job.mode] ?? job.mode)
-  parts.push(job.cancelRequested && isActiveJobStatus(job.status) ? '取消中' : (runLabels[job.status] ?? job.status))
-  return parts.join(' · ')
 }
 
 /** 为当前材料和运行配置构造任务请求，调用方在同一请求重试时复用幂等键。 */

@@ -15,6 +15,8 @@ type AuditSubcheck struct {
 	Status             string     `json:"status"`
 	Message            string     `json:"message,omitempty"`
 	Evidence           []Evidence `json:"evidence,omitempty"`
+	RequiredRead       []string   `json:"requiredRead,omitempty"`
+	ReadMode           string     `json:"readMode,omitempty"`
 	target             Evidence
 	finding            reviewFinding
 	partial            bool
@@ -51,7 +53,46 @@ func PlanAuditSubchecks(docs []Document, unit Unit) []AuditSubcheck {
 	plan = append(plan, planRuleCheckpoints("object_number", input)...)
 	plan = append(plan, planCheckpointFamily("filing_detail", input)...)
 	plan = append(plan, planCheckpointFamily("filing_branch", input)...)
-	return append(plan, planCheckpointFamily("filing_table", input)...)
+	plan = append(plan, planCheckpointFamily("filing_table", input)...)
+	attachRequiredReads(plan)
+	return plan
+}
+
+// attachRequiredReads 用途 为每个子项登记该子项自身可定位的必读原件范围。
+// 参数 plan 为本批计划。
+// 返回值 无；仅使用子项目标或已有证据，不推断未提供的来源。
+func attachRequiredReads(plan []AuditSubcheck) {
+	for index := range plan {
+		plan[index].ReadMode = "local"
+		if len(plan[index].RequiredRead) != 0 {
+			continue
+		}
+		var refs []Evidence
+		if plan[index].target.AttachmentID != "" || plan[index].target.Location != "" {
+			refs = append(refs, plan[index].target)
+		}
+		for _, ref := range plan[index].Evidence {
+			if ref.AttachmentID != "" || ref.Location != "" {
+				refs = append(refs, ref)
+			}
+		}
+		seen := make(map[string]bool, len(refs))
+		for _, ref := range refs {
+			if strings.TrimSpace(ref.Location) == "" {
+				continue
+			}
+			file := strings.TrimSpace(ref.FileName)
+			if file == "" {
+				file = ref.AttachmentID
+			}
+			key := sourceReadKey(file, ref.Location)
+			if key == "\x1f\x1f" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			plan[index].RequiredRead = append(plan[index].RequiredRead, key)
+		}
+	}
 }
 
 // formDateSubcheck 用途 独立核验同一备案表的定级时间和填表日期。

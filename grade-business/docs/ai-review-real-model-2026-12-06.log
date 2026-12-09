@@ -1,0 +1,6 @@
+# 真实 DeepSeek 连通性验证
+生成时间: 2026-12-06 23:10 CST
+模型: deepseek-flash（本地 config/filing-audit.deepseek.local.json）
+请求: 最小 system+user 消息，max_tokens=16
+结果: HTTP 200, finish=stop, 延迟 126.5 ms, 输出 "好的"
+说明: 仅在用户授权后执行一次；key 未写入日志/代码；响应 usage 为 0/0/0（供应商未返回用量）。

@@ -34,9 +34,9 @@ func TestLocallyDetermined(t *testing.T) {
 // 参数 t 为单元测试上下文。
 // 返回值 无。
 func TestPruneCandidatesLocalRule(t *testing.T) {
-	doc := auditFixture(form, "备案表.doc", "单位名称：某市统计局", "统一社会信用代码：91330000000000000A",
+	doc := auditFixture(form, "备案表.doc", "单位名称：台州市统计局", "统一社会信用代码：91330000000000000A",
 		"行政区划代码：0576")
-	unit := Unit{Name: "某市统计局", Code: "91330000000000000B"}
+	unit := Unit{Name: "台州市统计局", Code: "91330000000000000B"}
 	candidates := PruneCandidates([]Document{doc}, unit, time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC))
 	if len(candidates) != 1 || candidates[0].RuleID != UnitInformationRuleID {
 		t.Fatalf("单位信息应进入剪枝候选：%+v", candidates)
@@ -50,8 +50,8 @@ func TestPruneCandidatesLocalRule(t *testing.T) {
 // 参数 t 为单元测试上下文。
 // 返回值 无。
 func TestPruneCandidatesSkipsCrossMaterialRules(t *testing.T) {
-	doc := auditFixture(form, "备案表.doc", "单位名称：某市统计局")
-	unit := Unit{Name: "某市统计局"}
+	doc := auditFixture(form, "备案表.doc", "单位名称：台州市统计局")
+	unit := Unit{Name: "台州市统计局"}
 	candidates := PruneCandidates([]Document{doc}, unit, time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC))
 	for _, candidate := range candidates {
 		if candidate.RuleID != UnitInformationRuleID {
@@ -62,8 +62,8 @@ func TestPruneCandidatesSkipsCrossMaterialRules(t *testing.T) {
 
 // TestDeterminedRules 验证只统计带证据的明确结论。
 func TestDeterminedRules(t *testing.T) {
-	doc := auditFixture(form, "备案表.doc", "单位名称：某市统计局", "统一社会信用代码：91330000000000000A")
-	unit := Unit{Name: "某市统计局", Code: "91330000000000000B"}
+	doc := auditFixture(form, "备案表.doc", "单位名称：台州市统计局", "统一社会信用代码：91330000000000000A")
+	unit := Unit{Name: "台州市统计局", Code: "91330000000000000B"}
 	determined := DeterminedRules([]Document{doc}, unit, time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC))
 	found := false
 	for _, rule := range determined {
@@ -78,8 +78,8 @@ func TestDeterminedRules(t *testing.T) {
 
 // TestDeterminedCandidatesKeepsStatus 验证观测清单带出结论状态与证据。
 func TestDeterminedCandidatesKeepsStatus(t *testing.T) {
-	doc := auditFixture(form, "备案表.doc", "单位名称：某市统计局", "统一社会信用代码：91330000000000000A")
-	unit := Unit{Name: "某市统计局", Code: "91330000000000000B"}
+	doc := auditFixture(form, "备案表.doc", "单位名称：台州市统计局", "统一社会信用代码：91330000000000000A")
+	unit := Unit{Name: "台州市统计局", Code: "91330000000000000B"}
 	for _, candidate := range DeterminedCandidates([]Document{doc}, unit, time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)) {
 		if candidate.RuleID == UnitInformationRuleID {
 			if candidate.Result.Status != "fail" || len(candidate.Result.Evidence) == 0 {

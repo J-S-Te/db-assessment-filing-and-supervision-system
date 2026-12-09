@@ -400,6 +400,10 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 		result.Evidence = append(result.Evidence, fact.source)
 	}
 	if len(facts) == 0 {
+		if ref := fallbackFieldEvidence(spec.CheckpointID, job.docs); ref.AttachmentID != "" {
+			result.Evidence = []Evidence{ref}
+			result.Message = "已定位原件候选位置，但模型未返回可核验的字段对应关系，请核对：" + ref.Location
+		}
 		return semanticReceipt{spec, result, false}, nil
 	}
 	if refs := conflictingSemanticFacts(spec.CheckpointID, facts); len(refs) != 0 {

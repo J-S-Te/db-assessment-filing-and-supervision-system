@@ -85,7 +85,59 @@ func semanticPairedReport(doc Document, forms, reports []Document) Document {
 	if len(matches) == 1 {
 		return matches[0]
 	}
+	// 已备案材料为主：唯一备案表与唯一报告时，报告没有任何对象身份时继承备案表对象。
+	if len(matches) == 0 && len(forms) == 1 && len(reports) == 1 {
+		candidate := reports[0]
+		if separateMaterialSources(doc.evidenceAt("", ""), candidate.evidenceAt("", "")) &&
+			(semanticIdentityAbsent(candidate) ||
+				semanticObjectNumberAbsent(candidate) && semanticParenthesizedSameName(doc, candidate)) {
+			return candidate
+		}
+	}
 	return Document{}
+}
+
+// semanticIdentityAbsent 用途 判断材料是否完全没有对象编号、名称或歧义身份。
+// 参数 doc 为待判断报告或附件。
+// 返回值 无任何对象身份、且不存在多对象编号时为真。
+func semanticIdentityAbsent(doc Document) bool {
+	identity := documentObjectIdentity(doc)
+	names, _ := valuesFor(coreObjectNames(doc), dateObjectName)
+	return identity.id == "" && len(names) == 0 && !hasAmbiguousObjectNumbers([]Document{doc})
+}
+
+// semanticObjectNumberAbsent 用途 判断材料是否缺少对象编号；名称差异留给身份规则核验。
+// 参数 doc 为待判断报告。
+// 返回值 报告没有对象编号时为真。
+func semanticObjectNumberAbsent(doc Document) bool {
+	values, _ := valuesFor(reportedLevelFields(doc)["object"], codeValue)
+	return len(values) == 0
+}
+
+// semanticParenthesizedSameName 用途 允许仅括号排版不同的报告继承备案表对象。
+// 参数 first、second 为备案表与报告。
+// 返回值 名称去括号后一致且责任单位一致时为真；内部限定词不会被视为排版差异。
+func semanticParenthesizedSameName(first, second Document) bool {
+	strip := strings.NewReplacer("（", "", "）", "", "(", "", ")", "", " ", "", "　", "").Replace
+	leftNames, _ := valuesFor(coreObjectNames(first), dateObjectName)
+	rightNames, _ := valuesFor(coreObjectNames(second), dateObjectName)
+	matched := false
+	for _, left := range leftNames {
+		if left == "" {
+			continue
+		}
+		for _, right := range rightNames {
+			if right != "" && strip(left) == strip(right) {
+				matched = true
+			}
+		}
+	}
+	if !matched {
+		return false
+	}
+	leftUnit, _ := uniqueSemanticCoreValue(first, unitComparisonReadings(first), unitComparisonNameKey)
+	rightUnit, _ := uniqueSemanticCoreValue(second, unitComparisonReadings(second), unitComparisonNameKey)
+	return leftUnit == "" || rightUnit == "" || leftUnit == rightUnit
 }
 
 // semanticSameObject 用途 以唯一编号或真实名称及责任单位确认同一对象。

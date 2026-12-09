@@ -18,6 +18,9 @@ const conciseOutputPrompt = "保留要求的完整 JSON 和规则项，理由只
 // 参数 stage 为请求阶段，rules 为本轮实际核对的规则。
 // 返回值 发给 DeepSeek 的思考档，none 关闭思考。
 func (d *DeepSeek) reasoningForRules(stage string, rules []Rule) string {
+	if stage == SummarizingReview && d.config.SummaryReasoningEffort != "" {
+		return d.config.SummaryReasoningEffort
+	}
 	ceiling := d.config.DocumentReasoningEffort
 	if stage == SummarizingReview {
 		ceiling = d.config.ReasoningEffort

@@ -634,7 +634,7 @@ func (d *DeepSeek) semanticJobWire(job semanticJob, unit Unit) ([]byte, error) {
 		}
 		payload.Unit = Unit{Name: maskPersonalData(unit.Name), Code: maskPersonalData(unit.Code),
 			District: maskPersonalData(unit.District), DirectoryUnbound: unit.DirectoryUnbound}
-		payload.Sources = compactSemanticWireSources(job.sources)
+		payload.Sources = compactSemanticWireSources(job.sources, d.config.ObserveSourceReads)
 		payload.SectionList = nil
 		for _, src := range job.sources {
 			meta := src.Prompt.Metadata

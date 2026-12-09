@@ -5,11 +5,13 @@ import { Download, ListChecks, RefreshCw } from '@lucide/vue'
 import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { filingRuleCheckLabels as checkLabels, filingRuleExecutionLabels as executionLabels, filingRuleReviewLabels as reviewLabels, formatTime } from '../lib/domain'
 import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem,
-  FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
+  FilingConclusionReview, FilingConclusionReviewItem, FilingConclusionReviewPage, FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
 import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, groupTopologyCitations, issueInReviewScope,
   issueReviewCitations, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
-import { buildFilingReviewDownload, filingAttentionRisk, filingIssueRisk, filingReviewPublication,
-  filingReviewRiskLabels, hasSavedFilingRuleReview, type FilingReviewRisk } from '../lib/filingReviewExport'
+import { auditConclusionLabels, buildAuditConclusionDownload, buildFilingReviewDownload, filingAttentionRisk, filingAuditConclusions, filingIssueRisk, filingQualityCategoryLabels, filingReviewPublication,
+  filingReviewRiskLabels, hasSavedFilingRuleReview, qualityFindingRepeatsAudit, auditBlockerLabels, auditFindingBlocker,
+  attentionGradeLabels, auditAttentionGrade, buildAuditBenchmarkLabels, type AttentionGrade,
+  type AuditConclusion, type FilingReviewRisk } from '../lib/filingReviewExport'
 import { useFilingAuditIssues } from '../lib/useFilingAuditIssues'
 import FilingCorrectionNotice from './FilingCorrectionNotice.vue'
 import FilingIssueCard from './FilingIssueCard.vue'
@@ -68,6 +70,45 @@ const attachmentScopes = computed(() => form.value ? props.attachments.map(file 
 }) : [])
 const selectedScope = computed(() => attachmentScopes.value.find(scope => scope.file.id === scopeAttachmentId.value))
 const publication = computed(() => selectedScope.value?.publication ?? allPublication.value)
+const conclusions = computed(() => selectedScope.value
+  ? filingAuditConclusions(selectedScope.value.rows, selectedScope.value.unassigned, selectedScope.value.coverage,
+    allPublication.value.compact)
+  : filingAuditConclusions(allRows.value, allUnassignedIssues.value, props.coverage, allPublication.value.compact))
+const pendingBlocker = ref('')
+const attentionFilter = ref<AttentionGrade | ''>('')
+const attentionGradeCounts = computed(() => {
+  const counts: Record<string, number> = {}
+  for (const finding of conclusions.value.conclusionList) {
+    const grade = auditAttentionGrade(finding)
+    if (grade) counts[grade] = (counts[grade] ?? 0) + 1
+  }
+  return counts
+})
+
+const showObjectChildren = ref(false)
+const objectPendingFindings = computed(() => conclusions.value.conclusionList.filter(finding =>
+  finding.conclusion === 'pending' && auditFindingBlocker(finding) === 'object'))
+const objectPendingCount = computed(() => objectPendingFindings.value.reduce((total, finding) =>
+  total + (finding.relatedCount ?? 1), 0))
+const pendingBlockerCounts = computed(() => {
+  const counts: Record<string, number> = {}
+  for (const finding of conclusions.value.conclusionList) {
+    if (finding.conclusion !== 'pending') continue
+    const blocker = auditFindingBlocker(finding)
+    counts[blocker] = (counts[blocker] ?? 0) + 1
+  }
+  return counts
+})
+const visibleConclusionGroups = computed(() => conclusions.value.conclusionGroups.flatMap(group => {
+
+  const items = group.items.filter(finding =>
+    (!pendingBlocker.value || finding.conclusion === 'pending' && auditFindingBlocker(finding) === pendingBlocker.value) &&
+    (!attentionFilter.value || auditAttentionGrade(finding) === attentionFilter.value) &&
+    (!objectPendingFindings.value.includes(finding) || showObjectChildren.value || pendingBlocker.value === 'object') &&
+    matchesSearch(group.domainLabel, finding.title, finding.reason,
+      finding.conflict, ...finding.sources, ...finding.evidence.flatMap(evidenceSearchText)))
+  return items.length ? [{ ...group, items }] : []
+}))
 const passedCount = computed(() => publication.value.riskCounts.passed)
 const unassignedKey = 'unassigned-issues'
 const cards = computed(() => publication.value.cards.map(card => {
@@ -96,6 +137,118 @@ const passedGroups = computed(() => publication.value.passedGroups.flatMap(group
   return entries.length ? [{ ...group, entries }] : []
 }))
 const visiblePassedCount = computed(() => passedGroups.value.reduce((total, group) => total + group.entries.length, 0))
+const qualitySources = computed(() => [...publication.value.visibleIssues, ...publication.value.attention])
+const qualityFindings = computed(() => (publication.value.quality ?? []).filter(finding =>
+  !qualityFindingRepeatsAudit(finding, qualitySources.value) &&
+  matchesSearch(filingQualityCategoryLabels[finding.category], finding.message, finding.location,
+    finding.wrong, finding.correct, ...(finding.evidence ?? []).flatMap(evidenceSearchText))))
+const conclusionReviews = ref<Record<string, FilingConclusionReview>>({})
+const conclusionEffective = ref<Record<string, string>>({})
+const conclusionDrafts = ref<Record<string, { decision: 'confirmed' | 'dismissed' | 'checked'; remark: string; saving: boolean; failure: string }>>({})
+const conclusionReviewFailure = ref('')
+const conclusionReviewLabels = { confirmed: '确认缺陷', dismissed: '不采纳', checked: '已核对' } as const
+const conclusionChangeLabels = { new: '新增', changed: '已变化', existing: '仍存在', fixed: '已修复' } as const
+const conclusionKinds = ['defect', 'pending', 'attention', 'conflict'] as const
+const qualityIncomplete = computed(() => props.coverage?.quality?.status === 'partial')
+const batchPendingSaving = ref(false)
+const batchPendingFailure = ref('')
+const batchPendingFindings = computed(() => visibleConclusionGroups.value.flatMap(group =>
+  group.items.filter(finding => finding.conclusion === 'pending')))
+
+
+function conclusionRate(rate?: number) { return Math.round((rate ?? 0) * 100) }
+
+async function loadConclusionReviews() {
+  const job = props.jobId
+  if (!job) return
+  try {
+    const page = await api<FilingConclusionReviewPage>(props.path + '/prechecks/' + encodeURIComponent(job) + '/conclusions')
+    const reviews: Record<string, FilingConclusionReview> = {}
+    const drafts: Record<string, { decision: 'confirmed' | 'dismissed' | 'checked'; remark: string; saving: boolean; failure: string }> = {}
+    const effective: Record<string, string> = {}
+    for (const item of page.items) {
+      if (item.review) reviews[item.id] = item.review
+      if (item.effectiveConclusion) effective[item.id] = item.effectiveConclusion
+      drafts[item.id] = { decision: item.review?.decision ?? 'confirmed', remark: item.review?.remark ?? '', saving: false, failure: '' }
+    }
+    conclusionReviews.value = reviews
+    conclusionEffective.value = effective
+    conclusionDrafts.value = { ...conclusionDrafts.value, ...drafts }
+    conclusionReviewFailure.value = ''
+  } catch (error) {
+    if (isAbort(error) || error instanceof ApiError && error.status === 404) return
+    conclusionReviewFailure.value = errorText(error)
+  }
+}
+
+function conclusionReviewSummary(id: string) {
+  const review = conclusionReviews.value[id]
+  return review ? '已复核 · ' + conclusionReviewLabels[review.decision] + ' · ' + review.reviewer +
+    ' · ' + formatTime(review.reviewedAt) : ''
+}
+
+function updateConclusionDraft(id: string, patch: Partial<{ decision: 'confirmed' | 'dismissed' | 'checked'; remark: string }>) {
+  const draft = conclusionDrafts.value[id]
+  if (draft) Object.assign(draft, patch)
+}
+
+async function saveConclusionReview(finding: AuditConclusion) {
+  const job = props.jobId
+  const current = form.value
+  const draft = conclusionDrafts.value[finding.id]
+  if (!job || !current || !draft || !props.canReviewIssues || draft.saving) return
+  draft.saving = true
+  draft.failure = ''
+  try {
+    const review = conclusionReviews.value[finding.id]
+    const saved = await api<FilingConclusionReviewItem>(props.path + '/prechecks/' + encodeURIComponent(job) +
+      '/conclusions/' + encodeURIComponent(finding.id) + '/review', {
+      method: 'PUT',
+      body: { materialRevision: current.materialRevision, expectedVersion: review?.version ?? 0,
+        decision: draft.decision, remark: draft.remark },
+    })
+    if (saved.review) conclusionReviews.value = { ...conclusionReviews.value, [finding.id]: saved.review }
+  } catch (error) {
+    draft.failure = isAbort(error) ? '' : errorText(error)
+  } finally {
+    draft.saving = false
+  }
+}
+
+async function batchMarkPendingChecked() {
+  const job = props.jobId
+  const current = form.value
+  if (!job || !current || !props.canReviewIssues || batchPendingSaving.value) return
+  const targets = batchPendingFindings.value.filter(finding => conclusionDrafts.value[finding.id])
+  if (!targets.length || !window.confirm(`将 ${targets.length} 条当前筛选的待核标记为已核对？`)) return
+  batchPendingSaving.value = true
+  batchPendingFailure.value = ''
+  try {
+    for (const finding of targets) {
+      const draft = conclusionDrafts.value[finding.id]
+      if (!draft) continue
+      const review = conclusionReviews.value[finding.id]
+      const saved = await api<FilingConclusionReviewItem>(props.path + '/prechecks/' + encodeURIComponent(job) +
+        '/conclusions/' + encodeURIComponent(finding.id) + '/review', {
+        method: 'PUT',
+        body: { materialRevision: current.materialRevision, expectedVersion: review?.version ?? 0,
+          decision: 'checked', remark: '批量标记：同类待核已核对' },
+      })
+      if (saved.review) conclusionReviews.value = { ...conclusionReviews.value, [finding.id]: saved.review }
+    }
+  } catch (error) {
+    batchPendingFailure.value = isAbort(error) ? '' : errorText(error)
+  } finally {
+    batchPendingSaving.value = false
+  }
+}
+
+watch([() => props.jobId, () => props.revision], () => { void loadConclusionReviews() }, { immediate: true })
+
+const duplicateQualityCount = computed(() => (publication.value.quality ?? []).filter(finding =>
+  qualityFindingRepeatsAudit(finding, qualitySources.value) &&
+  matchesSearch(filingQualityCategoryLabels[finding.category], finding.message, finding.location,
+    finding.wrong, finding.correct, ...(finding.evidence ?? []).flatMap(evidenceSearchText))).length)
 const hiddenPassedCount = computed(() => cards.value.filter(({ passedOnly }) => passedOnly).length)
 const cardGroups = computed(() => {
   const editedRules = new Set<string>()
@@ -249,6 +402,43 @@ function downloadComments() {
  * 参数 key、text 为当前批次的事项标识以及用户输入的说明。
  * 返回值 无。
  */
+function downloadBenchmarkLabels() {
+  if (!conclusions.value.conclusionList.length) return
+  const file = buildAuditBenchmarkLabels(conclusions.value.conclusionList,
+    Object.fromEntries(Object.entries(conclusionReviews.value).map(([id, review]) => [id, {
+      decision: review.decision, remark: review.remark, reviewer: review.reviewer, reviewedAt: review.reviewedAt,
+    }])))
+  const blob = new Blob([file.text], { type: 'application/json;charset=utf-8' })
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(blob)
+  link.download = file.fileName
+  link.click()
+  URL.revokeObjectURL(link.href)
+}
+
+function downloadConclusions() {
+  const current = form.value
+  if (!current || !canDownload.value) return
+  downloadFailure.value = ''
+  try {
+    const scope = selectedScope.value
+    const file = buildAuditConclusionDownload(conclusions.value, {
+      title: props.filingTitle, revision: current.materialRevision,
+      scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
+    }, Object.fromEntries(Object.entries(conclusionReviews.value).map(([id, review]) => [id, {
+      decision: review.decision, remark: review.remark, reviewer: review.reviewer, reviewedAt: review.reviewedAt,
+    }])))
+    const link = document.createElement('a')
+    const url = URL.createObjectURL(new Blob([file.text], { type: 'text/csv;charset=utf-8' }))
+    link.href = url
+    link.download = file.fileName
+    window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+    link.click()
+  } catch {
+    downloadFailure.value = '结论清单下载失败，请重试。'
+  }
+}
+
 function editIssueRemark(key: string, text: string) {
   if (text) issueRemarks.value[key] = text
   else delete issueRemarks.value[key]
@@ -285,17 +475,13 @@ async function reviewIssue(issue: FilingAuditIssue, decision: FilingIssueDecisio
 }
 
 /**
- * 用途 激活某条审核依据，并将相应附件交给原文预览。
+ * 用途 激活某条审核依据并跳转原文，保留右侧批注当前的滚动位置。
  * 参数 rule、index、evidence、issueId 为规则、位置、出处和事项标识，reviewRange 表示查阅线索。
  * 返回值 无。
  */
 async function selectEvidence(rule: string, index: number, evidence: FilingRuleEvidence, issueId?: string, reviewRange = false) {
   selection.value = { rule, index, evidence, issueId }
-  const chosen = selection.value
   await openEvidence(wordEvidenceTarget(evidence, props.attachments, reviewRange))
-  await nextTick()
-  if (selection.value !== chosen) return
-  workspace.value?.querySelector<HTMLElement>('[data-current-citation]')?.scrollIntoView({ block: 'nearest' })
   queueHighlights()
 }
 
@@ -886,9 +1072,9 @@ onBeforeUnmount(() => {
           <div class="review-toolbar-title">
             <ListChecks :size="19" aria-hidden="true" />
             <div>
-              <h3 id="review-comments-title">审核批注</h3>
+              <h3 id="review-comments-title">审核结论</h3>
               <p v-if="form" class="muted" aria-live="polite">
-                显示 {{ visibleRowCount }} 项
+                显示 {{ conclusions.conclusionList.length }} 项结论
               </p>
             </div>
           </div>
@@ -896,6 +1082,14 @@ onBeforeUnmount(() => {
             <button type="button" class="button neutral small" :disabled="!canDownload"
               title="下载当前范围的批注和已保存的意见" @click="downloadComments">
               <Download :size="15" aria-hidden="true" />下载批注
+            </button>
+            <button type="button" class="button neutral small" :disabled="!canDownload"
+              title="按统一结论下载一行一个事项" @click="downloadConclusions">
+              <Download :size="15" aria-hidden="true" />下载结论清单
+            </button>
+            <button type="button" class="button neutral small" :disabled="!Object.keys(conclusionReviews).length"
+              title="仅导出人工确认的结论作为绝对召回基准" @click="downloadBenchmarkLabels">
+              <Download :size="15" aria-hidden="true" />下载基准标注
             </button>
           </div>
         </header>
@@ -912,204 +1106,129 @@ onBeforeUnmount(() => {
             :aria-label="scope.file.fileName + ' · ' + scope.count + ' 项'" :title="scope.file.fileName"
             @click="changeScope(scope.file.id)"><span>{{ scope.file.fileName }}</span></button>
         </div>
-        <div v-if="form" class="review-scope review-risk-filters" role="group" aria-label="按审核结论筛选">
-          <button type="button" :aria-pressed="!riskFilter" @click="changeRisk()">全部结论</button>
-          <button v-for="(label, risk) in filingReviewRiskLabels" :key="risk" type="button"
-            :data-review-risk="risk" :aria-pressed="riskFilter === risk" @click="changeRisk(risk)">
-            {{ label }} <span>{{ publication.riskCounts[risk] }}</span>
-          </button>
+        <div v-if="form" class="review-search review-conclusion-search">
+          <input v-model="search" type="search" aria-label="搜索审核结论" placeholder="搜索结论、原文或材料名称" />
         </div>
-        <div v-if="form" class="review-search">
-          <input v-model="search" type="search" aria-label="搜索审核批注" placeholder="搜索问题、原文或材料名称" />
-        </div>
-        <p v-if="downloadFailure" class="review-empty form-message error-message" role="alert">
-          {{ downloadFailure }}
-        </p>
-        <div :id="commentPanelId" ref="commentPane" class="review-scroll" data-review-scroll
-          tabindex="0" role="tabpanel" aria-label="逐项审核批注">
-          <p v-if="issuesLoading && !auditIssues.length" class="review-empty muted" role="status">正在读取逐条问题与原件定位…</p>
-          <p v-if="issueFailure" class="review-empty muted" role="status">
-            逐条问题暂未载入，当前保留规则级原文。
-            <button type="button" class="text-action" :disabled="issuesLoading" @click="reloadIssues">重试</button>
+        <section v-if="form" class="review-conclusions" aria-labelledby="audit-conclusions-title">
+          <header class="review-conclusions-heading">
+            <div>
+              <h4 id="audit-conclusions-title">审核结论</h4>
+              <p class="muted">按审核域归并规则、子项、覆盖缺口和语义质量；已通过项默认收起。</p>
+            </div>
+            <span class="muted">已通过 {{ conclusions.passedCount }} 项<template v-if="conclusions.diff"> · 新增 {{ conclusions.diff.new }} · 变化 {{ conclusions.diff.changed }} · 修复 {{ conclusions.diff.fixed }}<template v-if="conclusions.diff.recalls?.all"> · 历史结论召回 {{ conclusionRate(conclusions.diff.recalls.all.rate) }}%（{{ conclusions.diff.recalls.all.matched }}/{{ conclusions.diff.recalls.all.expected }}）</template><template v-else> · 召回基准不足</template></template></span>
+          </header>
+          <p v-if="qualityIncomplete" class="form-message warning-message" role="status">
+            语义质量本次未完整完成；已保留上次明确缺陷，当前召回率仅供参考。
           </p>
-          <p v-else-if="form && jobId && cardGroups.length && !issuesLoading && !issuesAvailable && !auditIssues.length"
-            class="review-empty muted" role="status">该历史批次仅有规则级结论与参考原文。</p>
-          <p v-if="form && !cardGroups.length && !issuesLoading"
-            class="review-empty muted" role="status">当前筛选暂无审核批注。</p>
-          <div v-if="cardGroups.length" ref="commentList">
-            <template v-for="group in cardGroups" :key="group.risk">
-              <details v-if="group.risk === 'passed'" data-review-group="passed"
-                class="review-item review-passed" :open="passedOpen"
-                @toggle.self="passedOpen = ($event.currentTarget as HTMLDetailsElement).open">
-                <summary>{{ visiblePassedCount ? '已通过项 · ' + visiblePassedCount + ' 项' : '补充规则人工审核' }}</summary>
-                <details v-for="group in passedGroups" :key="group.ruleId" class="review-rule-details">
-                  <summary>{{ group.title }} · {{ group.entries.length }} 项</summary>
-                  <ul class="review-evidence">
-                    <li v-for="entry in group.entries" :key="entry.label">
-                      <strong>{{ entry.label }}</strong>
-                      <p v-if="entry.details.size">{{ [...entry.details].join(' · ') }}</p>
-                      <ul v-if="entry.evidence.length" class="review-evidence">
-                        <li v-for="(evidence, index) in entry.evidence" :key="index">
-                          <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
-                            :accessible="attachments.some(file => file.id === evidence.attachmentId)"
-                            :active="selection?.issueId === 'passed:' + group.ruleId + ':' + entry.label && selection?.index === index"
-                            :unavailable="!target"
-                            @select="selectEvidence(group.ruleId, index, evidence, 'passed:' + group.ruleId + ':' + entry.label)" />
-                        </li>
-                      </ul>
-                    </li>
-                  </ul>
-                </details>
-                <button v-if="hiddenPassedCount" type="button" class="text-action review-passed-action"
-                  :aria-pressed="showPassedReview" @click="showPassedReview = !showPassedReview">
-                  {{ showPassedReview ? '隐藏已通过项的人工审核' : '补充已通过项的人工审核' }}
-                </button>
-              </details>
-            <component v-if="group.cards.length" :is="group.risk === 'not_applicable' ? 'details' : 'section'"
-              :data-review-group="group.risk === 'passed' ? undefined : group.risk"
-              :class="{ 'review-item review-not-applicable': group.risk === 'not_applicable' }"
-              :open="group.risk === 'not_applicable' ? showNotApplicableReview : undefined" @toggle.self="toggleNotApplicable">
-              <summary v-if="group.risk === 'not_applicable'">不适用项 · {{ group.cards.length }} 项</summary>
-              <h4 v-else-if="group.risk !== 'passed'" class="review-risk-title">
-                {{ group.risk === 'records' ? '其他审核记录' : filingReviewRiskLabels[group.risk] }}
-              </h4>
-              <ol class="review-items">
-                <li v-for="{
-                  ruleId, title, item, check, evidenceGroups, issues, attention, showSummary, summaryMessage, notApplicableOnly, editRule,
-                } in group.cards" :key="ruleId" class="review-item" :data-review-item="ruleId">
-                  <div class="review-row">
-                    <div class="review-main">
-                      <div class="review-rule">
-                        <div class="review-card-heading">
-                          <h4>{{ title }}</h4>
-                          <span v-if="item && dirty(item)" class="review-unsaved">{{ item.draft.saving ? '保存中' : '未保存' }}</span>
-                        </div>
-                        <div v-if="item?.review && hasSavedFilingRuleReview(item.review)" class="review-record">
-                          <strong>已保存 · {{ reviewLabels[item.review.status] }}</strong>
-                          <span>{{ item.review.reviewer }} · {{ formatTime(item.review.reviewedAt) }}</span>
-                        </div>
-                        <details v-if="item" class="review-rule-details">
-                          <summary>查看审核规则</summary>
-                          <p class="muted">{{ item.method }}</p>
-                        </details>
-                      </div>
-                      <div class="review-rule-result">
-                        <strong v-if="check && (showSummary || notApplicableOnly && !attention.length)"
-                          class="review-status" :data-status="check.status">
-                          {{ source === 'deepseek' ? 'AI 规则级预审' : '规则预审' }} · {{ checkLabels[check.status] }}
-                        </strong>
-                        <strong v-else-if="!check && !issues.length && !attention.length" class="review-status muted">待预审</strong>
-                        <ol v-if="issues.length" class="review-issue-cards" aria-label="本规则逐条复核事项">
-                          <li v-for="issue in issues" :key="issue.issueId">
-                            <FilingIssueCard :issue="issue" :review="reviewIssue" :remark="issueRemarks[issue.issueId] ?? ''"
-                              :locate="canLocateIssue(issue) ? () => locateIssue(ruleId, issue) : undefined"
-                              :disabled="!canReviewIssues || loading || issuesLoading || Boolean(pendingMaterial) || issueSaves.has(issue.issueId)"
-                              @update:remark="editIssueRemark(issue.issueId, $event)">
-                              <template #evidence>
-                                <ul v-if="issue.evidence?.length || issue.reviewLocations?.length"
-                                  class="review-evidence review-citations" aria-label="本条原文定位">
-                                  <li v-for="({ evidence, label, reviewRange }, index) in issueReviewCitations(issue)" :key="index">
-                                    <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
-                                      :label="label" :review-range="reviewRange"
-                                      :accessible="attachments.some(file => file.id === evidence.attachmentId)"
-                                      :active="selection?.issueId === issue.issueId && selection?.index === index"
-                                      :unavailable="!target" @select="selectEvidence(ruleId, index, evidence, issue.issueId, reviewRange)" />
-                                  </li>
-                                </ul>
-                                <p v-else class="review-no-anchor muted">
-                                  {{ evidenceGroups.length ? '原件位置待确认，可查看本规则参考原文。' : '原件位置待确认。' }}
-                                </p>
-                              </template>
-                            </FilingIssueCard>
-                          </li>
-                        </ol>
-                        <ul v-if="attention.length" class="review-evidence" aria-label="待核及其他子项回执">
-                          <li v-for="entry in attention" :key="entry.citationKey">
-                            <strong>{{ [entry.label, entry.status ? executionLabels[entry.status] : '待核实'].filter(Boolean).join(' · ') }}</strong>
-                            <p v-if="entry.message">{{ entry.message }}</p>
-                            <ul v-if="entry.evidence.length" class="review-evidence">
-                              <li v-for="(evidence, index) in entry.evidence" :key="index">
-                                <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
-                                  :accessible="attachments.some(file => file.id === evidence.attachmentId)"
-                                  :active="selection?.issueId === entry.citationKey && selection?.index === index"
-                                  :unavailable="!target" :review-range="!evidence.quote"
-                                  @select="selectEvidence(ruleId, index, evidence, entry.citationKey, !evidence.quote)" />
-                              </li>
-                            </ul>
-                          </li>
-                        </ul>
-                        <details v-if="check && showSummary && issues.length" class="review-rule-details">
-                          <summary>查看原审核说明</summary>
-                          <p class="review-original-message">{{ summaryMessage }}</p>
-                        </details>
-                        <FilingReviewMessage v-else-if="check && showSummary" :message="summaryMessage" :status="check.status" />
-                        <details v-if="evidenceGroups.length" class="review-rule-details" :open="!issues.length">
-                          <summary>本规则参考原文</summary>
-                          <div v-for="({ comparison, citations }, groupIndex) in evidenceGroups" :key="groupIndex">
-                            <p v-if="comparison">
-                              <strong>{{ topologyComparisonLabels[comparison.status] }} · {{ comparison.subject }}</strong>
-                              <span> {{ comparison.message }}</span>
-                            </p>
-                            <ul class="review-evidence" :aria-label="comparison ? comparison.subject + '图文依据' : '规则参考原文'">
-                              <li v-for="{ evidence, index } in citations" :key="index">
-                                <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
-                                  :label="comparison && (evidence.kind === 'image' ? '拓扑图' : '报告正文')"
-                                  :accessible="attachments.some(file => file.id === evidence.attachmentId)"
-                                  :active="!selection?.issueId && selection?.rule === ruleId && selection?.index === index"
-                                  :unavailable="!target" @select="selectEvidence(ruleId, index, evidence)" />
-                              </li>
-                            </ul>
-                          </div>
-                        </details>
-                      </div>
-                    </div>
-                    <div v-if="item && editRule" class="review-input">
-                      <div v-if="reviewConflict(item) && !pendingMaterial" class="review-conflict">
-                        <p role="alert">该项审核意见已更新。请核对最新意见与你的草稿。</p>
-                        <div class="review-conflict-comparison">
-                          <div>
-                            <strong>最新已保存 · {{ reviewLabels[item.review?.status ?? 'pending'] }}</strong>
-                            <p>{{ item.review?.remark || '无备注' }}</p>
-                          </div>
-                          <div>
-                            <strong>我的草稿 · {{ reviewLabels[item.draft.status] }}</strong>
-                            <p>{{ item.draft.remark || '无备注' }}</p>
-                          </div>
-                        </div>
-                        <div class="review-save">
-                          <button type="button" class="button neutral small" :disabled="loading"
-                            @click="resolveReviewConflict(item, false)">采用已保存意见</button>
-                          <button type="button" class="button neutral small" :disabled="loading"
-                            @click="resolveReviewConflict(item, true)">保留我的草稿</button>
-                        </div>
-                      </div>
-                      <label>
-                        <span>人工审核</span>
-                        <select v-model="item.draft.status" :disabled="item.draft.saving || !!pendingMaterial">
-                          <option value="pending">未审核</option>
-                          <option value="pass">通过</option>
-                          <option value="fail">不通过</option>
-                        </select>
-                      </label>
-                      <label>
-                        <span>人工备注</span>
-                        <textarea v-model="item.draft.remark" rows="2" maxlength="2000"
-                          :disabled="item.draft.saving" :readonly="!!pendingMaterial" />
-                      </label>
-                      <div class="review-save">
-                        <button type="button" class="button neutral small"
-                          :disabled="loading || !!pendingMaterial || item.draft.saving || !dirty(item) || reviewConflict(item)"
-                          @click="save(item)">{{ item.draft.saving ? '保存中' : '保存本项' }}</button>
-                      </div>
-                      <p v-if="item.draft.failure" class="form-message error-message" role="alert">{{ item.draft.failure }}</p>
-                    </div>
-                  </div>
-                </li>
-              </ol>
-            </component>
-            </template>
+          <div class="review-conclusion-counts" aria-label="审核结论统计">
+            <span data-conclusion="defect">明确缺陷 {{ conclusions.conclusionCounts.defect }}</span>
+            <span data-conclusion="pending">待核实 {{ conclusions.conclusionCounts.pending }}</span>
+            <span data-conclusion="attention">建议关注 {{ conclusions.conclusionCounts.attention }}</span>
+            <span v-if="conclusions.conclusionCounts.conflict" data-conclusion="conflict">结论冲突 {{ conclusions.conclusionCounts.conflict }}</span>
           </div>
-        </div>
+          <div v-if="pendingBlockerCounts.material || pendingBlockerCounts.evidence || pendingBlockerCounts.manual || pendingBlockerCounts.execution || pendingBlockerCounts.other"
+            class="review-blocker-filters" role="group" aria-label="待核原因筛选">
+            <button type="button" :aria-pressed="!pendingBlocker" @click="pendingBlocker = ''">全部待核</button>
+            <button v-for="(label, blocker) in auditBlockerLabels" :key="blocker" type="button"
+              :aria-pressed="pendingBlocker === blocker" @click="pendingBlocker = pendingBlocker === blocker ? '' : blocker">
+              {{ label }} <span>{{ pendingBlockerCounts[blocker] ?? 0 }}</span>
+            </button>
+          </div>
+          <div v-if="batchPendingFindings.length" class="review-batch-actions">
+            <button type="button" class="button neutral small" :disabled="batchPendingSaving" @click="batchMarkPendingChecked">
+              {{ batchPendingSaving ? '正在批量标记…' : `批量标记已核对（${batchPendingFindings.length}）` }}
+            </button>
+            <span v-if="batchPendingFailure" class="form-message error-message" role="alert">{{ batchPendingFailure }}</span>
+          </div>
+          <div v-if="attentionGradeCounts.check || attentionGradeCounts.text || attentionGradeCounts.hint"
+            class="review-grade-filters" role="group" aria-label="建议关注分级筛选">
+            <button type="button" :aria-pressed="!attentionFilter" @click="attentionFilter = ''">全部关注</button>
+            <button v-for="(label, grade) in attentionGradeLabels" :key="grade" type="button"
+              :aria-pressed="attentionFilter === grade" @click="attentionFilter = attentionFilter === grade ? '' : grade">
+              {{ label }} <span>{{ attentionGradeCounts[grade] ?? 0 }}</span>
+            </button>
+          </div>
+          <details v-if="objectPendingFindings.length && pendingBlocker !== 'object'" class="review-object-parent">
+            <summary>对象未确认 · {{ objectPendingCount }} 项</summary>
+            <p class="muted">备案表与报告的对象名称/归属尚未确认，相关跨材料核对被上游阻断。</p>
+            <p v-if="objectPendingFindings[0]?.blockedChecks?.length" class="muted">
+              涉及：{{ objectPendingFindings[0].blockedChecks.join('、') }}
+            </p>
+            <button type="button" class="text-action" @click="showObjectChildren = true; pendingBlocker = 'object'">查看关联待核</button>
+          </details>
+          <div v-if="conclusions.diff?.previousTotal" class="review-diff">
+            <div class="review-diff-heading">
+              <strong>批次对比</strong>
+              <span>上次 {{ conclusions.diff.previousTotal }} 项 → 本次 {{ conclusions.diff.currentTotal }} 项</span>
+              <span>保留 {{ conclusions.diff.matched }} 项（{{ conclusionRate(conclusions.diff.consistencyRate) }}%）</span>
+            </div>
+            <ul class="review-diff-list">
+              <li v-for="kind in conclusionKinds" :key="kind">
+                <span>{{ auditConclusionLabels[kind] }}</span>
+                <span>{{ conclusions.diff.previousCounts?.[kind] ?? 0 }} → {{ conclusions.diff.currentCounts?.[kind] ?? 0 }}</span>
+                <span v-if="conclusions.diff.recalls?.[kind]">召回 {{ conclusionRate(conclusions.diff.recalls[kind].rate) }}%（{{ conclusions.diff.recalls[kind].matched }}/{{ conclusions.diff.recalls[kind].expected }}）</span>
+                <span v-else class="muted">无基准</span>
+              </li>
+            </ul>
+          </div>
+          <p v-if="!conclusions.conclusionList.length" class="review-empty muted">当前范围没有需要处理的审核结论。</p>
+          <p v-if="conclusionReviewFailure" class="form-message error-message" role="status">{{ conclusionReviewFailure }}</p>
+          <section v-for="group in visibleConclusionGroups" :key="group.domain" class="review-conclusion-group">
+            <h5>{{ group.domainLabel }} <span class="muted">{{ group.items.length }}</span></h5>
+            <ol class="review-conclusion-list">
+              <li v-for="finding in group.items" :key="finding.id" class="review-conclusion"
+                :data-audit-conclusion="finding.id" :data-audit-rule="finding.ruleIds[0] ?? finding.domain">
+                <div class="review-conclusion-title">
+                  <span class="review-status" :data-status="finding.conclusion === 'defect' || finding.conclusion === 'conflict' ? 'fail' : 'manual'">
+                    {{ auditConclusionLabels[finding.conclusion] }}
+                  </span>
+                  <strong>{{ finding.title }}</strong>
+                  <span v-if="finding.change" class="review-change-chip">{{ conclusionChangeLabels[finding.change] }}</span>
+                  <span v-if="finding.conclusion === 'pending'" class="review-blocker-chip">{{ auditBlockerLabels[auditFindingBlocker(finding)] }}</span>
+                  <span v-if="auditAttentionGrade(finding)" class="review-grade-chip" :class="`is-${auditAttentionGrade(finding)}`">
+                    {{ attentionGradeLabels[auditAttentionGrade(finding) as AttentionGrade] }}
+                  </span>
+                  <span v-if="conclusionEffective[finding.id] === 'defect' && finding.conclusion !== 'defect'" class="review-change-chip">人工确认缺陷</span>
+                  <span v-if="finding.carriedOver" class="review-change-chip">上次已确认</span>
+                  <span v-if="finding.quality" class="review-source-chip">语义质量</span>
+                  <span v-for="source in finding.sources.filter(source => source !== '语义质量')" :key="source"
+                    class="review-source-chip">{{ source }}</span>
+                </div>
+                <p>{{ finding.reason }}</p>
+                <p v-if="finding.conflict" class="review-conclusion-conflict">结论冲突：{{ finding.conflict }}</p>
+                <ul v-if="finding.evidence.length" class="review-evidence review-conclusion-evidence">
+                  <li v-for="(evidence, index) in finding.evidence" :key="index">
+                    <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
+                      :accessible="attachments.some(file => file.id === evidence.attachmentId)"
+                      :active="selection?.issueId === finding.id && selection?.index === index"
+                      :unavailable="!target"
+                      @select="selectEvidence(finding.ruleIds[0] ?? '', index, evidence, finding.id)" />
+                  </li>
+                </ul>
+                <div v-if="canReviewIssues && jobId && conclusionDrafts[finding.id]" class="review-conclusion-review">
+                  <p v-if="conclusionReviews[finding.id]" class="review-conclusion-review-record">
+                    {{ conclusionReviewSummary(finding.id) }}
+                  </p>
+                  <select :value="conclusionDrafts[finding.id]?.decision ?? 'confirmed'"
+                    aria-label="统一结论复核决定"
+                    @change="updateConclusionDraft(finding.id, { decision: ($event.target as HTMLSelectElement).value as 'confirmed' | 'dismissed' | 'checked' })">
+                    <option value="confirmed">确认缺陷</option>
+                    <option value="dismissed">不采纳</option>
+                    <option value="checked">已核对</option>
+                  </select>
+                  <textarea :value="conclusionDrafts[finding.id]?.remark ?? ''" rows="2" maxlength="2000"
+                    aria-label="统一结论复核备注" placeholder="复核说明，选择结论保存"
+                    @input="updateConclusionDraft(finding.id, { remark: ($event.target as HTMLTextAreaElement).value })" />
+                  <button type="button" class="button neutral small" :disabled="conclusionDrafts[finding.id]?.saving"
+                    @click="saveConclusionReview(finding)">{{ conclusionDrafts[finding.id]?.saving ? '保存中' : '保存复核' }}</button>
+                  <p v-if="conclusionDrafts[finding.id]?.failure" class="form-message error-message" role="alert">
+                    {{ conclusionDrafts[finding.id]?.failure }}
+                  </p>
+                </div>
+              </li>
+            </ol>
+          </section>
+        </section>
       </section>
     </div>
   </div>
@@ -1136,7 +1255,7 @@ onBeforeUnmount(() => {
 .legacy-identity-review summary { cursor: pointer; }
 .review-correction-tools { display: grid; gap: .55rem; margin-block-end: .85rem; }
 .review-workspace { position: relative; display: grid; align-items: start; gap: 1.35rem; }
-.review-comments { min-width: 0; border: 1px solid var(--review-border); border-radius: 14px;
+.review-comments { min-width: 0; align-self: start; border: 1px solid var(--review-border); border-radius: 14px;
   background: #eef4fb; overflow: clip; box-shadow: 0 6px 18px #1734590d; }
 .review-toolbar, .review-toolbar-title { display: flex; align-items: center; gap: .65rem; }
 .review-toolbar { justify-content: space-between; flex-wrap: wrap; min-height: var(--review-toolbar-height);
@@ -1165,7 +1284,7 @@ onBeforeUnmount(() => {
 .review-risk-filters [data-review-risk="passed"] span { color: #176346; }
 .review-search { margin: .5rem .9rem; }
 .review-search input { box-sizing: border-box; width: 100%; min-height: 2rem; }
-.review-scroll { height: var(--review-pane-height); overflow: auto; scrollbar-gutter: stable; }
+.review-scroll { max-height: var(--review-pane-height); min-height: 12rem; overflow: auto; scrollbar-gutter: stable; }
 .review-empty { margin: .85rem; padding: 1rem; border: 1px dashed var(--review-border); border-radius: 9px; }
 .review-risk-title { margin: .65rem .8rem 0; font-size: .95rem; }
 .review-items { display: grid; gap: .7rem; list-style: none; margin: 0; padding: .8rem; }
@@ -1173,6 +1292,62 @@ onBeforeUnmount(() => {
   border: 1px solid var(--review-border); border-radius: 11px; box-shadow: 0 2px 7px #1734590b; }
 .review-passed > summary, .review-not-applicable > summary { padding: .65rem .8rem; font-weight: 600; cursor: pointer; }
 .review-passed > details, .review-passed-action { margin: .45rem .8rem; }
+.review-passed-body { display: grid; gap: .5rem; margin: .45rem .8rem .8rem; }
+.review-passed-body .review-rule-details { margin: 0; }
+.review-passed-list { display: grid; gap: .5rem; margin: .45rem 0 0; padding: 0; list-style: none; }
+.review-passed-entry { padding: .65rem .75rem; border: 1px solid #d7eadf; border-radius: 8px; background: #f7fcf9; }
+.review-passed-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.review-passed-reason { margin: .4rem 0 0; font-size: .87rem; line-height: 1.55; }
+.review-passed-reason-label { margin-inline-end: .4rem; color: #176346; font-weight: 600; }
+.review-passed-evidence { margin-block-start: .5rem; }
+.review-conclusions { max-height: calc(var(--review-pane-height) - 8rem); overflow: auto; padding: .8rem; border-bottom: 1px solid var(--review-border); background: #f8fbff; }
+.review-conclusions-heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .5rem; }
+.review-conclusions-heading h4 { margin: 0; font-size: 1rem; }
+.review-conclusions-heading p { margin: .2rem 0 0; font-size: .8rem; }
+.review-conclusion-counts { display: flex; flex-wrap: wrap; gap: .4rem; margin-block: .55rem; }
+.review-conclusion-counts span { padding: .2rem .5rem; border-radius: 5px; background: #edf2f8; font-size: .8rem; }
+.review-conclusion-counts [data-conclusion="defect"] { color: #9b2437; background: #fff0f0; }
+.review-conclusion-counts [data-conclusion="pending"] { color: #7f5319; background: #fdf3da; }
+.review-conclusion-counts [data-conclusion="attention"] { color: #315b86; background: #eaf2fb; }
+.review-diff { margin-block: .55rem; padding: .55rem .65rem; border: 1px solid #dbe7f3; border-radius: 8px; background: #fff; }
+.review-diff-heading { display: flex; flex-wrap: wrap; gap: .4rem .8rem; font-size: .82rem; }
+.review-diff-list { display: grid; gap: .25rem; margin: .4rem 0 0; padding: 0; list-style: none; font-size: .8rem; }
+.review-diff-list li { display: grid; grid-template-columns: 5rem 4rem 1fr; gap: .5rem; align-items: baseline; }
+.review-conclusion-group { margin-block-start: .65rem; }
+.review-conclusion-group h5 { margin: 0 0 .4rem; font-size: .86rem; color: #315b86; }
+.review-conclusion-list { display: grid; gap: .45rem; margin: 0; padding: 0; list-style: none; }
+.review-conclusion { padding: .6rem .7rem; border: 1px solid #dbe7f3; border-radius: 8px; background: #fff; }
+.review-conclusion-title { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.review-conclusion > p { margin: .35rem 0 0; font-size: .87rem; line-height: 1.5; }
+.review-conclusion-conflict { padding: .4rem .5rem; border-left: 3px solid #b42318; border-radius: 4px; color: #7a1d16; background: #fff1ef; }
+.review-conclusion-review { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-block-start: .55rem; padding-block-start: .55rem; border-top: 1px solid #e2eaf3; }
+.review-conclusion-review select { min-height: 2rem; }
+.review-conclusion-review textarea { flex: 1 1 16rem; min-height: 2.5rem; }
+.review-conclusion-review-record { flex-basis: 100%; margin: 0; color: #315b86; font-size: .8rem; }
+.review-conclusion-evidence { margin-block-start: .4rem; }
+.review-source-chip { padding: .1rem .38rem; border-radius: 4px; color: #315b86; background: #edf4fb; font-size: .75rem; }
+.review-change-chip { padding: .1rem .38rem; border-radius: 4px; color: #7f5319; background: #fdf3da; font-size: .75rem; }
+.review-blocker-chip { padding: .1rem .38rem; border-radius: 4px; color: #5b4a1b; background: #f4eedc; font-size: .75rem; }
+.review-grade-chip { padding: .1rem .38rem; border-radius: 4px; font-size: .75rem; }
+.review-grade-chip.is-check { color: #8a3a1b; background: #fdeae2; }
+.review-grade-chip.is-text { color: #5b4a1b; background: #f4eedc; }
+.review-grade-chip.is-hint { color: #47627d; background: #eef4fa; }
+.review-blocker-filters, .review-grade-filters { display: flex; flex-wrap: wrap; gap: .3rem; margin-block: .5rem; }
+.review-grade-filters button { padding: .22rem .5rem; border: 1px solid #e2e8ef; border-radius: 5px; background: #fff; color: #47627d; font-size: .78rem; cursor: pointer; }
+.review-grade-filters button[aria-pressed="true"] { background: #eef4fa; border-color: #9bb9d8; font-weight: 600; }
+.review-batch-actions { display: flex; align-items: center; gap: .5rem; margin-block: .4rem; flex-wrap: wrap; }
+.review-blocker-filters button { padding: .22rem .5rem; border: 1px solid #dbe7f3; border-radius: 5px; background: #fff; color: #315b86; font-size: .78rem; cursor: pointer; }
+.review-blocker-filters button[aria-pressed="true"] { background: #e8f1fb; border-color: #9bb9d8; font-weight: 600; }
+.review-object-parent { margin-block: .5rem; padding: .55rem .65rem; border: 1px solid #d8c9a8; border-radius: 8px; background: #fffbf1; }
+.review-object-parent > summary { cursor: pointer; color: #6b4f1b; font-weight: 600; }
+.review-object-parent > p { margin: .35rem 0; font-size: .82rem; }
+.review-object-parent .text-action { font-size: .8rem; }
+.review-source-details { margin: .65rem .8rem; }
+.review-source-details > summary { cursor: pointer; color: #315b86; font-weight: 600; }
+.review-quality-list { display: grid; gap: .55rem; margin: .65rem .8rem .8rem; padding: 0; list-style: none; }
+.review-quality-entry { padding: .7rem .8rem; border: 1px solid #e4d9c5; border-radius: 8px; background: #fffbf3; }
+.review-quality-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.review-quality-entry > p { margin: .4rem 0 0; font-size: .88rem; line-height: 1.55; }
 .review-item:has([data-current-citation]) { border-color: #80a7e4; box-shadow: inset 3px 0 #3771cd, 0 3px 12px #254b8720; }
 .review-row { display: grid; gap: .8rem; }
 .review-rule, .review-rule-result { min-width: 0; overflow-wrap: anywhere; }

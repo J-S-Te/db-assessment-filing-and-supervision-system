@@ -636,7 +636,8 @@ func skipIssueLine(line string) bool {
 // 返回值 属于通过或一致陈述时为真。
 func passIssueLine(line string) bool {
 	line = strings.TrimSpace(line)
-	if strings.HasPrefix(line, "【已核对】") || strings.HasPrefix(line, "通过：") || strings.HasPrefix(line, "通过:") {
+	if strings.HasPrefix(line, "【已核对】") || strings.HasPrefix(line, "通过：") || strings.HasPrefix(line, "通过:") ||
+		strings.HasPrefix(line, "已从本对象的实际原文核对字段") {
 		return true
 	}
 	if containsOne(line, []string{"不一致", "不符", "缺失", "缺少", "未见", "无法", "待核", "需核", "缺陷", "问题", "填错", "错误", "有误", "多填", "少填", "漏填", "矛盾", "冲突"}) {

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { markWordLayoutAnchors, revealWordLayoutCitation } from '../src/lib/filingWordLayout.ts'
 
 const prefix = 'filing_review_0123456789abcdef_'
-const lead = '备案单位：示例统计单位（盖章）'
+const lead = '备案单位：台州市统计局（盖章）'
 
 // 模拟渲染真实 DOM 后，定位逻辑实际会调用的那组节点方法。
 const block = (text, cell = null) => ({
@@ -51,7 +51,7 @@ test('原版式第 13 段和第 258 段直接在 Word DOM 滚动并更新高亮'
   assert.equal(wrong.dataset.paragraphIndex, '13')
   assert.equal(grade.dataset.paragraphIndex, '258')
 
-  assert.equal(revealWordLayoutCitation(doc, { paragraph: 13, quote: '备 案 单 位:示例统计单位(盖章)' }, true), seal)
+  assert.equal(revealWordLayoutCitation(doc, { paragraph: 13, quote: '备 案 单 位:台州市统计局(盖章)' }, true), seal)
   assert.equal(seal.dataset.wordLayoutCitation, '')
   assert.deepEqual(seal.scrolls, [{ behavior: 'smooth', block: 'center', inline: 'nearest' }])
   assert.equal(wrong.scrolls.length, 0)

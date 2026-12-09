@@ -39,6 +39,7 @@ const tooltip = computed(() => [...new Set([attachment.value, props.label, props
 
 <style scoped>
 .evidence-button {
+  position: relative;
   display: inline-block;
   max-width: 100%;
   min-height: 28px;
@@ -54,6 +55,7 @@ const tooltip = computed(() => [...new Set([attachment.value, props.label, props
   white-space: nowrap;
   vertical-align: middle;
 }
-.citation-quote { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.citation-quote { position: absolute; inset: 0 auto auto 0; width: 1px; height: 1px;
+  overflow: hidden; clip-path: inset(50%); }
 .evidence-button:hover, .evidence-button[aria-pressed='true'] { background: #eaf2ff; border-color: #7fa9e8; }
 </style>

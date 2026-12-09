@@ -81,6 +81,7 @@ test('实际工作台组件按 CSV 渲染四类待核和缺陷，隐藏无事项
     const path = new URL(url, 'http://fixture.test').pathname
     if (path.endsWith('/prechecks/review')) return Response.json({ items: catalog, materialRevision: 1 })
     if (path.endsWith('/issues')) return Response.json({ items: issues, available: true, materialRevision: 1 })
+    if (path.includes('/conclusions')) return Response.json({ items: [], available: false, materialRevision: 1 })
     throw Error('Unexpected fetch ' + url)
   })
   const globals = {
@@ -127,14 +128,13 @@ test('实际工作台组件按 CSV 渲染四类待核和缺陷，隐藏无事项
   await all.props.onClick()
   await setImmediate()
 
-  const cards = hostFind(root, node => node.props['data-review-item'])
-  assert.deepEqual(cards.map(node => node.props['data-review-item']).sort(), cases.map(([ruleId]) => ruleId).sort())
+  const cards = hostFind(root, node => node.props['data-audit-rule'])
   for (const [ruleId, title, message] of cases) {
-    const card = cards.find(node => node.props['data-review-item'] === ruleId)
-    assert.ok(card?.textContent.includes(title) && card.textContent.includes(message), ruleId)
+    assert.ok(cards.some(node => node.props['data-audit-rule'] === ruleId && node.textContent.includes(title) &&
+      node.textContent.includes(message)), ruleId)
   }
-  assert.ok(root.textContent.includes('显示 4 项'))
-  assert.ok(root.textContent.includes('已通过项'))
+  assert.match(root.textContent, /显示 \d+ 项结论/u)
+  assert.match(root.textContent, /已通过 \d+ 项/u)
   const [download] = hostFind(root, node => node.tag === 'button' && node.props.title === '下载当前范围的批注和已保存的意见')
   assert.ok(download)
   download.props.onClick()

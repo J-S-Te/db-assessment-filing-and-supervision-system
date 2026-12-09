@@ -39,7 +39,7 @@ func TestRefineTerminalIssuesMergesBuildingDate(t *testing.T) {
 		{RuleID: "responsible_entity", Kind: "pending", Status: "pending", Source: "summary",
 			Message: "R01-01不满足：第7段仅写“预计于2026年9月初正式上线运行”，未明确建设年月"},
 		{RuleID: "responsible_entity", Kind: "pending", Status: "pending", Source: "summary",
-			Message: "R01-02至R01-06所列建设、承建、运维、安全主管、定级责任及网络安全和数据安全保护责任主体可识别，R05责任人明确。怎么处理：在（一）责任主体补充“定级对象于【待填写：建设年月】由某市统计局建设”，保留现有承建、运维、安全主管和定级责任表述。"},
+			Message: "R01-02至R01-06所列建设、承建、运维、安全主管、定级责任及网络安全和数据安全保护责任主体可识别，R05责任人明确。怎么处理：在（一）责任主体补充“定级对象于【待填写：建设年月】由台州市统计局建设”，保留现有承建、运维、安全主管和定级责任表述。"},
 	}
 	got := refineTerminalIssues(issues)
 	if len(got) != 1 {
@@ -48,7 +48,7 @@ func TestRefineTerminalIssuesMergesBuildingDate(t *testing.T) {
 	if got[0].Status != "confirmed" || got[0].Kind != "defect" {
 		t.Fatalf("合并后应保留明确缺陷：%+v", got[0])
 	}
-	if !containsString(got[0].Message, "定级对象于【待填写：建设年月】由某市统计局建设") {
+	if !containsString(got[0].Message, "定级对象于【待填写：建设年月】由台州市统计局建设") {
 		t.Fatalf("合并后应保留补正建议：%q", got[0].Message)
 	}
 }

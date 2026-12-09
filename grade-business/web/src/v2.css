@@ -47,7 +47,63 @@
 .v2-shell { display: flex; min-height: 100vh; }
 .v2-shell .workspace-main {
   display: flex; flex-direction: column; flex: 1; margin-left: var(--sidebar-w); min-width: 0;
+  min-height: 100dvh;
 }
+.v2-shell .workspace-main > .system-copyright { margin-top: auto; flex: none; }
+.v2-shell.review-shell { height: 100dvh; min-height: 0; overflow: hidden; }
+.v2-shell.review-shell .workspace-main { height: 100dvh; min-height: 0; overflow: hidden; }
+.v2-shell.review-shell .v2-content { flex: 1; min-height: 0; overflow-y: auto; }
+.v2-shell.review-shell .system-copyright { margin-top: 0; }
+
+@media (min-width: 861px) and (min-height: 560px) {
+  .v2-shell.review-shell .v2-content {
+    display: flex; flex-direction: column; overflow: clip; padding-block: .65rem .55rem;
+  }
+  .v2-shell.review-shell .v2-content > :not(.material-review) { flex: none; }
+  .v2-shell.review-shell .review-page-heading { align-items: center; gap: .35rem .8rem; }
+  .v2-shell.review-shell .review-page-heading > div {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .75rem; min-width: 0;
+  }
+  .v2-shell.review-shell .review-page-heading h1 { font-size: 1.4rem; line-height: 1.25; }
+  .v2-shell.review-shell .review-page-heading p { margin: 0; font-size: .875rem; }
+  .v2-shell.review-shell .material-review {
+    display: flex; flex: 1; min-height: 0; flex-direction: column; margin-block-start: .4rem;
+    --review-toolbar-height: 2.7rem;
+  }
+  .v2-shell.review-shell .review-heading { min-height: 0; margin-block-end: .4rem; }
+  .v2-shell.review-shell .review-correction-tools {
+    grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem;
+    margin-block-end: .45rem; max-height: 26dvh; overflow-y: auto; overscroll-behavior-y: contain;
+  }
+  .v2-shell.review-shell .review-correction-tools > details { padding: .32rem .7rem; }
+  .v2-shell.review-shell .review-correction-tools > details[open] { grid-column: 1 / -1; }
+  .v2-shell.review-shell .review-workspace {
+    flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch;
+  }
+  .v2-shell.review-shell :is(.word-review, .review-comments) {
+    display: flex; min-height: 0; align-self: stretch; flex-direction: column; overflow: clip;
+  }
+  .v2-shell.review-shell :is(.word-review, .review-comments) > :not(.word-review-scroll, .review-conclusions) {
+    flex: none;
+  }
+  .v2-shell.review-shell :is(.word-review-toolbar, .review-toolbar) { padding: .35rem .7rem; }
+  .v2-shell.review-shell .review-toolbar-title > div {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .55rem;
+  }
+  .v2-shell.review-shell .review-toolbar-title p { margin: 0; }
+  .v2-shell.review-shell .word-preview-controls { padding: .25rem .7rem; }
+  .v2-shell.review-shell :is(.review-scope-tabs, .review-conclusion-search) { margin: .3rem .7rem; }
+  .v2-shell.review-shell :is(.word-review-scroll, .review-conclusions) {
+    flex: 1; min-height: 0; max-height: none; overscroll-behavior-y: contain;
+  }
+  .v2-shell.review-shell :is(.word-review-scroll-docx, .word-review-layout) {
+    display: flex; flex-direction: column;
+  }
+  .v2-shell.review-shell :is(.word-review-layout, .filing-word-frame) {
+    flex: 1; min-height: 0; height: auto;
+  }
+}
+
 .v2-shell .workspace-main > .v2-content { flex: 1; width: 100%; }
 .v2-sidebar {
   width: var(--sidebar-w); background: var(--rail); color: #c7d4e2; position: fixed; inset: 0 auto 0 0;

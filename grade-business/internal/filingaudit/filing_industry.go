@@ -245,7 +245,8 @@ func filingIndustryOtherRemarkSubchecks(doc Document) []AuditSubcheck {
 		case !readableIndustryRemark(doc, field, other):
 			outcome.Manual = append(outcome.Manual, title+"是否填写待核")
 		case filingUnwrittenValue.MatchString(filingIndustryRemark(doc, field, other)):
-			outcome.Failed = append(outcome.Failed, title+"未填写")
+			// 勾选“其他”本身即合法说明，不再强制附加自由文本。
+			outcome.Notes = append(outcome.Notes, title+"选择其他，无需额外说明")
 		default:
 			outcome.Notes = append(outcome.Notes, title+"已填写")
 		}

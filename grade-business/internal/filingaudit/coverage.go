@@ -7,11 +7,18 @@ import (
 
 // Coverage 记录实际审核的覆盖状态及未完成的核验范围。
 type Coverage struct {
-	Status         string                 `json:"status"`
-	Gaps           []CoverageGap          `json:"gaps,omitempty"`
-	RuleExecutions []RuleExecution        `json:"ruleExecutions,omitempty"`
-	Subchecks      []AuditSubcheck        `json:"subchecks,omitempty"`
-	WindowLedger   []WindowReviewCoverage `json:"windowLedger,omitempty"`
+	Status           string                 `json:"status"`
+	Gaps             []CoverageGap          `json:"gaps,omitempty"`
+	RuleExecutions   []RuleExecution        `json:"ruleExecutions,omitempty"`
+	Subchecks        []AuditSubcheck        `json:"subchecks,omitempty"`
+	ContractGaps     []CoverageGap          `json:"contractGaps,omitempty"`
+	ReadGaps         []CoverageGap          `json:"readGaps,omitempty"`
+	ActualRead       []string               `json:"actualRead,omitempty"`
+	Quality          *QualityReview         `json:"quality,omitempty"`
+	Conclusions      []AuditConclusion      `json:"conclusions,omitempty"`
+	FixedConclusions []AuditConclusion      `json:"fixedConclusions,omitempty"`
+	ConclusionDiff   *ConclusionDiff        `json:"conclusionDiff,omitempty"`
+	WindowLedger     []WindowReviewCoverage `json:"windowLedger,omitempty"`
 }
 
 // RuleExecution 保存规则的实际执行结果，和模型返回成功、业务结论分别计量。
@@ -160,12 +167,16 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 	coverage := &Coverage{Status: "complete", RuleExecutions: ruleExecutions(catalog, checks),
 		Subchecks:    publishGradeCoverage(resolveAuditSubchecks(plan, checks), batch.GradeSubchecks, docs),
 		WindowLedger: slices.Clone(batch.WindowLedger)}
+	coverage.ActualRead = slices.Clone(batch.ActualRead)
+	coverage.Quality = batch.Quality
+	recordRequiredReadGaps(coverage, plan, batch.ActualRead)
 	if batch.Coverage != nil {
 		coverage.Status, coverage.Gaps = batch.Coverage.Status, slices.Clone(batch.Coverage.Gaps)
 		coverage.Subchecks = append(coverage.Subchecks, batch.Coverage.Subchecks...)
 	}
 	coverage.Subchecks = append(coverage.Subchecks, subsystemRowCoverage(docs, checks)...)
 	coverage.Subchecks = coalesceCheckedInterconnection(coverage.Subchecks)
+	recordRuleContractGaps(coverage, plan, docs)
 	coalesceSemanticDateCoverage(coverage, docs)
 	recordRequiredFieldGaps(coverage)
 	removeSettledFieldPlaceholders(coverage)

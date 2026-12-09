@@ -4,7 +4,7 @@ import {
   filingRuleCheckLabels, filingRuleExecutionLabels, filingRuleReviewLabels, formatTime,
 } from './domain.ts'
 import type {
-  FilingAuditCoverage, FilingAuditIssue, FilingAuditSubcheck, FilingRuleEvidence, FilingRuleReview,
+  FilingAuditCoverage, FilingAuditIssue, FilingAuditQualityFinding, FilingAuditSubcheck, FilingRuleEvidence, FilingRuleReview,
 } from './domain.ts'
 import { filingReviewRuleId, hasPhysicalFilingLocation, issueReviewCitations, sameFilingCitationPosition } from './filingReviewEvidence.ts'
 import type { reviewRows } from './filingReviewEvidence.ts'
@@ -40,6 +40,10 @@ type PassedEntry = { label: string; details: Set<string>; evidence: FilingRuleEv
 export const filingReviewRiskLabels = {
   defect: '明确缺陷', pending: '待核实', passed: '已通过', not_applicable: '不适用',
 }
+
+export const filingQualityCategoryLabels = {
+  text: '文字质量', business_description: '业务描述', system_description: '系统描述', classification: '定级准确性',
+} as const
 export type FilingReviewRisk = keyof typeof filingReviewRiskLabels
 
 /**
@@ -170,7 +174,8 @@ export function filingReviewPublication<Row extends ExportRow>(rows: readonly Ro
       if (risk) riskCounts[risk]++
     }
   }
-  return { compact, visibleIssues: publishedIssues, attention, titles, ruleTitle, summaries, passedGroups, cards, riskCounts }
+  const quality = coverage?.quality?.findings ?? []
+  return { compact, visibleIssues: publishedIssues, attention, titles, ruleTitle, summaries, passedGroups, cards, riskCounts, quality }
 }
 
 /**
@@ -295,6 +300,16 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
       records.push([ruleTitle(entry.ruleId), '待核事项', '待核实', '覆盖回执', note, anchor, '', '', '', ''])
     }
   }
+  const qualitySources = [...model.visibleIssues, ...model.attention]
+  for (const finding of model.quality) {
+    if (qualityFindingRepeatsAudit(finding, qualitySources)) continue
+    const anchor = (finding.evidence ?? []).map(evidence => formatCitation({ evidence })).join('\n')
+    records.push([
+      filingQualityCategoryLabels[finding.category], '语义质量',
+      finding.severity === 'defect' ? '发现明确缺陷' : '建议关注', 'AI 语义质量',
+      finding.message, anchor, '', '', '', '',
+    ])
+  }
   if (context.legacyReview) {
     records.push(['系统信息和单位信息', '历史人工审核', '', '', '', '', ...savedRuleReview(context.legacyReview)])
   }
@@ -325,6 +340,7 @@ const summaryPlaceholders = new Set([
   '请核对原件中本项的实填内容;目前无法确认引用位置或字段对应关系',
   '请核对原件是否明确记载本检查项所需内容',
   '请核对原件中承担本系统数据安全管理职责的部门及分工',
+  '已从本对象的实际原文核对字段',
 ])
 
 /**
@@ -344,12 +360,21 @@ function isUnlocatedSummaryPlaceholder(issue: FilingAuditIssue) {
  * 参数 message 为原有说明，represented 为已有结论比较键，removePlaceholders 表示待核摘要。
  * 返回值 保持顺序的实际业务结论。
  */
+// checkpointLabelOnly 用途 过滤只有检查点编号和名称、没有实际结论的摘要行。
+// 参数 line 为规则摘要的一行。
+// 返回值 仅标签且不含结论词时为真。
+function checkpointLabelOnly(line: string) {
+  const text = line.trim()
+  return /^R\d{2}(?:-\d{2})?\s+/u.test(text) &&
+    !/一致|符合|不符合|已|核对|填写|缺失|不一致|待|应|为|是|否|通过|不通过|需|请|建议|等级|日期|得分/u.test(text)
+}
+
 function filingRuleSummaryText(message: string, represented: readonly string[], removePlaceholders = false) {
   const seen = new Set(represented)
   const lines = message.split(/\r?\n/u).flatMap(line => {
     const key = ruleSummaryLineKey(line)
     if (!key || key === '已核对本检查点的原件依据' || seen.has(key) ||
-      removePlaceholders && summaryPlaceholders.has(key)) return []
+      removePlaceholders && summaryPlaceholders.has(key) || checkpointLabelOnly(line)) return []
     seen.add(key)
     return [line.trim()]
   })
@@ -367,7 +392,8 @@ function filingReviewPassedGroups(rows: readonly ExportRow[], passed: readonly F
   const groups = new Map<string, Map<string, PassedEntry>>()
   for (const { item, check, citations } of rows) {
     if (check?.status === 'pass') {
-      addPassedEntry(groups, item.ruleId, item.title, '', citations.map(citation => citation.evidence))
+      addPassedEntry(groups, item.ruleId, item.title,
+        filingRuleSummaryText(check.message ?? '', []), citations.map(citation => citation.evidence))
     }
   }
   for (const item of passed) {
@@ -389,7 +415,10 @@ function addPassedEntry(groups: Map<string, Map<string, PassedEntry>>, ruleId: s
 ) {
   const group = groups.get(ruleId) ?? new Map<string, PassedEntry>()
   const entry = group.get(label) ?? { label, details: new Set<string>(), evidence: [] }
-  if (note && note !== label) entry.details.add(note)
+  for (const line of note.split(/\r?\n/u)) {
+    const detail = line.trim()
+    if (detail && detail !== label && !summaryPlaceholders.has(detail)) entry.details.add(detail)
+  }
   for (const ref of evidence) {
     if (!entry.evidence.some(prior => sameFilingCitationPosition(prior, ref) && prior.quote === ref.quote)) entry.evidence.push(ref)
   }
@@ -755,4 +784,330 @@ function csvRow(cells: readonly string[]) {
     const safe = /^(?:[\t\r\n]|\s*[=+@-])/u.test(value) ? "'" + value : value
     return '"' + safe.replaceAll('"', '""') + '"'
   }).join(',')
+}
+export type QualityAuditSource = { message: string; evidence?: readonly FilingRuleEvidence[] }
+
+/**
+ * 用途 判断质量意见是否已由同一批次的审核问题覆盖，避免页面和 CSV 重复展示。
+ * 参数 finding 为质量意见，sources 为当前批次的已发布问题和待核回执。
+ * 返回值 原件引用重叠且结论文字相近时为真。
+ */
+export function qualityFindingRepeatsAudit(
+  finding: FilingAuditQualityFinding,
+  sources: readonly QualityAuditSource[],
+) {
+  const refs = finding.evidence ?? []
+  if (!refs.length) return false
+  return sources.some(source => {
+    if (!qualityTextsOverlap(finding.message, source.message)) return false
+    return refs.some(ref => (source.evidence ?? []).some(other => qualityEvidenceOverlap(ref, other)))
+  })
+}
+
+/** 用途 归一质量意见与审核结论的文字，忽略排版和标点。 */
+function qualityTextKey(text: string) {
+  return text.normalize('NFKC').replace(/[\s\p{P}\p{S}]+/gu, '')
+}
+
+/** 用途 用包含关系或二元组重合度判断两条结论是否在说同一件事。 */
+function qualityTextsOverlap(first: string, second: string) {
+  const a = qualityTextKey(first), b = qualityTextKey(second)
+  if (!a || !b) return false
+  if (a === b || a.includes(b) || b.includes(a)) return true
+  if (a.length < 8 || b.length < 8) return false
+  const grams = (text: string) => {
+    const set = new Set<string>()
+    for (let index = 0; index < text.length - 1; index++) set.add(text.slice(index, index + 2))
+    return set
+  }
+  const left = grams(a), right = grams(b)
+  let common = 0
+  for (const gram of left) if (right.has(gram)) common++
+  return common * 2 / (left.size + right.size) >= 0.55
+}
+
+/** 用途 判断两条证据是否指向同一原件片段，允许段落写法有空格差异。 */
+function qualityEvidenceOverlap(first: FilingRuleEvidence, second: FilingRuleEvidence) {
+  if (first.attachmentId !== second.attachmentId) return false
+  if (sameFilingCitationPosition(first, second)) return true
+  const a = qualityTextKey(first.quote ?? ''), b = qualityTextKey(second.quote ?? '')
+  return Boolean(a && b && (a.includes(b) || b.includes(a)))
+}
+
+export type AuditConclusionKind = 'defect' | 'pending' | 'attention' | 'conflict'
+export type DesignationChange = 'new' | 'changed' | 'existing' | 'fixed'
+export interface AuditConclusion {
+  id: string
+  domain: string
+  domainLabel: string
+  title: string
+  conclusion: AuditConclusionKind
+  reason: string
+  conflict?: string
+  blocker?: string
+  carriedOver?: boolean
+  relatedCount?: number
+  blockedChecks?: string[]
+  checkKey?: string
+  scopeKey?: string
+  change?: DesignationChange
+  previousConclusion?: string
+  evidence: FilingRuleEvidence[]
+  sources: string[]
+  ruleIds: string[]
+  quality: boolean
+}
+
+export const auditConclusionLabels: Record<AuditConclusionKind, string> = {
+  defect: '明确缺陷', pending: '待核实', attention: '建议关注', conflict: '结论冲突',
+}
+
+export const auditBlockerLabels: Record<string, string> = {
+  object: '对象未确认', material: '材料未配对', evidence: '缺证据/位置', manual: '需人工核对', execution: '执行未完成', other: '其他待核',
+}
+
+/** 用途 为历史批次前端回退结论补上待核阻塞类型。 */
+export type AttentionGrade = 'check' | 'text' | 'hint'
+
+export const attentionGradeLabels: Record<AttentionGrade, string> = {
+  check: '需核对',
+  text: '文字修改',
+  hint: '提示',
+}
+
+/** 用途 将建议关注分为需核对、文字修改和一般提示，避免文字类质量意见淹没业务问题。 */
+export function auditAttentionGrade(finding: AuditConclusion): AttentionGrade | '' {
+  if (finding.conclusion !== 'attention' || !finding.quality) return ''
+  const text = finding.reason.replace(/\s/gu, '')
+  if (/错别字|重复|语病|用词|标点|空格|语句|表述|缩写|大小写|连写|格式/u.test(text)) return 'text'
+  if (/不一致|矛盾|冲突|不符|缺少|未说明|未填写|依据不足|无法确认|待核对/u.test(text)) return 'check'
+  return 'hint'
+}
+
+export function auditFindingBlocker(finding: AuditConclusion) {
+  if (finding.blocker && finding.blocker !== 'material') return finding.blocker
+  const text = finding.reason.replace(/\s/gu, '')
+  if (/超时|执行失败|模型未完成|未完成|中断|失败/u.test(text)) return 'execution'
+  if (/同一定级对象|对象归属|对象名称|名称不同|实填名称不同/u.test(text)) return 'object'
+  if (finding.blocker) return finding.blocker
+  if (/暂未确认|双边材料|未提供|未上传|缺少材料|未取得|材料缺失/u.test(text)) return 'material'
+  if (/引用位置|坐标|定位|不可读|无法确认|空白|未填写/u.test(text)) return 'evidence'
+  if (/待人工|请核对|需人工|人工核验|人工复核|待确认/u.test(text)) return 'manual'
+  return 'other'
+}
+
+const auditDomainRules: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ['unit', ['unit_information']],
+  ['system', ['system_information', 'protection_level', 'classification_date', 'assets']],
+  ['business', ['business_description', 'carried_data']],
+  ['responsibility', ['responsible_person', 'responsible_entity', 'seals']],
+  ['material', ['filing_certificate']],
+]
+
+/**
+ * 用途 把规则问题、子项回执、语义质量和覆盖缺口归并成按审核域组织的统一结论。
+ * 参数 rows、unassigned、coverage 与发布口径一致；compact 为是否使用整批范围。
+ * 返回值 不含已通过明细的只读结论列表和按审核域分组。
+ */
+export function filingAuditConclusions<Row extends ExportRow>(rows: readonly Row[], unassigned: readonly FilingAuditIssue[],
+  coverage?: FilingAuditCoverage, compact = false,
+) {
+  const model = filingReviewPublication(rows, unassigned, coverage, compact)
+  if (coverage?.conclusions?.length) {
+    return summarizeAuditConclusions(coverage.conclusions.map(item => ({
+      id: item.id, domain: item.domain, domainLabel: item.domainLabel, title: item.title,
+      conclusion: item.conclusion as AuditConclusionKind, reason: item.reason, conflict: item.conflict,
+      blocker: item.blocker, carriedOver: item.carriedOver, relatedCount: item.relatedCount,
+      blockedChecks: item.blockedChecks, checkKey: item.checkKey, scopeKey: item.scopeKey, change: item.change,
+      previousConclusion: item.previousConclusion, evidence: item.evidence ?? [],
+      sources: item.sources ?? [], ruleIds: item.ruleIds ?? [], quality: Boolean(item.quality),
+    })), model.riskCounts.passed, coverage.conclusionDiff)
+  }
+  const conclusions: AuditConclusion[] = []
+  const seen = new Set<string>()
+  const add = (finding: AuditConclusion) => {
+    const key = finding.domain + '\x00' + finding.reason + '\x00' + finding.evidence.map(item => item.quote).join('|')
+    if (seen.has(key)) return
+    seen.add(key)
+    conclusions.push(finding)
+  }
+  for (const issue of model.visibleIssues) {
+    const risk = filingIssueRisk(issue)
+    if (!risk) continue
+    const ruleId = filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) ?? ''
+    add({
+      id: issue.issueId,
+      ...conclusionDomain(ruleId),
+      title: model.ruleTitle(ruleId),
+      conclusion: risk === 'defect' ? 'defect' : 'pending',
+      reason: localizeAuditCheckpointText(issue.message),
+      evidence: issueReviewCitations(issue).map(citation => citation.evidence),
+      sources: [filingIssueSourceLabels[issue.source]],
+      ruleIds: [ruleId],
+      quality: false,
+    })
+  }
+  for (const entry of model.attention) {
+    const risk = filingAttentionRisk(entry)
+    if (risk === 'passed' || risk === 'not_applicable') continue
+    const ruleId = entry.ruleId ?? ''
+    add({
+      id: 'attention:' + (entry.publicationKey ?? ruleId + ':' + entry.message),
+      ...conclusionDomain(ruleId),
+      title: model.ruleTitle(ruleId),
+      conclusion: risk === 'defect' ? 'defect' : 'pending',
+      reason: localizeAuditCheckpointText(entry.message || entry.label || '待核事项'),
+      evidence: entry.evidence,
+      sources: [entry.kind === 'gap' ? '覆盖缺口' : '覆盖回执'],
+      ruleIds: [ruleId],
+      quality: false,
+    })
+  }
+  for (const finding of model.quality) {
+    const duplicate = conclusions.find(item => qualityFindingRepeatsAudit(finding,
+      [{ message: item.reason, evidence: item.evidence }]))
+    if (duplicate) {
+      duplicate.quality = true
+      if (!duplicate.sources.includes('语义质量')) duplicate.sources.push('语义质量')
+      continue
+    }
+    const domain = finding.category === 'business_description' ? conclusionDomain('business_description')
+      : finding.category === 'system_description' ? conclusionDomain('system_information')
+        : finding.category === 'classification' ? conclusionDomain('protection_level') : conclusionDomain('')
+    add({
+      id: 'quality:' + finding.category + ':' + finding.message,
+      ...domain,
+      title: filingQualityCategoryLabels[finding.category],
+      conclusion: finding.severity === 'defect' ? 'defect' : 'attention',
+      reason: finding.message,
+      evidence: finding.evidence ?? [],
+      sources: ['语义质量'],
+      ruleIds: [],
+      quality: true,
+    })
+  }
+  const merged: AuditConclusion[] = []
+  for (const finding of conclusions) {
+    const prior = merged.find(item => item.domain === finding.domain &&
+      qualityTextsOverlap(item.reason, finding.reason) &&
+      (item.evidence.length === 0 && finding.evidence.length === 0 ||
+        item.evidence.some(ref => finding.evidence.some(other => qualityEvidenceOverlap(ref, other)))))
+    if (!prior) {
+      merged.push(finding)
+      continue
+    }
+    prior.quality = prior.quality || finding.quality
+    for (const source of finding.sources) if (!prior.sources.includes(source)) prior.sources.push(source)
+    for (const ref of finding.evidence) {
+      if (!prior.evidence.some(other => qualityEvidenceOverlap(ref, other))) prior.evidence.push(ref)
+    }
+    if (conclusionRank[finding.conclusion] < conclusionRank[prior.conclusion]) prior.conclusion = finding.conclusion
+  }
+  const order = new Map(auditDomainRules.map(([domain], index) => [domain, index]))
+  merged.sort((left, right) => (order.get(left.domain) ?? 99) - (order.get(right.domain) ?? 99) ||
+    conclusionRank[left.conclusion] - conclusionRank[right.conclusion])
+  return summarizeAuditConclusions(merged, model.riskCounts.passed, coverage?.conclusionDiff)
+}
+
+const conclusionRank: Record<AuditConclusionKind, number> = { conflict: 0, defect: 1, pending: 2, attention: 3 }
+
+function conclusionDomain(ruleId: string) {
+  const domain = auditDomainRules.find(([, rules]) => rules.includes(ruleId))?.[0] ?? 'other'
+  return { domain, domainLabel: ({ unit: '单位信息', system: '系统信息与定级', business: '业务与数据', responsibility: '责任与签章', material: '备案材料', other: '其他事项' } as Record<string, string>)[domain] ?? '其他事项' }
+}
+
+/**
+ * 用途 把统一审核结论导出为一行一个结论的 CSV，供业务复核使用。
+ * 参数 result 为统一结论结果，context 提供备案对象、范围和版本。
+ * 返回值 带 BOM 的 CSV 文本和建议文件名。
+ */
+export function buildAuditConclusionDownload(
+  result: ReturnType<typeof filingAuditConclusions>,
+  context: { title: string; scope: string; revision: number },
+  reviews: Record<string, { decision: 'confirmed' | 'dismissed' | 'checked'; remark: string; reviewer: string; reviewedAt: string }> = {},
+) {
+  const columns = ['备案对象', '批注范围', '材料版本', '审核域', '审核项', '结论', '原因', '来源', '原件出处',
+    '人工结论', '人工备注', '审核人', '审核时间']
+  const rows = result.conclusionList.map(finding => {
+    const review = reviews[finding.id]
+    const rawLabel = auditConclusionLabels[finding.conclusion]
+    const effectiveLabel = review?.decision === 'confirmed'
+      ? (finding.conclusion === 'defect' ? rawLabel : '明确缺陷（人工确认）')
+      : review?.decision === 'dismissed' ? '人工不采纳' : review?.decision === 'checked' ? '人工已核对' : rawLabel
+    return [
+      context.title, context.scope, String(context.revision), finding.domainLabel, finding.title,
+      effectiveLabel, [finding.reason, finding.conflict].filter(Boolean).join('；'), [...new Set(finding.sources)].join(' / '),
+      finding.evidence.map(evidence => formatCitation({ evidence })).join('\n'),
+      review ? { confirmed: '确认缺陷', dismissed: '不采纳', checked: '已核对' }[review.decision] : '',
+      review?.remark ?? '', review?.reviewer ?? '', review?.reviewedAt ? formatTime(review.reviewedAt) : '',
+    ]
+  })
+  rows.push([context.title, context.scope, String(context.revision), '全部', '已通过项',
+    '已通过', String(result.passedCount), '原件核验', '', '', '', '', ''])
+  const base = [context.title, context.scope].filter(Boolean).join('-').replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '-')
+  return { text: '\ufeff' + [csvRow(columns), ...rows.map(csvRow)].join('\r\n') + '\r\n',
+    fileName: [...base].slice(0, 58).join('') + '-审核结论.csv' }
+}
+
+function summarizeAuditConclusions(list: AuditConclusion[], passedCount: number,
+  diff?: {
+    new: number; changed: number; existing: number; fixed: number
+    previousTotal?: number; currentTotal?: number; matched?: number; consistencyRate?: number
+    previousCounts?: Record<string, number>; currentCounts?: Record<string, number>
+    recalls?: Record<string, { expected: number; matched: number; rate: number }>
+    recallExpected?: number; recallMatched?: number; recallRate?: number
+  }) {
+  return {
+    conclusionList: list,
+    conclusionGroups: [...new Map(list.map(item => [item.domain, item.domainLabel]))]
+      .map(([domain, domainLabel]) => ({ domain, domainLabel, items: list.filter(item => item.domain === domain) })),
+    conclusionCounts: list.reduce((counts, item) => {
+      counts[item.conclusion]++
+      return counts
+    }, { defect: 0, pending: 0, attention: 0, conflict: 0 }),
+    passedCount,
+    diff,
+  }
+}
+
+export interface BenchmarkReviewDecision {
+  decision: 'confirmed' | 'dismissed' | 'checked'
+  remark?: string
+  reviewer?: string
+  reviewedAt?: string
+}
+
+/** 用途 将人工确认的结论导出为绝对召回基准标注，供 filing-audit-benchmark 使用。 */
+export function buildAuditBenchmarkLabels(list: AuditConclusion[], reviews: Record<string, BenchmarkReviewDecision>) {
+  const labels = list.filter(finding => reviews[finding.id]?.decision === 'confirmed').map(finding => {
+    const review = reviews[finding.id]
+    return {
+      id: finding.id,
+      domain: finding.domain,
+      domainLabel: finding.domainLabel,
+      title: finding.title,
+      sourceConclusion: finding.conclusion,
+      effectiveConclusion: 'defect',
+      conclusion: 'defect',
+      reason: finding.reason,
+      evidence: finding.evidence,
+      checkKey: finding.checkKey,
+      scopeKey: finding.scopeKey,
+      humanDecision: review?.decision ?? '',
+      humanRemark: review?.remark ?? '',
+      reviewer: review?.reviewer ?? '',
+      reviewedAt: review?.reviewedAt ?? '',
+    }
+  })
+  return {
+    text: JSON.stringify(labels, null, 2) + '\n',
+    fileName: '审核结论-绝对召回基准标注.json',
+  }
+}
+
+/** 用途 判断当前完整审核结果能否作为未变化材料的条件缓存直接复用。 */
+export function canReuseCompletedAudit(stale: boolean | undefined, coverage: { status?: string; quality?: { status?: string } } | undefined) {
+  // 覆盖或质量 partial 也可复用，页面必须保留提示；材料过期则不得复用。
+  return !stale && (coverage?.status === 'complete' || coverage?.status === 'partial') &&
+    (coverage.quality?.status === 'complete' || coverage.quality?.status === 'partial')
 }

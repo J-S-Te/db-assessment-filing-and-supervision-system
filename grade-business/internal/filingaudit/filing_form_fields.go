@@ -205,6 +205,18 @@ func filingDateFieldAt(doc Document, index int, actual []Line) (string, *value) 
 // checkFilingDatePair 用途 按日比较同一对象的定级时间和填表日期。
 // 参数 out 为本规则结论，classification 和 filledDate 为同一表三记录的两栏。
 // 返回值 无。
+// dateFieldBlank 用途 识别日期栏只剩模板占位而没有实际数字。
+// 参数 field 为已定位的日期值。
+// 返回值 有原件位置但没有任何日期数字时为真。
+func dateFieldBlank(field *value) bool {
+	if field == nil || field.source.Location == "" {
+		return false
+	}
+	text := strings.TrimSpace(field.text)
+	return text != "" && !strings.ContainsAny(text, "0123456789０１２３４５６７８９") &&
+		strings.ContainsAny(text, "年月日")
+}
+
 func checkFilingDatePair(out *evaluation, classification, filledDate *value) {
 	var dates [2]string
 	for i, field := range []*value{classification, filledDate} {
@@ -216,7 +228,11 @@ func checkFilingDatePair(out *evaluation, classification, filledDate *value) {
 	start, end := dates[0], dates[1]
 	switch {
 	case start == "" || end == "":
-		out.Manual = append(out.Manual, "备案表定级时间或填表日期缺少可核对的完整日期")
+		if dateFieldBlank(classification) || dateFieldBlank(filledDate) {
+			out.Failed = append(out.Failed, "备案表定级时间或填表日期未填写")
+		} else {
+			out.Manual = append(out.Manual, "备案表定级时间或填表日期缺少可核对的完整日期")
+		}
 	case start != end:
 		out.Failed = append(out.Failed, "备案表定级时间与填表日期不一致（"+start+" 与 "+end+"）")
 	}

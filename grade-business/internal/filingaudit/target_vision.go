@@ -14,7 +14,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-const targetVisionDeadline = 8 * time.Second
+const targetVisionDeadline = 15 * time.Second
 const targetVisionGroup = "target_vision"
 
 const topologyVisionInstructions = `直接读取原图，分别核对安全域分区名称、图中实际标注的边界防护设备、核心服务器及它们的部署区域、连线端点和连接方式。与同份报告 R02 逐项对照。每一维度分别给出 match、conflict 或 unreadable。只有原图及正文都明确写出的信息才能判一致或差异；正文未写连线时不从同一区域或设备名称推断连线。observed 写实际读到的图上名称、区域或连线端点，citation 写同一维度的 R02 原句与 sourceId。
@@ -67,12 +67,16 @@ func (d *DeepSeek) FilingVisionEnabled() bool {
 // 参数 ctx、object、sources 为本批授权、对象边界和脱敏原文。
 // 返回值 明确获准的原图与原件比对输入，歧义或缺证时交由原流程。
 func (d *DeepSeek) planTargetVision(ctx context.Context, object semanticObject, sources []preparedSource) []targetVisionJob {
-	if !d.TargetVisionEnabled() || !TargetImagesAuthorized(ctx) || object.unresolved {
+	if !d.TargetVisionEnabled() || !TargetImagesAuthorized(ctx) {
 		return nil
 	}
 	var jobs []targetVisionJob
 	for _, doc := range object.documents {
 		for _, image := range doc.TargetImages {
+			// 报告拓扑图可先独立观察；对象归属未定时仍保留图内事实，供后续关联。
+			if !targetVisionAllowedForObject(object, doc, image) {
+				continue
+			}
 			if slices.ContainsFunc(doc.Images, func(approved Image) bool {
 				return approved.Approved && approved.RuleID == image.RuleID &&
 					(image.Topology && approved.Topology || image.CertificateTechnology != "" &&
@@ -546,4 +550,8 @@ func targetImageReceipt(job targetVisionJob, key, title, quote, pass, fail strin
 			Text: out.Message, Evidence: out.Evidence}
 	}
 	return out
+}
+
+func targetVisionAllowedForObject(object semanticObject, doc Document, image Image) bool {
+	return !object.unresolved || isReportTopology(doc, image)
 }

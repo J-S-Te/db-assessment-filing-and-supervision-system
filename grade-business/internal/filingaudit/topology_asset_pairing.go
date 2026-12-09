@@ -234,6 +234,8 @@ func verifyTopologyAssetName(finding reviewFinding, refs []Evidence) reviewFindi
 			relation := "一致"
 			if targetAssetNameKey(imageName) != targetAssetNameKey(textName) {
 				finding.Kind, relation = "defect", "不一致"
+			} else if strings.TrimSpace(imageName) != strings.TrimSpace(textName) {
+				relation = "按同义词归一后一致"
 			}
 			if finding.Place == "" {
 				finding.Place = cited[0].Location

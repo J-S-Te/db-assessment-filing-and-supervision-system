@@ -48,10 +48,10 @@ func TestFilingIndustryOtherRemarkPresence(t *testing.T) {
 	for _, tc := range []struct {
 		option, remark, status string
 	}{
-		{"☑99其他", "____", "issue_found"},
+		{"☑99其他", "____", "checked"},
 		{"☑99其他", "合成档案业务", "checked"},
-		{"☑99其他", "XXX", "issue_found"},
-		{"☑099其他", "____", "issue_found"},
+		{"☑99其他", "XXX", "checked"},
+		{"☑099其他", "____", "checked"},
 		{"☑099其他", "合成档案业务", "checked"},
 	} {
 		doc := branchWordFixture(t, "表一 单位基本情况", [][]string{{"13", "行业类别", tc.option + "：" + tc.remark}})

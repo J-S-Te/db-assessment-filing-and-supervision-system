@@ -264,16 +264,20 @@ func compactReportInstructions(checks []checkpointRegistration) string {
 // compactSemanticWireSources 用途 只编码模型取证所需的来源属性，物理回跳信息留在本机索引。
 // 参数 sources 为本轮供应的已脱敏真实原文。
 // 返回值 精简的来源列表，sourceId 与服务端证据索引完全一致。
-func compactSemanticWireSources(sources []preparedSource) []semanticPromptSource {
+func compactSemanticWireSources(sources []preparedSource, includeRead bool) []semanticPromptSource {
 	out := make([]semanticPromptSource, 0, len(sources))
 	for _, src := range sources {
 		p := src.Prompt
-		out = append(out, semanticPromptSource{
+		item := semanticPromptSource{
 			ID: p.ID, Text: p.Text, Metadata: p.Metadata, Kind: p.Kind, RuleID: p.RuleID,
 			Structure: p.Structure, Matrix: p.Matrix, DataSection: p.DataSection, AssetContext: p.AssetContext,
 			BusinessSection: p.BusinessSection, ProtectionContext: p.ProtectionContext,
 			CertificateTechnology: p.CertificateTechnology,
-		})
+		}
+		if includeRead {
+			item.FileName, item.Location = p.File, p.Location
+		}
+		out = append(out, item)
 	}
 	return out
 }
@@ -291,4 +295,6 @@ type semanticPromptSource struct {
 	BusinessSection       string          `json:"businessSection,omitempty"`
 	ProtectionContext     bool            `json:"protectionContext,omitempty"`
 	CertificateTechnology string          `json:"certificateImageFor,omitempty"`
+	FileName              string          `json:"fileName,omitempty"`
+	Location              string          `json:"location,omitempty"`
 }

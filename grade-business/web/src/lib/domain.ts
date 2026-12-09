@@ -129,6 +129,66 @@ export interface FilingAuditSubcheck {
   evidence?: FilingRuleEvidence[]
 }
 
+export interface FilingAuditQualityFinding {
+  category: 'text' | 'business_description' | 'system_description' | 'classification'
+  type?: string
+  severity: 'advisory' | 'defect'
+  message: string
+  wrong?: string
+  correct?: string
+  location?: string
+  carriedOver?: boolean
+  evidence?: FilingRuleEvidence[]
+}
+
+export interface FilingAuditQuality {
+  status: 'complete' | 'partial' | 'skipped' | 'disabled' | string
+  findings?: FilingAuditQualityFinding[]
+  dropped?: number
+}
+
+export interface FilingAuditConclusion {
+  id: string
+  domain: string
+  domainLabel: string
+  title: string
+  conclusion: string
+  reason: string
+  conflict?: string
+  blocker?: string
+  carriedOver?: boolean
+  relatedCount?: number
+  blockedChecks?: string[]
+  checkKey?: string
+  scopeKey?: string
+  change?: 'new' | 'changed' | 'existing' | 'fixed'
+  previousConclusion?: string
+  evidence?: FilingRuleEvidence[]
+  sources?: string[]
+  ruleIds?: string[]
+  quality?: boolean
+}
+
+export interface FilingConclusionReview {
+  conclusionId: string
+  decision: 'confirmed' | 'dismissed' | 'checked'
+  remark: string
+  version: number
+  reviewer: string
+  reviewedAt: string
+}
+
+export interface FilingConclusionReviewItem extends FilingAuditConclusion {
+  effectiveConclusion?: string
+  review?: FilingConclusionReview
+}
+
+export interface FilingConclusionReviewPage {
+  materialRevision: number
+  available: boolean
+  items: FilingConclusionReviewItem[]
+}
+
 export interface FilingAuditCoverage {
   status: 'complete' | 'partial' | 'unknown'
   gaps?: {
@@ -149,6 +209,16 @@ export interface FilingAuditCoverage {
     status: FilingRuleExecutionStatus
   }[]
   subchecks?: FilingAuditSubcheck[]
+  quality?: FilingAuditQuality
+  conclusions?: FilingAuditConclusion[]
+  fixedConclusions?: FilingAuditConclusion[]
+  conclusionDiff?: {
+    new: number; changed: number; existing: number; fixed: number
+    previousTotal?: number; currentTotal?: number; matched?: number; consistencyRate?: number
+    previousCounts?: Record<string, number>; currentCounts?: Record<string, number>
+    recalls?: Record<string, { expected: number; matched: number; rate: number }>
+    recallExpected?: number; recallMatched?: number; recallRate?: number
+  }
   windowLedger?: FilingWindowCoverage[]
 }
 
@@ -251,6 +321,7 @@ export interface PrecheckStageDetail {
   requests: {
     id: string
     stage: string
+    kind?: string
     contentAvailable?: boolean
     ruleIds?: string[]
     outcome: string

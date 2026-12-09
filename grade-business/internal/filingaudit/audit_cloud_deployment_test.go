@@ -22,22 +22,10 @@ func TestYuhuanOriginalCloudDeploymentAndNumberedR02(t *testing.T) {
 		t.Error("报告中部署模式原句应留在 R02")
 	}
 	_, issues := InitialPreparedAuditReview(docs, PlanAuditSubchecks(docs, Unit{}))
-	deployment := slices.IndexFunc(issues, func(issue Issue) bool {
+	if slices.ContainsFunc(issues, func(issue Issue) bool {
 		return issue.CheckKey == "form_report_cloud_deployment"
-	})
-	if deployment < 0 {
-		t.Error("未公布独立的云计算部署模式不一致")
-	} else {
-		issue := issues[deployment]
-		if issue.Kind != "cross_defect" || issue.Status != "confirmed" || len(issue.Evidence) != 2 ||
-			issue.Evidence[0].AttachmentID != filing.AttachmentID ||
-			issue.Evidence[1].AttachmentID != reportDoc.AttachmentID ||
-			!strings.Contains(issue.Evidence[0].Quote, "公有云") ||
-			!strings.Contains(issue.Evidence[1].Quote, "政务云部署") ||
-			issue.Evidence[0].WordAnchor.Column <= 0 ||
-			issue.Evidence[1].WordAnchor.Paragraph <= 0 {
-			t.Errorf("部署模式缺陷应带双方实填格和正文锚点，实际 %+v", issue)
-		}
+	}) {
+		t.Fatal("政务云属于公有云，不能发布部署模式不一致")
 	}
 	if slices.ContainsFunc(issues, func(issue Issue) bool {
 		return issue.CheckKey == "report_r02_heading_number"
@@ -54,8 +42,10 @@ func TestTableFourAndR02PublishOnlyLocatedDeploymentConflicts(t *testing.T) {
 		name, selected, heading, statement, number string
 		conflict                                   bool
 	}{
-		{"实选公有云和明确政务云模式", "□私有云 ☑公有云 □混合云 □其他____", "( ) 定级对象构成",
-			"该定级对象采用云计算技术，部署模式为政务云部署，云平台为合成平台。", "12345", true},
+		{"实选公有云和政务云部署", "□私有云 ☑公有云 □混合云 □其他____", "( ) 定级对象构成",
+			"该定级对象采用云计算技术，部署模式为政务云部署，云平台为合成平台。", "12345", false},
+		{"实选公有云和明确私有云模式", "□私有云 ☑公有云 □混合云 □其他____", "( ) 定级对象构成",
+			"该定级对象采用云计算技术，部署模式为私有云部署，云平台为合成平台。", "12345", true},
 		{"两侧均为公有云", "☑公有 □私有 □混合", "（二）定级对象构成",
 			"本系统的云计算部署模式：公有云部署。", "12345", false},
 		{"只提平台名称", "☑公有云 □私有云 □混合云", "（二）定级对象构成",
@@ -109,7 +99,7 @@ func TestTableFourAndR02PublishOnlyLocatedDeploymentConflicts(t *testing.T) {
 			if issue.Kind != "cross_defect" || len(issue.Evidence) != 2 ||
 				issue.Evidence[0].WordAnchor.Column != 2 ||
 				issue.Evidence[0].Quote != "☑公有云" ||
-				issue.Evidence[1].Quote != "部署模式为政务云部署" {
+				issue.Evidence[1].Quote != "部署模式为私有云部署" {
 				t.Fatalf("部署模式冲突需要两个准确原文坐标，实际 %+v", issue)
 			}
 		})

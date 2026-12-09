@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
 import { api, errorText, isAbort } from '../lib/api'
+import { downloadText, safeDownloadPart } from '../lib/download'
 import type { PrecheckCallContent } from '../lib/domain'
 
-const props = defineProps<{ endpoint?: string }>()
+const props = defineProps<{ endpoint?: string; callId?: string; stage?: string }>()
 const detail = ref<PrecheckCallContent>()
 const failure = ref('')
 const controller = new AbortController()
@@ -29,6 +30,20 @@ async function read() {
   }
 }
 
+/**
+ * 用途 下载本次 AI 调用的脱敏请求、回执和校验信息。
+ * 参数 无。
+ * 返回值 无。
+ */
+function downloadContent() {
+  if (!detail.value) return
+  const payload = { callId: props.callId, stage: props.stage, ...detail.value }
+  downloadText(
+    `precheck-call-${safeDownloadPart(props.callId ?? 'call')}.json`,
+    JSON.stringify(payload, null, 2),
+  )
+}
+
 void read()
 onBeforeUnmount(() => controller.abort())
 </script>
@@ -42,6 +57,10 @@ onBeforeUnmount(() => controller.abort())
     </p>
     <p v-else-if="!detail" role="status">正在读取该次调用正文…</p>
     <template v-else>
+      <div class="call-content-heading">
+        <h5>调用正文</h5>
+        <button type="button" class="text-action" @click="downloadContent">下载调用正文</button>
+      </div>
       <h5>发给 AI 的脱敏文本</h5>
       <div v-for="(message, index) in detail.content.request" :key="index">
         <p>{{ labels[message.role] ?? message.role }}</p>
@@ -62,6 +81,7 @@ onBeforeUnmount(() => controller.abort())
 .call-content { display: grid; gap: .35rem; min-inline-size: 0; }
 .call-content :is(h5, p) { margin: 0; }
 .call-content h5 { font-size: .875rem; }
+.call-content-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
 .call-content pre {
   margin: .25rem 0;
   max-block-size: 18rem;

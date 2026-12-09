@@ -214,16 +214,20 @@ func detailFieldOutcome(field string, facts []value, texts map[string]string) ev
 		if pending != "" && !slices.Contains(outcome.Manual, pending) {
 			outcome.Manual = append(outcome.Manual, pending)
 		}
+		if internalFlowAbsent(item.text) {
+			hasNoFlow = true
+			continue
+		}
 		hasSource = hasSource || strings.HasPrefix(item.text, "数据来源单位 ")
 		hasDestination = hasDestination || strings.HasPrefix(item.text, "数据流出单位 ")
-		hasNoFlow = hasNoFlow || item.text == noInternalFlow
 	}
 	if len(outcome.Evidence) == 0 || field != filingInternalFlowField {
 		return outcome
 	}
-	if hasNoFlow && (hasSource || hasDestination) {
-		outcome.Manual = append(outcome.Manual, "同一表六同时写明无内部流转和具体内部流向，请核对实际填报")
-	} else if !hasNoFlow && !(hasSource && hasDestination) {
+	if hasNoFlow {
+		return outcome
+	}
+	if !(hasSource && hasDestination) {
 		direction := "数据流出单位"
 		if !hasSource {
 			direction = "数据来源单位"
@@ -231,6 +235,23 @@ func detailFieldOutcome(field string, facts []value, texts map[string]string) ev
 		outcome.Manual = append(outcome.Manual, "请核对同一表六的"+direction+"是否为本单位内部的部门、机构或系统")
 	}
 	return outcome
+}
+
+// internalFlowAbsent 用途 识别表六 10 某个方向明确填写无流转。
+// 参数 text 为数据来源/流出方向的实填原文。
+// 返回值 该方向为无、没有、暂无或明确无内部流转时为真。
+func internalFlowAbsent(text string) bool {
+	for _, prefix := range []string{"数据来源单位 ", "数据流出单位 "} {
+		if rest, ok := strings.CutPrefix(text, prefix); ok {
+			text = rest
+			break
+		}
+	}
+	switch comparable(strings.Trim(text, " _＿")) {
+	case "无", "没有", "暂无", "无内部流转", "不涉及内部流转", "无本单位内部流转":
+		return true
+	}
+	return false
 }
 
 // detailSelectionPending 用途 核对实际选中的网络互联选项是否填写实际名称。

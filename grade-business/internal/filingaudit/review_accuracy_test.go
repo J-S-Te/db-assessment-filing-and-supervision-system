@@ -60,10 +60,10 @@ func TestCollectReadsTableTwoSystemName(t *testing.T) {
 // TestResponsibleEntityReadsExplicitRoles 验证责任主体和运维主体按明确句式识别。
 func TestResponsibleEntityReadsExplicitRoles(t *testing.T) {
 	docs := []Document{
-		auditFixture(form, "备案表.doc", "单位名称：某市统计局"),
+		auditFixture(form, "备案表.doc", "单位名称：台州市统计局"),
 		auditFixture(report, "定级报告.docx", "（一）责任主体",
-			"民意电话调查CATI系统，系统由某市统计局建设，目前由北京启新纪元数智科技有限公司负责运行维护，"+
-				"某市统计局为该定级对象的定级责任单位，承担定级对象的网络安全和数据安全保护责任。"),
+			"民意电话调查CATI系统，系统由台州市统计局建设，目前由北京启新纪元数智科技有限公司负责运行维护，"+
+				"台州市统计局为该定级对象的定级责任单位，承担定级对象的网络安全和数据安全保护责任。"),
 	}
 	got := filingRuleResult(t, Evaluate(docs, Unit{}, time.Time{}), "responsible_entity")
 	if got.Status != "pass" {
@@ -77,7 +77,7 @@ func TestResponsibleEntityReadsExplicitRoles(t *testing.T) {
 // TestResponsibleEntityFlagsDifferentUnit 验证真正不同的责任主体仍判缺陷。
 func TestResponsibleEntityFlagsDifferentUnit(t *testing.T) {
 	docs := []Document{
-		auditFixture(form, "备案表.doc", "单位名称：某市统计局"),
+		auditFixture(form, "备案表.doc", "单位名称：台州市统计局"),
 		auditFixture(report, "定级报告.docx", "（一）责任主体",
 			"民意电话调查CATI系统，目前由北京启新纪元数智科技有限公司负责运行维护，"+
 				"另一个单位为该定级对象的定级责任单位。"),
@@ -91,8 +91,8 @@ func TestResponsibleEntityFlagsDifferentUnit(t *testing.T) {
 // TestResponsibleEntityDoesNotInventMaintenance 验证短责任主体不会被当成运维主体。
 func TestResponsibleEntityDoesNotInventMaintenance(t *testing.T) {
 	docs := []Document{
-		auditFixture(form, "备案表.doc", "单位名称：某市统计局"),
-		auditFixture(report, "定级报告.docx", "责任主体：某市统计局"),
+		auditFixture(form, "备案表.doc", "单位名称：台州市统计局"),
+		auditFixture(report, "定级报告.docx", "责任主体：台州市统计局"),
 	}
 	got := filingRuleResult(t, Evaluate(docs, Unit{}, time.Time{}), "responsible_entity")
 	if got.Status != "manual" || !strings.Contains(got.Message, "未提取到可核对的运维主体") {

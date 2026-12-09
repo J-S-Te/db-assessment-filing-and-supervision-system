@@ -103,7 +103,9 @@ export function scopedFilingReviewCoverage(coverage?: FilingAuditCoverage, attac
   return { ...coverage, gaps, subchecks: coverage.subchecks?.filter(item =>
     item.evidence?.some(evidence => evidenceInReviewScope(evidence, attachment)) ||
     gaps?.some(gap => gap.subcheckRuleId === item.ruleId && gap.subcheckKey === item.key &&
-      gap.subcheckScopeKey === item.scopeKey)) }
+      gap.subcheckScopeKey === item.scopeKey)),
+  conclusions: coverage.conclusions?.filter(item => !item.evidence?.length ||
+    item.evidence.some(evidence => evidenceInReviewScope(evidence, attachment))) }
 }
 
 /**

@@ -29,9 +29,9 @@ func TestOverlapRunsMatchedComparisonWhileUnrelatedReportIsPending(t *testing.T)
 		documents[2].Lines[1].Text = "定级对象编号：26002"
 		var processing, overlapped atomic.Bool
 		var failSummary atomic.Int32
-		var signalUnrelated sync.Once
 		unrelatedStarted := make(chan struct{})
-		release := make(chan struct{}, 1)
+		release := make(chan struct{})
+		var startUnrelated, releaseUnrelated sync.Once
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			data, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -47,29 +47,24 @@ func TestOverlapRunsMatchedComparisonWhileUnrelatedReportIsPending(t *testing.T)
 			if len(request.Messages) == 2 && strings.Contains(last, "独立合成系统") &&
 				!strings.Contains(last, "合成系统甲") {
 				processing.Store(true)
-				defer processing.Store(false)
+				startUnrelated.Do(func() { close(unrelatedStarted) })
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+				processing.Store(false)
+			} else if len(request.Messages) == 4 && strings.Contains(last, "cross_check") &&
+				strings.Contains(last, "合成系统甲") {
 				if enabled {
-					signalUnrelated.Do(func() { close(unrelatedStarted) })
 					select {
-					case <-release:
+					case <-unrelatedStarted:
 					case <-r.Context().Done():
 						return
 					}
 				}
-			} else if enabled && len(request.Messages) == 2 &&
-				strings.Contains(last, documents[1].FileName) {
-				// 先让无关报告进入在途状态，再让匹配报告的结果触发提前比较。
-				select {
-				case <-unrelatedStarted:
-				case <-r.Context().Done():
-					return
-				}
-			} else if len(request.Messages) == 4 && strings.Contains(last, "cross_check") &&
-				strings.Contains(last, "合成系统甲") && processing.Load() {
-				overlapped.Store(true)
-				select {
-				case release <- struct{}{}:
-				default:
+				if processing.Load() {
+					overlapped.Store(true)
+					releaseUnrelated.Do(func() { close(release) })
 				}
 			}
 			r.Body = io.NopCloser(bytes.NewReader(data))
@@ -82,12 +77,20 @@ func TestOverlapRunsMatchedComparisonWhileUnrelatedReportIsPending(t *testing.T)
 		config.GlobalModelConcurrency = 2
 		model := newDeepSeek(config, "fixture-key")
 		model.endpoint = server.URL
-		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 		var usage []Usage
 		ctx = WithUsageObserver(ctx, func(_ context.Context, call Usage) {
 			usage = append(usage, call)
 		})
-		batch, err := model.AssessBatch(ctx, documents, Unit{}, nil)
+		progress := func(_ string, materials []MaterialReview, _ int) error {
+			// 关闭交叠时让无关报告等到配对两份原件都结清。开启时由实际跨材料请求放行。
+			if !enabled && len(materials) == len(documents) &&
+				materials[0].Status == "reviewed" && materials[1].Status == "reviewed" {
+				releaseUnrelated.Do(func() { close(release) })
+			}
+			return nil
+		}
+		batch, err := model.AssessBatch(ctx, documents, Unit{}, progress)
 		cancel()
 		server.Close()
 		if err != nil || len(batch.Checks) != len(Rules()) {

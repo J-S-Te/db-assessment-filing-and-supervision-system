@@ -129,6 +129,9 @@ func TestFilingDetailDataFlowRequiresInternalParties(t *testing.T) {
 		evidence                  int
 	}{
 		{"本单位信息中心", "本单位内部服务部", "checked", 2},
+		{"无", "无", "checked", 2},
+		{"本单位系统生成", "无", "checked", 2},
+		{"无", "本单位内部服务部", "checked", 2},
 		{"省档案管理平台", "共享交换中心", "insufficient_evidence", 2},
 		{"外部单位：合成来源机构", "本单位内部服务部", "insufficient_evidence", 2},
 		{"外部单位：合成来源机构", "合成接收机构（本单位以外）", "insufficient_evidence", 2},
