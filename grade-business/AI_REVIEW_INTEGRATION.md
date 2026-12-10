@@ -10,9 +10,9 @@
 
 审核入口的路由、菜单和页面授权从主系统的测评报告审核权限派生。同一会话查询 `/api/v1/auth/session` 和 `/api/v1/ai-review/context` 得到一致的权限声明。审核页依据主系统下发的权限和报告可用动作展示办事入口，材料维护要求同时具备报告编辑权限且该报告处于可编辑状态。
 
-正式审核前端从 `DBReportReview-web` 的 `8c121a6` 迁入 [平台前端静态目录](web/public/review/)，后续随平台仓库维护。此目录承载 `integrated.html`、`review-platform.mjs`、`review-evidence.mjs`、样式及三个 WebP 素材。审核入口继续使用平台会话，报告办理跳转到原平台。
+正式审核入口承载于 [平台前端静态目录](web/public/review/)，仅保留 `integrated.html`、`review-platform.mjs` 与 `styles.css`，移除已废弃的静态证据页脚本与登录插画。审核入口继续使用平台会话，报告办理跳转到原平台。
 
-工作台、报告管理、报告接入、执行、结果、问题证据、复核、规则依据、记录和权限共十个页面。报告、材料、办理记录与知识库读取平台接口。配置执行环境后，原报告的审核执行入口提交持久化任务，展示排队、解析、审核、验证和终态。
+`/review/` 聚焦于「报告审核」目录与「上传报告审阅」快捷入口，选中报告后直接进入 Vue 智能对照审阅页 `/reports/:id/ai-review`，同时兼容旧 `#issues?report=<id>`、`#execution?report=<id>` 深链重定向。报告、材料与办理记录读取平台只读接口；配置执行环境后，原报告与独立上传 PDF 均在 Vue 审阅页提交持久化任务，展示排队、解析、审核、验证和终态。
 
 从业务模块目录运行 `corepack pnpm --dir web test` 和 `corepack pnpm --dir web build`。Vite 将审核静态资源复制到 `web/dist/review/`，manager 通过受会话保护的 `/review/` 路由提供这些资源。审核接口与资源回归位于 [前端测试目录](web/tests/)。
 
@@ -20,7 +20,7 @@
 
 工作台和「报告接入」的「上传报告」进入独立 PDF 入口 `/reports/review-upload`。每次接收一份不超过 200 MiB 的 PDF。入口沿用既有上传权限，按上传账号隔离原件。上传成功后直接进入 `/reports/review-upload/:id/ai-review` 预览，并可手动开始审核。独立上传无需备案匹配，材料不进入正式报告目录。测评管理的批量报告导入继续按其业务规则匹配备案。
 
-迁移 `116_report_ai_review_uploads.sql` 登记独立原件，并将审核任务绑定到一份正式报告或一份独立上传。上传使用 `POST /api/v1/ai-review/uploads?requestId=<UUID>`，multipart 字段为 `file`。同账号以同一标识重试相同文件复用上传回执。`GET /api/v1/ai-review/uploads/{id}` 获取材料，`/pdf` 提供本人原件的 Range 预览和摘要。独立原件用其材料 UUID 和固定材料版本 0 接入同一审核任务接口。
+迁移 `116_report_ai_review_uploads.sql` 登记独立原件，并将审核任务绑定到一份正式报告或一份独立上传。上传使用 `POST /api/v1/ai-review/uploads?requestId=<UUID>`，multipart 字段为 `file`。同账号以同一标识重试相同文件复用上传回执。`GET /api/v1/ai-review/uploads` 返回当前账号本人已上传的独立原件及最近审核状态，便于在 `/reports/review-upload` 重新打开历史审阅；`GET /api/v1/ai-review/uploads/{id}` 获取单份材料，`/pdf` 提供本人原件的 Range 预览和摘要。独立原件用其材料 UUID 和固定材料版本 0 接入同一审核任务接口。
 
 监管员和系统管理员可在报告详情的「智能对照审阅」进入 Vue 路由 `/reports/:id/ai-review`。现有 M8 报告详情链接也进入该路由。页面复用同源 PDF.js、Worker、中文 CMap 和标准字体。阅读器通过 `GET /api/v1/reports/{id}/attachments/{attachmentId}/pdf-stream` 按需读取原件区间，同址 HEAD 返回当前原件的 SHA-256。两个方法均沿用报告辖区校验。浏览器同时校验附件 ID 和摘要后开放机器问题跳页及复核。
 
@@ -32,7 +32,7 @@
 
 审核执行页在现有页级结果轮询中读取任务的阶段时间，分别显示报告解析、规则审核和结果校验。进行中阶段的用时以服务器时间为基准在浏览器逐秒更新，进度读取失败时暂停计时，阶段结束后展示持久化的实际用时。解析器回报的补全计数只代表最近一组补全批次。活动阶段没有确定工作量时显示阶段和用时。进度接口只回传阶段及经过校验的数字，不回传私有日志。
 
-平台任务沿用现有业务 PostgreSQL 的案件、权限与附件身份，新增迁移 `109_report_ai_review.sql`。本地任务目录保存冻结输入、正式输出与审核回执。独立的 PostgreSQL 和 SeaweedFS 基础设施未迁移既有平台的案件或附件。迁移 `117_report_ai_review_decisions.sql` 为每个批次的问题记录独立的人工判定历史。每条问题默认显示红色「不通过」，保留问题和原因。具有当前报告复核权限的账号可点选绿色「通过」标记误报，也可改回「不通过」。`POST /api/v1/reports/{id}/ai-review/runs/{runId}/decisions` 保存最新选择及操作者，页级结果随批次返回已保存判定。
+平台任务沿用现有业务 PostgreSQL 的案件、权限与附件身份，新增迁移 `109_report_ai_review.sql`。本地任务目录保存冻结输入、正式输出与审核回执。独立的 PostgreSQL 和 SeaweedFS 基础设施未迁移既有平台的案件或附件。迁移 `117_report_ai_review_decisions.sql` 为每个批次的问题记录独立的人工判定历史。审阅页区分「待复核」「不通过」「通过」三态并展示复核进度、优先级、页码及原文摘录；具有当前报告复核权限的账号可在选中卡片内直接判定、保存复核备注并勾选纳入退回补正草稿。`POST /api/v1/reports/{id}/ai-review/runs/{runId}/decisions` 保存最新选择及操作者，页级结果随批次返回已保存判定。审阅页同时支持切换历史审核批次，并向发起人及系统管理员开放运行中任务的取消入口（`POST /api/v1/reports/{id}/ai-review/runs/{runId}/cancel`）。
 
 审核器正式结果以原字节保存在任务目录，归档上限为 512 MiB，复审按该归档摘要验证父结果。平台验收后流式提取结果摘要、检查账本、问题、缺口、来源索引和模型封锁回执供 PostgreSQL 查询，查询数据上限为 200 MiB。已有入库结果仍可读取。带结果的最终写入最多等待 30 秒。
 
