@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	v2ParserContract = "dbdp-report-v2"
-	v2ReviewContract = "dbdr-review-v2"
+	v2ParserContract  = "dbdp-report-v2"
+	v2ReviewContract  = "dbdr-review-v2"
 	maxPaddleObsBytes = 512 << 20 // 512 MiB 观测包上限
 )
 
@@ -710,48 +710,6 @@ func collectV2PagesAndQuotes(evs []v2EvidenceRef, selected map[int]bool) (*int, 
 	return primary, pages, quotes
 }
 
-func formatV2IssueReason(issue v2Issue) string {
-	parts := []string{}
-	if s := strings.TrimSpace(issue.Summary); s != "" {
-		parts = append(parts, s)
-	}
-	if issue.Calculation != nil {
-		calc := fmt.Sprintf("原报告值：%s；复算值：%s", issue.Calculation.Reported, issue.Calculation.RecomputedExact)
-		if issue.Calculation.RecomputedDecimal != "" && issue.Calculation.RecomputedDecimal != issue.Calculation.RecomputedExact {
-			calc += "（约 " + issue.Calculation.RecomputedDecimal + "）"
-		}
-		parts = append(parts, calc)
-	} else {
-		if obs := strings.TrimSpace(issue.Observed); obs != "" {
-			parts = append(parts, "实印："+obs)
-		}
-		if exp := strings.TrimSpace(issue.Expected); exp != "" {
-			parts = append(parts, "应为："+exp)
-		}
-	}
-	if note := strings.TrimSpace(issue.VerificationNote); note != "" {
-		parts = append(parts, "核证："+note)
-	}
-	return strings.Join(parts, "；")
-}
-
-func formatV2QueueReason(item v2ReviewQueueItem) string {
-	parts := []string{}
-	if s := strings.TrimSpace(item.Summary); s != "" {
-		parts = append(parts, s)
-	}
-	if obs := strings.TrimSpace(item.Observed); obs != "" {
-		parts = append(parts, "实印："+obs)
-	}
-	if exp := strings.TrimSpace(item.Expected); exp != "" {
-		parts = append(parts, "应为："+exp)
-	}
-	if note := strings.TrimSpace(item.VerificationNote); note != "" {
-		parts = append(parts, "核证说明："+note)
-	}
-	return strings.Join(parts, "；")
-}
-
 func formatV2GapLimitation(g v2Gap) string {
 	label := "审核缺口"
 	switch g.Kind {
@@ -779,7 +737,9 @@ func formatV2GapLimitation(g v2Gap) string {
 	return fmt.Sprintf("[%s] %s%s", label, loc, reason)
 }
 
-// projectV2PageItems 将 dbdr-review-v2 的正式问题、待复核项与缺口投影为前端工作台 pageView。
+// projectV2PageItems 用途：将 v2 审核结果投影为工作台视图，单独保留问题摘要和核对信息。
+// 参数：raw 为审核结果；job 提供审核页范围；view 接收投影结果。
+// 返回值：结果契约或页范围无效时返回错误。
 func projectV2PageItems(raw []byte, job Job, view *pageView) error {
 	var doc v2ReviewDoc
 	if len(raw) > maxResultBytes || json.Unmarshal(raw, &doc) != nil || doc.Contract != v2ReviewContract {
@@ -827,7 +787,7 @@ func projectV2PageItems(raw []byte, job Job, view *pageView) error {
 			Code:               strings.TrimSpace(issue.Code),
 			Title:              title,
 			Priority:           v2Priority(issue.Severity),
-			Reason:             formatV2IssueReason(issue),
+			Reason:             strings.TrimSpace(issue.Summary),
 			Observed:           strings.TrimSpace(issue.Observed),
 			Expected:           strings.TrimSpace(issue.Expected),
 			Action:             strings.TrimSpace(issue.SuggestedAction),
@@ -856,7 +816,7 @@ func projectV2PageItems(raw []byte, job Job, view *pageView) error {
 			Code:               strings.TrimSpace(item.Code),
 			Title:              title,
 			Priority:           v2Priority(item.OriginalSeverity),
-			Reason:             formatV2QueueReason(item),
+			Reason:             strings.TrimSpace(item.Summary),
 			Observed:           strings.TrimSpace(item.Observed),
 			Expected:           strings.TrimSpace(item.Expected),
 			VerificationStatus: strings.TrimSpace(item.VerificationStatus),

@@ -3,7 +3,7 @@ import test from 'node:test'
 import {
   adjacentIssuePage, canCancelJob, correctionText, decisionLabels, displayedDecision, formatBatchLabel,
   formatDomain, issuePages, issueTargetPage, matchesRun, readReviewRun, reviewStages, reviewState,
-  reviewSummary, reviewVerdict, runLabels, verdictLabels,
+  reportObservation, reviewSummary, reviewVerdict, runLabels, verdictLabels,
 } from '../src/lib/reportAiReview.ts'
 
 const digest = 'a'.repeat(64)
@@ -41,6 +41,17 @@ test('按实际阶段和回执时间分别展示解析、审核及校验进度',
   const missingBoundary = banner('COMPLETED_WITH_GAPS', [parsing, { stage: 'COMPLETED_WITH_GAPS', occurredAt: observedAt }])
   assert.equal(reviewStages(missingBoundary)[0].seconds, undefined)
   assert(reviewStages(readReviewRun(data)).every(item => item.state === 'done' && item.seconds === undefined))
+})
+
+test('附录 D 固定格式分开展示报载判定与摘录，其他记录按原样展示', () => {
+  const observed = '符合情况=符合；结果记录=根据策略核查；结果记录=补充原文'
+  assert.deepEqual(reportObservation({ domain: 'D', observed }), {
+    reportedStatus: '符合', text: '根据策略核查；结果记录=补充原文',
+  })
+  assert.deepEqual(reportObservation({ domain: 'CH6', observed }), { reportedStatus: '', text: observed })
+  for (const text of ['记录显示不符合', '符合情况=符合；结果记录=']) {
+    assert.deepEqual(reportObservation({ domain: 'D', observed: text }), { reportedStatus: '', text })
+  }
 })
 
 test('历史带缺口批次显示审核完成，缺口不进入问题和原件导航', () => {
