@@ -19,6 +19,57 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  detect-scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go_scope: ${{ steps.scope.outputs.go_scope }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 识别本次变更范围（纯前端 / 仅 AI 报告审核 / 全量）
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" || -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
+            echo "go_scope=full" >> "$GITHUB_OUTPUT"
+            echo "变更范围：全量（事件=${EVENT_NAME}）" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "go_scope=full" >> "$GITHUB_OUTPUT"
+            echo "变更范围：全量（基线提交不可见）" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          mapfile -t changed < <(git diff --name-only "${BASE_SHA}" "${HEAD_SHA}")
+          if (( ${#changed[@]} == 0 )); then
+            echo "go_scope=full" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          scope="none"
+          for file in "${changed[@]}"; do
+            case "$file" in
+              grade-business/web/*|*.md|grade-business/*.md|grade-business/docs/*)
+                ;;
+              grade-business/internal/aireview/*)
+                [[ "$scope" == "none" ]] && scope="aireview"
+                ;;
+              *)
+                scope="full"
+                break
+                ;;
+            esac
+          done
+          echo "go_scope=${scope}" >> "$GITHUB_OUTPUT"
+          printf '变更范围：`go_scope=%s`（共 %d 个文件）\n' "$scope" "${#changed[@]}" >> "$GITHUB_STEP_SUMMARY"
+
   test-web-and-gates:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -46,7 +97,29 @@ jobs:
           compgen -G 'dist/assets/ReviewUpload-*.js'
           compgen -G 'dist/assets/ReportAiReview-*.js'
 
+  test-go-aireview:
+    needs: detect-scope
+    if: needs.detect-scope.outputs.go_scope == 'aireview'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: grade-business/go.mod
+          cache-dependency-path: grade-business/go.sum
+      - name: Test aireview package (fast path)
+        working-directory: grade-business
+        run: |
+          go vet ./internal/aireview/...
+          go test -race -count=1 ./internal/aireview/...
+          go build ./cmd/...
+
   test-go:
+    needs: detect-scope
+    if: needs.detect-scope.outputs.go_scope == 'full'
     name: test-go (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -165,8 +238,15 @@ jobs:
           fi
 
   image:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [test-web-and-gates, test-go]
+    if: >-
+      always() &&
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main' &&
+      needs.detect-scope.result == 'success' &&
+      needs.test-web-and-gates.result == 'success' &&
+      (needs.test-go-aireview.result == 'success' || needs.test-go-aireview.result == 'skipped') &&
+      (needs.test-go.result == 'success' || needs.test-go.result == 'skipped')
+    needs: [detect-scope, test-web-and-gates, test-go-aireview, test-go]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
