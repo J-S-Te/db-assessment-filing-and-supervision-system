@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { adjacentIssuePage, correctionText, decisionLabels, displayedDecision, formatDomain, issuePages, issueTargetPage, matchesRun, readReviewRun, reviewStages, reviewState, runLabels } from '../src/lib/reportAiReview.ts'
+import {
+  adjacentIssuePage, canCancelJob, correctionText, decisionLabels, displayedDecision, formatBatchLabel,
+  formatDomain, issuePages, issueTargetPage, matchesRun, readReviewRun, reviewStages, reviewState,
+  reviewSummary, reviewVerdict, runLabels, verdictLabels,
+} from '../src/lib/reportAiReview.ts'
 
 const digest = 'a'.repeat(64)
 const data = {
@@ -46,15 +50,33 @@ test('历史带缺口批次显示审核完成，缺口不进入问题和原件�
   assert.deepEqual(issuePages(run.items, 100), [12, 88])
 })
 
-test('未复核默认不通过，人工判通过后相同发现保留原件定位', () => {
+test('人工复核区分待复核、不通过与通过三态，并保留原件定位', () => {
   const item = { ...readReviewRun(data).items[0], human_decision: null }
-  assert.equal(decisionLabels[displayedDecision(item)], '不通过')
+  assert.equal(reviewVerdict(item), 'PENDING')
+  assert.equal(verdictLabels[reviewVerdict(item)], '待复核')
   const passed = readReviewRun({ ...data, items: [{ ...item,
     human_decision: { decision: 'DISMISSED', comment: '', decided_by: 'reviewer', decided_at: '2026-12-02T02:00:00Z' },
   }] }).items[0]
-  assert.equal(decisionLabels[displayedDecision(passed)], '通过')
+  assert.equal(reviewVerdict(passed), 'DISMISSED')
+  assert.equal(decisionLabels[passed.human_decision.decision], '通过')
   assert.deepEqual(passed.pages, item.pages)
-  assert.equal(decisionLabels[displayedDecision({ ...passed, human_decision: { ...passed.human_decision, decision: 'CONFIRMED' } })], '不通过')
+  const confirmed = { ...passed, human_decision: { ...passed.human_decision, decision: 'CONFIRMED' } }
+  assert.equal(reviewVerdict(confirmed), 'CONFIRMED')
+  assert.equal(verdictLabels[reviewVerdict(confirmed)], '不通过')
+  assert.deepEqual(reviewSummary([item, passed, confirmed]), {
+    total: 3, pending: 1, confirmed: 1, dismissed: 1, reviewed: 2,
+  })
+})
+
+test('取消任务仅对发起人或系统管理员的活动批次开放，且格式化批次标签', () => {
+  const active = { status: 'REVIEWING', requestedBy: 'u1', cancelRequested: false, mode: 'AI', createdAt: '2026-12-03T06:20:00Z' }
+  assert.equal(canCancelJob(active, { id: 'u1', roleCode: 'ROLE_REGULATOR' }), true)
+  assert.equal(canCancelJob(active, { id: 'u2', roleCode: 'ROLE_REGULATOR' }), false)
+  assert.equal(canCancelJob(active, { id: 'u2', roleCode: 'ROLE_SYS_ADMIN' }), true)
+  assert.equal(canCancelJob({ ...active, cancelRequested: true }, { id: 'u1', roleCode: 'ROLE_SYS_ADMIN' }), false)
+  assert.equal(canCancelJob({ ...active, status: 'COMPLETED' }, { id: 'u1', roleCode: 'ROLE_SYS_ADMIN' }), false)
+  assert.match(formatBatchLabel(active), /12\/03 14:20 · 全阶段审核 · 审核中/)
+  assert.match(formatBatchLabel({ ...active, cancelRequested: true }), /取消中/)
 })
 
 test('主跳页只能取已验物理页，跨页去重，整报级条目保留空页', () => {
