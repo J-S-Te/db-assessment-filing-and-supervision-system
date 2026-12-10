@@ -17,8 +17,10 @@ RUN CGO_ENABLED=0 go build -trimpath -o /out/grade-business ./cmd/manager
 FROM debian:bookworm-slim
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates fonts-noto-cjk libreoffice-writer poppler-utils poppler-data tesseract-ocr \
-        tesseract-ocr-chi-sim tesseract-ocr-eng tzdata \
+        ca-certificates fonts-noto-cjk libreoffice-writer poppler-utils poppler-data \
+        python3 python3-venv tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng tzdata \
+    && python3 -m venv /opt/pymupdf-venv \
+    && /opt/pymupdf-venv/bin/pip install --no-cache-dir pymupdf==1.26.5 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 grade-business \
     && useradd --system --uid 10001 --gid 10001 --home-dir /app --no-create-home grade-business \

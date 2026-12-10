@@ -796,25 +796,43 @@ prepare_report_review() {
     echo '报告审核运行路径格式无效。' >&2
     return 1
   fi
-  local mount_format='{{range .Mounts}}{{if eq .Type "volume"}}{{println .Type .Name .Destination .RW}}'
-  mount_format+='{{else}}{{println .Type .Source .Destination .RW}}{{end}}{{end}}'
-  mounts=$(docker inspect --format "$mount_format" "$container") || return 1
-  group=$(report_review_config_group "$container" "$config") || return 1
-  if [[ -n "$bundled_image" && "$config" == /run/report-review/runner.json ]] &&
-    ! awk '$3 == "/opt/report-review" || $3 == "/opt/report-python" { mounted=1 } END { exit !mounted }' <<< "$mounts"; then
-    bundled=$(stage_bundled_report_review "$bundled_image") || return 1
-    mounts+=$'\n'"$bundled"
-  fi
-  {
-    printf 'services:\n  app:\n    environment:\n'
-    printf '      GRADE_BUSINESS_AI_REVIEW_CONFIG: "%s"\n' "$config"
-    printf '      GRADE_BUSINESS_AI_REVIEW_DIR: "%s"\n' "$work"
-    if [[ -n "$group" ]]; then
-      printf '    group_add: ["%s"]\n' "$group"
+  if [[ -f "$deploy_dir/v2-runtime/config/runner.json" && -d "$deploy_dir/v2-runtime/current/bin" ]]; then
+    local v2_root v2_cfg v2_group
+    v2_root=$(realpath -e -- "$deploy_dir/v2-runtime") || return 1
+    v2_cfg=$(realpath -e -- "$deploy_dir/v2-runtime/config") || return 1
+    v2_group=$(stat -c '%g' -- "$v2_cfg/runner.json" 2>/dev/null || stat -f '%g' -- "$v2_cfg/runner.json" 2>/dev/null || true)
+    {
+      printf 'services:\n  app:\n    environment:\n'
+      printf '      GRADE_BUSINESS_AI_REVIEW_CONFIG: "/run/report-review/runner.json"\n'
+      printf '      GRADE_BUSINESS_AI_REVIEW_DIR: "%s"\n' "$work"
+      if [[ "$v2_group" =~ ^[0-9]+$ && "$v2_group" != 0 ]]; then
+        printf '    group_add: ["%s"]\n' "$v2_group"
+      fi
+      printf '    volumes:\n'
+      printf '      - type: bind\n        source: "%s"\n        bind:\n          create_host_path: false\n        target: "/opt/dbreport-v2"\n        read_only: true\n' "$v2_root"
+      printf '      - type: bind\n        source: "%s"\n        bind:\n          create_host_path: false\n        target: "/run/report-review"\n        read_only: true\n' "$v2_cfg"
+    } > "$overlay" || return 1
+  else
+    local mount_format='{{range .Mounts}}{{if eq .Type "volume"}}{{println .Type .Name .Destination .RW}}'
+    mount_format+='{{else}}{{println .Type .Source .Destination .RW}}{{end}}{{end}}'
+    mounts=$(docker inspect --format "$mount_format" "$container") || return 1
+    group=$(report_review_config_group "$container" "$config") || return 1
+    if [[ -n "$bundled_image" && "$config" == /run/report-review/runner.json ]] &&
+      ! awk '$3 == "/opt/report-review" || $3 == "/opt/report-python" { mounted=1 } END { exit !mounted }' <<< "$mounts"; then
+      bundled=$(stage_bundled_report_review "$bundled_image") || return 1
+      mounts+=$'\n'"$bundled"
     fi
-    printf '    volumes:\n'
-    write_report_review_mounts "$mounts" "$config" "$work"
-  } > "$overlay" || return 1
+    {
+      printf 'services:\n  app:\n    environment:\n'
+      printf '      GRADE_BUSINESS_AI_REVIEW_CONFIG: "%s"\n' "$config"
+      printf '      GRADE_BUSINESS_AI_REVIEW_DIR: "%s"\n' "$work"
+      if [[ -n "$group" ]]; then
+        printf '    group_add: ["%s"]\n' "$group"
+      fi
+      printf '    volumes:\n'
+      write_report_review_mounts "$mounts" "$config" "$work"
+    } > "$overlay" || return 1
+  fi
 
   # 合并时保留凭据变量，发布记录里只保存 Compose 引用和挂载元数据。
   compose_release "$release" -f "$overlay" config --no-interpolate --no-env-resolution \
