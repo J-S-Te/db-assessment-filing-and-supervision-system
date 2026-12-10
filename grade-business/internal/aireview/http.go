@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -57,6 +58,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+runsPath+"/{runId}/gaps", s.collectionHTTP)
 	mux.HandleFunc("GET "+runsPath+"/{runId}/evidence/{sourceId}", s.evidenceHTTP)
 	mux.HandleFunc("GET "+runsPath+"/{runId}/original", s.originalHTTP)
+	mux.HandleFunc("GET "+runsPath+"/{runId}/markdown", s.markdownHTTP)
 	mux.HandleFunc("GET "+runsPath+"/{runId}/events", s.eventsHTTP)
 }
 
@@ -336,6 +338,35 @@ func (s *Service) originalHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Report-SHA256", j.SourceSHA256)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, "report.pdf", j.CreatedAt, file)
+}
+
+// markdownHTTP 用途：下载 v2 审核器产出的中文 Markdown 审读件（review-zh.md）。
+func (s *Service) markdownHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" {
+		reply(w, 0, nil, ErrInput)
+		return
+	}
+	j, err := s.resultReady(r.Context(), r.PathValue("id"), r.PathValue("runId"))
+	if err != nil {
+		reply(w, 0, nil, err)
+		return
+	}
+	if s.root == "" || !validID(j.ID) {
+		reply(w, 0, nil, ErrNotFound)
+		return
+	}
+	mdPath := filepath.Join(s.directory(j.ID), "result", "review-zh.md")
+	data, err := readLimited(mdPath, 16<<20)
+	if err != nil {
+		reply(w, 0, nil, sourceError(err))
+		return
+	}
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"review-%s.md\"", j.ID[:8]))
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 // eventsHTTP 用途：返回指定任务已持久化的阶段事件。

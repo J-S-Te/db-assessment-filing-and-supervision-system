@@ -254,8 +254,17 @@ else:
 		t.Fatalf("expected 1 page item, got %d", len(view.Items))
 	}
 	item := view.Items[0]
-	if item.ID != "issue:ISS-001" || item.Priority != "P0" || item.Primary == nil || *item.Primary != 2 {
+	if item.ID != "issue:ISS-001" || item.Priority != "P0" || item.Category != "ISSUE" || item.Source != "DETERMINISTIC" || item.Domain != "CH6" || item.Primary == nil || *item.Primary != 2 {
 		t.Fatalf("unexpected projected item: %+v", item)
+	}
+	if item.NumericSummary == nil || item.NumericSummary.PrintedTotal != "100" || item.NumericSummary.Computed != "98" {
+		t.Fatalf("unexpected numeric summary: %+v", item.NumericSummary)
+	}
+	if view.Summary == nil || view.Summary.SubstantiveErrors != 1 {
+		t.Fatalf("unexpected view summary: %+v", view.Summary)
+	}
+	if len(view.Gaps) != 1 || view.Gaps[0].Kind != "PARSER_NOT_RUN" {
+		t.Fatalf("unexpected view gaps: %+v", view.Gaps)
 	}
 	if !strings.Contains(item.Reason, "原报告值：100；复算值：98") {
 		t.Fatalf("missing calculation explanation in reason: %q", item.Reason)

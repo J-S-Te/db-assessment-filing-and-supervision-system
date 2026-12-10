@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { adjacentIssuePage, correctionText, decisionLabels, displayedDecision, issuePages, issueTargetPage, matchesRun, readReviewRun, reviewStages, runLabels } from '../src/lib/reportAiReview.ts'
+import { adjacentIssuePage, correctionText, decisionLabels, displayedDecision, formatDomain, issuePages, issueTargetPage, matchesRun, readReviewRun, reviewStages, reviewState, runLabels } from '../src/lib/reportAiReview.ts'
 
 const digest = 'a'.repeat(64)
 const data = {
@@ -110,4 +110,33 @@ test('开始审核固定所选附件、版本、执行配置和幂等键', async
   assert.equal(reviewStartInput('attachment-1', 1, profile, ' 1-3,9 ', 'SEMANTIC', 'semantic-request').mode, 'SEMANTIC')
   assert.throws(() => reviewStartInput('attachment-1', 0, { ...profile, modes: ['DETERMINISTIC'] }, '', 'AI', 'same-request'),
     /核对当前原件和审核配置/)
+})
+
+test('支持 v2 结构化字段、三态复核状态与细粒度阶段说明', () => {
+  const v2Run = readReviewRun({
+    run_id: 'v2-run', attachment_id: 'att-1', report_sha256: digest, status: 'COMPLETED',
+    markdown_available: true,
+    progress: { observedAt: '2026-12-10T04:00:00Z', events: [{ stage: 'PARSING', occurredAt: '2026-12-10T03:59:00Z' }], detail: '本地去水印完成，正在远端 GPU 执行 PaddleOCR-VL 整报识别' },
+    items: [
+      {
+        item_id: 'issue:ISS-1', item_type: 'FINDING', category: 'ISSUE', source: 'DETERMINISTIC', domain: 'CH6',
+        title: '表6-1合计偏差', priority: 'P0', primary_page: 42, pages: [42, 88],
+        numeric_summary: { printed_total: '100', computed: '98', formula: 'sum(categories)' },
+        page_quotes: [{ page_no: 42, quote: '合计 100 项' }],
+      },
+      {
+        item_id: 'review:RQ-1', item_type: 'FINDING', category: 'REVIEW_QUEUE', domain: 'APPENDIX_D',
+        title: '高风险判定待核实', priority: 'P1', primary_page: 88, pages: [88], page_quotes: [],
+        human_decision: { decision: 'DISMISSED', comment: '已确认无误', decided_by: 'u1', decided_at: '2026-12-10T04:01:00Z' },
+      },
+    ],
+  })
+  assert.equal(v2Run.markdown_available, true)
+  assert.equal(v2Run.progress?.detail, '本地去水印完成，正在远端 GPU 执行 PaddleOCR-VL 整报识别')
+  assert.equal(v2Run.items[0].category, 'ISSUE')
+  assert.equal(v2Run.items[0].numeric_summary?.computed, '98')
+  assert.equal(formatDomain(v2Run.items[0].domain), '第6章')
+  assert.equal(formatDomain(v2Run.items[1].domain), '附录D')
+  assert.equal(reviewState(v2Run.items[0]), 'UNREVIEWED')
+  assert.equal(reviewState(v2Run.items[1]), 'DISMISSED')
 })

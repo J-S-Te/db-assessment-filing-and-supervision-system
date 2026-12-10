@@ -566,6 +566,7 @@ type v2Gap struct {
 type v2ReviewDoc struct {
 	Contract        string             `json:"contract"`
 	PlatformBinding *v2PlatformBinding `json:"platform_binding,omitempty"`
+	Summary         *pageSummary       `json:"summary,omitempty"`
 	Run             struct {
 		RunID                 string `json:"run_id"`
 		Status                string `json:"status"`
@@ -792,6 +793,10 @@ func projectV2PageItems(raw []byte, job Job, view *pageView) error {
 	for _, p := range pages {
 		selected[p] = true
 	}
+	if doc.Summary != nil {
+		summaryCopy := *doc.Summary
+		view.Summary = &summaryCopy
+	}
 	for _, issue := range doc.Issues {
 		if issue.IssueID == "" {
 			continue
@@ -801,16 +806,37 @@ func projectV2PageItems(raw []byte, job Job, view *pageView) error {
 		if title == "" {
 			title = issue.Code
 		}
+		var numSum *numericSummary
+		if issue.Calculation != nil {
+			computed := strings.TrimSpace(issue.Calculation.RecomputedExact)
+			if dec := strings.TrimSpace(issue.Calculation.RecomputedDecimal); dec != "" && dec != computed {
+				computed = dec + "（精确值 " + computed + "）"
+			}
+			numSum = &numericSummary{
+				PrintedTotal: strings.TrimSpace(issue.Calculation.Reported),
+				Computed:     computed,
+				Formula:      strings.TrimSpace(issue.Calculation.Formula),
+			}
+		}
 		view.Items = append(view.Items, pageItem{
-			ID:       "issue:" + issue.IssueID,
-			Type:     "FINDING",
-			Title:    title,
-			Priority: v2Priority(issue.Severity),
-			Reason:   formatV2IssueReason(issue),
-			Action:   strings.TrimSpace(issue.SuggestedAction),
-			Primary:  primary,
-			Pages:    itemPages,
-			Quotes:   quotes,
+			ID:                 "issue:" + issue.IssueID,
+			Type:               "FINDING",
+			Category:           "ISSUE",
+			Source:             strings.TrimSpace(issue.Source),
+			Domain:             strings.TrimSpace(issue.Domain),
+			Code:               strings.TrimSpace(issue.Code),
+			Title:              title,
+			Priority:           v2Priority(issue.Severity),
+			Reason:             formatV2IssueReason(issue),
+			Observed:           strings.TrimSpace(issue.Observed),
+			Expected:           strings.TrimSpace(issue.Expected),
+			Action:             strings.TrimSpace(issue.SuggestedAction),
+			VerificationStatus: strings.TrimSpace(issue.VerificationStatus),
+			VerificationNote:   strings.TrimSpace(issue.VerificationNote),
+			NumericSummary:     numSum,
+			Primary:            primary,
+			Pages:              itemPages,
+			Quotes:             quotes,
 		})
 	}
 	for _, item := range doc.ReviewQueue {
@@ -823,19 +849,41 @@ func projectV2PageItems(raw []byte, job Job, view *pageView) error {
 			title = item.Code
 		}
 		view.Items = append(view.Items, pageItem{
-			ID:       "review:" + item.ItemID,
-			Type:     "FINDING",
-			Title:    "[待复核] " + title,
-			Priority: v2Priority(item.OriginalSeverity),
-			Reason:   formatV2QueueReason(item),
-			Primary:  primary,
-			Pages:    itemPages,
-			Quotes:   quotes,
+			ID:                 "review:" + item.ItemID,
+			Type:               "FINDING",
+			Category:           "REVIEW_QUEUE",
+			Domain:             strings.TrimSpace(item.Domain),
+			Code:               strings.TrimSpace(item.Code),
+			Title:              title,
+			Priority:           v2Priority(item.OriginalSeverity),
+			Reason:             formatV2QueueReason(item),
+			Observed:           strings.TrimSpace(item.Observed),
+			Expected:           strings.TrimSpace(item.Expected),
+			VerificationStatus: strings.TrimSpace(item.VerificationStatus),
+			VerificationNote:   strings.TrimSpace(item.VerificationNote),
+			Primary:            primary,
+			Pages:              itemPages,
+			Quotes:             quotes,
 		})
 	}
 	if len(doc.Gaps) > 0 {
 		seen := map[string]bool{}
 		for _, g := range doc.Gaps {
+			validPages := make([]int, 0, len(g.Pages))
+			for _, p := range g.Pages {
+				if selected[p] && !slices.Contains(validPages, p) {
+					validPages = append(validPages, p)
+				}
+			}
+			slices.Sort(validPages)
+			view.Gaps = append(view.Gaps, pageGap{
+				GapID:  g.GapID,
+				Kind:   g.Kind,
+				Domain: strings.TrimSpace(g.Domain),
+				Code:   strings.TrimSpace(g.Code),
+				Pages:  validPages,
+				Reason: strings.TrimSpace(g.Reason),
+			})
 			line := formatV2GapLimitation(g)
 			if !seen[line] {
 				seen[line] = true

@@ -8,6 +8,7 @@ const stages = computed(() => reviewStages(props.run))
 const liveSeconds = ref<number>()
 const completed = computed(() => ['COMPLETED', 'COMPLETED_WITH_GAPS'].includes(props.run.status))
 const batch = computed(() => props.run.status === 'PARSING' ? props.run.progress?.parserBatch : undefined)
+const detail = computed(() => !completed.value ? props.run.progress?.detail : undefined)
 const pendingBatch = computed(() => batch.value && batch.value.done < batch.value.total ? batch.value : undefined)
 const stageLabels = { done: '已完成', running: '进行中', stopped: '已停止', waiting: '未开始', unknown: '未记录' } as const
 const stageIcons = { done: Check, running: Activity, stopped: CircleAlert, waiting: Circle, unknown: Circle }
@@ -64,6 +65,7 @@ function duration(seconds: number) {
           <strong>{{ stage.label }}</strong>
           <span>{{ stageLabels[stage.state] }}</span>
         </div>
+        <p v-if="stage.state === 'running' && detail" class="phase-detail">{{ detail }}</p>
         <p v-if="stage.seconds !== undefined || (stage.key === 'PARSING' && batch)" class="phase-detail">
           <span v-if="stage.key === 'PARSING' && batch">
             {{ pendingBatch ? '当前补全批次' : '最近一组补全完成' }} {{ batch.done }} / {{ batch.total }}
