@@ -240,6 +240,7 @@ jobs:
   image:
     if: >-
       always() &&
+      !cancelled() &&
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main' &&
       needs.detect-scope.result == 'success' &&
@@ -307,7 +308,12 @@ jobs:
             "$PUSH_TAG" "$PULL_IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
 
   deploy:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: >-
+      always() &&
+      !cancelled() &&
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main' &&
+      needs.image.result == 'success'
     needs: image
     runs-on: ubuntu-latest
     timeout-minutes: 15
