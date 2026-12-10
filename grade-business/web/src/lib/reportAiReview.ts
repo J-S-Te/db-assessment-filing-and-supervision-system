@@ -98,6 +98,7 @@ const domainLabels: Record<string, string> = {
   APPENDIX_B: '附录B',
   APPENDIX_C: '附录C',
   APPENDIX_D: '附录D',
+  D: '附录D',
   APPENDIX_E: '附录E',
   APPENDIX_F: '附录F',
   APPENDIX_G: '附录G',
@@ -115,6 +116,22 @@ const domainLabels: Record<string, string> = {
 export function formatDomain(domain?: string): string {
   if (!domain) return ''
   return domainLabels[domain.toUpperCase()] ?? domain
+}
+
+/** 拆分 v2 附录 D 的固定展示格式，其他记录保留完整原文。 */
+export function reportObservation(item: Pick<Issue, 'domain' | 'observed'>) {
+  const text = item.observed?.trim() ?? ''
+  const prefix = '符合情况='
+  const separator = '；结果记录='
+  if (item.domain === 'D' && text.startsWith(prefix)) {
+    const end = text.indexOf(separator, prefix.length)
+    if (end >= 0) {
+      const reportedStatus = text.slice(prefix.length, end).trim()
+      const excerpt = text.slice(end + separator.length).trim()
+      if (reportedStatus && excerpt) return { reportedStatus, text: excerpt }
+    }
+  }
+  return { reportedStatus: '', text }
 }
 
 /** 区分未人工复核、已确认不通过、已核实通过三种界面状态。 */

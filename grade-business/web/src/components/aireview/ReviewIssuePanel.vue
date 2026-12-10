@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { Download, ListChecks, Quote, Search } from '@lucide/vue'
 import {
-  correctionText, decisionLabels, formatDomain, priorityLabels, reviewSummary, reviewVerdict,
+  correctionText, decisionLabels, formatDomain, priorityLabels, reportObservation, reviewSummary, reviewVerdict,
   sourceLabels, verdictLabels,
   type Decision, type Issue, type ReviewRun, type ReviewVerdict,
 } from '../../lib/reportAiReview'
@@ -85,6 +85,13 @@ const visible = computed(() => {
       const hay = [
         item.title,
         item.reason ?? '',
+        item.observed ?? '',
+        item.expected ?? '',
+        item.verification_note ?? '',
+        item.numeric_summary?.printed_total ?? '',
+        item.numeric_summary?.computed ?? '',
+        item.numeric_summary?.difference ?? '',
+        item.numeric_summary?.formula ?? '',
         item.suggested_action ?? '',
         item.code ?? '',
         formatDomain(item.domain),
@@ -96,6 +103,21 @@ const visible = computed(() => {
     return true
   })
 })
+
+const visibleCards = computed(() => visible.value.slice(0, limit.value).map(item => {
+  const observation = reportObservation(item)
+  const quotes = props.active === item.item_id ? item.page_quotes : item.page_quotes.slice(0, 2)
+  const recordQuotePages = new Set<number>()
+  const otherQuotes: Issue['page_quotes'] = []
+  for (const quote of quotes) {
+    if (!item.numeric_summary && observation.text && quote.quote.trim() === observation.text) {
+      recordQuotePages.add(quote.page_no)
+    } else {
+      otherQuotes.push(quote)
+    }
+  }
+  return { item, observation, recordQuotePages, otherQuotes }
+}))
 
 const hasActiveFilter = computed(() =>
   Boolean(keyword.value.trim() || category.value || priority.value || domain.value || verdictFilter.value || location.value))
@@ -119,10 +141,6 @@ function saveNote(item: Issue) {
   const verdict = reviewVerdict(item)
   const targetDecision: Decision = verdict === 'DISMISSED' ? 'DISMISSED' : 'CONFIRMED'
   emit('decide', item, targetDecision, currentNote(item))
-}
-
-function visibleQuotes(item: Issue) {
-  return props.active === item.item_id ? item.page_quotes : item.page_quotes.slice(0, 2)
 }
 
 function toggleDraft(id: string, checked: boolean) {
@@ -258,28 +276,31 @@ async function copyDraft() {
         {{ items.length ? '没有符合当前筛选条件的条目。' : '本次审核未发现需要处理的问题。' }}
       </p>
       <ol v-else class="issue-list">
-        <li v-for="item in visible.slice(0, limit)" :key="item.item_id" class="issue-card"
+        <li v-for="{ item, observation, recordQuotePages, otherQuotes } in visibleCards" :key="item.item_id" class="issue-card"
           :class="{ selected: active === item.item_id }"
           :data-verdict="reviewVerdict(item)"
           :data-priority="item.priority || 'P1'">
 
-          <div class="card-badges">
-            <span v-if="item.priority" class="badge" :class="'badge-' + item.priority.toLowerCase()">
-              {{ priorityLabels[item.priority] }}
-            </span>
-            <span v-if="item.category === 'REVIEW_QUEUE'" class="badge badge-queue">待核实</span>
-            <span v-if="item.source && sourceLabels[item.source]" class="badge badge-source">
-              {{ sourceLabels[item.source] }}
-            </span>
-            <span v-if="item.domain" class="badge badge-domain">{{ formatDomain(item.domain) }}</span>
-            <span class="issue-verdict-tag" :data-verdict="reviewVerdict(item)">
-              {{ verdictLabels[reviewVerdict(item)] }}
-            </span>
+          <div class="card-header">
+            <div class="card-title-row">
+              <h3 class="issue-title-heading">
+                <button class="issue-title" type="button" :aria-pressed="active === item.item_id" @click="emit('select', item)">
+                  {{ item.title }}
+                </button>
+              </h3>
+              <span class="issue-verdict-tag" :data-verdict="reviewVerdict(item)">
+                {{ verdictLabels[reviewVerdict(item)] }}
+              </span>
+            </div>
+            <div v-if="item.priority || item.category === 'REVIEW_QUEUE' || item.source || item.domain" class="card-meta">
+              <span v-if="item.priority" class="badge" :class="'badge-' + item.priority.toLowerCase()">
+                {{ priorityLabels[item.priority] }}
+              </span>
+              <span v-if="item.category === 'REVIEW_QUEUE'" class="badge badge-queue">待核实</span>
+              <span v-if="item.source && sourceLabels[item.source]">{{ sourceLabels[item.source] }}</span>
+              <span v-if="item.domain">{{ formatDomain(item.domain) }}</span>
+            </div>
           </div>
-
-          <button class="issue-title" type="button" :aria-pressed="active === item.item_id" @click="emit('select', item)">
-            {{ item.title }}
-          </button>
 
           <div v-if="item.pages.length" class="card-pages" role="group" aria-label="原件页定位">
             <button v-for="p in item.pages.slice(0, 8)" :key="p" type="button" class="page-chip"
@@ -290,6 +311,8 @@ async function copyDraft() {
             </button>
             <span v-if="item.pages.length > 8" class="page-more">+{{ item.pages.length - 8 }} 页</span>
           </div>
+
+          <p v-if="item.reason && item.reason !== item.title" class="issue-reason">{{ item.reason }}</p>
 
           <div v-if="item.numeric_summary" class="numeric-compare" aria-label="数值复算对照">
             <div class="num-cell">
@@ -307,10 +330,27 @@ async function copyDraft() {
             <p v-if="item.numeric_summary.formula" class="num-formula">核对口径：{{ item.numeric_summary.formula }}</p>
           </div>
 
-          <p class="issue-reason"><strong>原因</strong> {{ item.reason || '审核结果未提供原因。' }}</p>
+          <dl v-else-if="observation.text || item.expected" class="issue-comparison">
+            <div v-if="observation.text">
+              <dt>原报告记录 <span v-if="observation.reportedStatus" class="reported-status">报载：{{ observation.reportedStatus }}</span></dt>
+              <dd>
+                <span class="report-record-text">{{ observation.text }}</span>
+                <div v-if="recordQuotePages.size" class="record-quote-links" role="group" aria-label="原报告记录出处">
+                  <button v-for="p in recordQuotePages" :key="p"
+                    type="button" class="quote-page-btn" :disabled="!linked" @click="emit('select', item, p)">
+                    <Quote :size="12" aria-hidden="true" />第 {{ p }} 页
+                  </button>
+                </div>
+              </dd>
+            </div>
+            <div v-if="item.expected">
+              <dt>核对预期</dt>
+              <dd>{{ item.expected }}</dd>
+            </div>
+          </dl>
 
-          <ul v-if="item.page_quotes.length" class="issue-quotes" aria-label="原文摘录">
-            <li v-for="(quote, index) in visibleQuotes(item)" :key="`${quote.page_no}-${index}`">
+          <ul v-if="otherQuotes.length" class="issue-quotes" aria-label="原文摘录">
+            <li v-for="(quote, index) in otherQuotes" :key="`${quote.page_no}-${index}`">
               <button type="button" class="quote-page-btn" :disabled="!linked"
                 @click="emit('select', item, quote.page_no)">
                 <Quote :size="12" aria-hidden="true" />第 {{ quote.page_no }} 页
@@ -319,7 +359,26 @@ async function copyDraft() {
             </li>
           </ul>
 
-          <p v-if="item.suggested_action" class="issue-suggestion"><strong>建议</strong> {{ item.suggested_action }}</p>
+          <details v-if="item.verification_note || (item.numeric_summary && (item.observed || item.expected))"
+            class="issue-check-details">
+            <summary>核对细节</summary>
+            <dl>
+              <div v-if="item.numeric_summary && item.observed">
+                <dt>原报告记录</dt>
+                <dd>{{ item.observed }}</dd>
+              </div>
+              <div v-if="item.numeric_summary && item.expected">
+                <dt>核对预期</dt>
+                <dd>{{ item.expected }}</dd>
+              </div>
+              <div v-if="item.verification_note">
+                <dt>核证说明</dt>
+                <dd>{{ item.verification_note }}</dd>
+              </div>
+            </dl>
+          </details>
+
+          <p v-if="item.suggested_action" class="issue-suggestion"><strong>整改建议</strong> {{ item.suggested_action }}</p>
 
           <div class="issue-decisions" role="group" :aria-label="'复核结果 · ' + item.title" :aria-busy="busy === item.item_id">
             <button v-for="value in verdicts" :key="value" type="button" :data-verdict="value"
@@ -522,7 +581,9 @@ async function copyDraft() {
 .issue-card.selected { border-color: #5b91c9; box-shadow: 0 2px 10px #185fa51f; }
 .issue-card:is(:hover, .selected) { border-inline-start-color: var(--card-accent); }
 
-.card-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 10px 12px 0; }
+.card-header { display: grid; gap: 6px; padding: 11px 12px 5px; }
+.card-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--review-muted); font-size: 11px; }
 .badge {
   display: inline-flex;
   align-items: center;
@@ -536,16 +597,15 @@ async function copyDraft() {
 .badge-p1 { background: #fff4e5; color: #9c520d; }
 .badge-p2 { background: #eaf3fd; color: #19548f; }
 .badge-queue { background: #fff9db; color: #7c5c00; border: 1px solid #edd98a; }
-.badge-source { background: #eef3f8; color: #445a74; font-weight: 550; }
-.badge-domain { background: #eef6f6; color: #1d5d63; font-weight: 550; }
-.issue-verdict-tag { margin-left: auto; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+.issue-verdict-tag { flex: none; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; }
 .issue-verdict-tag[data-verdict="PENDING"] { background: #fff4df; color: #875511; }
 .issue-verdict-tag[data-verdict="CONFIRMED"] { background: #fbe9e8; color: #9a2825; }
 .issue-verdict-tag[data-verdict="DISMISSED"] { background: #e6f6eb; color: #1b623b; }
 
+.issue-title-heading { min-width: 0; margin: 0; font-size: inherit; }
 .issue-title {
-  width: 100%;
-  padding: 6px 12px 4px;
+  display: block;
+  padding: 0;
   border: 0;
   background: transparent;
   color: #133c66;
@@ -593,10 +653,47 @@ async function copyDraft() {
 .num-val.diff { color: #9c520d; }
 .num-formula { grid-column: 1 / -1; margin: 2px 0 0; color: var(--review-muted); font-size: 11.5px; }
 
-.issue-reason, .issue-suggestion { margin: 0; padding: 4px 12px 8px; color: var(--review-muted); font-size: 13px; line-height: 1.55; white-space: pre-line; }
-.issue-reason strong, .issue-suggestion strong { margin-right: 5px; color: var(--review-text); font-size: 12px; }
-.issue-suggestion { padding-top: 0; color: #2d5575; }
+.issue-reason, .issue-suggestion {
+  margin: 0;
+  padding: 4px 12px 9px;
+  color: var(--review-text);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-line;
+}
+.issue-suggestion { color: #2d5575; }
+.issue-suggestion strong { margin-right: 5px; font-size: 12px; }
 
+.issue-comparison {
+  margin: 4px 12px 8px;
+  padding: 8px 10px;
+  border: 1px solid #e5ecf4;
+  border-radius: 8px;
+  background: #f8fbff;
+}
+.issue-comparison > div + div { margin-top: 7px; padding-top: 7px; border-top: 1px solid #e5ecf4; }
+.issue-comparison dt, .issue-check-details dt { color: #364b63; font-size: 12px; font-weight: 650; }
+.issue-comparison dd, .issue-check-details dd {
+  margin: 3px 0 0;
+  color: var(--review-text);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-line;
+}
+.reported-status {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #eaf2fb;
+  color: #19548f;
+  font-size: 11px;
+}
+.issue-check-details { margin: 0 12px 8px; }
+.issue-check-details summary { width: fit-content; color: var(--review-accent); font-size: 12px; cursor: pointer; }
+.issue-check-details dl { display: grid; gap: 8px; margin: 6px 0 0; padding: 0 0 0 10px; border-left: 2px solid #dce8f4; }
+
+.record-quote-links { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
 .issue-quotes { display: grid; gap: 5px; margin: 0 12px 8px; padding: 7px 9px; list-style: none; border-radius: 7px; background: #f4f8fc; border: 1px solid #e3ecf5; }
 .issue-quotes li { display: flex; align-items: baseline; gap: 7px; font-size: 12px; line-height: 1.5; }
 .quote-page-btn { display: inline-flex; align-items: center; gap: 3px; flex: none; padding: 1px 6px; border: 1px solid #c6d8ea; border-radius: 4px; background: #fff; color: #1a548a; font: inherit; font-size: 11px; font-variant-numeric: tabular-nums; cursor: pointer; }
@@ -653,7 +750,7 @@ async function copyDraft() {
 .issue-copy-status { margin: 0 0 8px; font-size: 12px; color: #1b623b; }
 .more-issues { margin-top: 12px; width: 100%; }
 
-.review-issues :is(button, select, textarea, a):focus-visible { outline: 2px solid var(--review-accent); outline-offset: 2px; }
+.review-issues :is(button, select, textarea, a, summary):focus-visible { outline: 2px solid var(--review-accent); outline-offset: 2px; }
 @container review (max-width: 810px) {
   .issue-content { min-height: 100px; overflow: visible; }
 }

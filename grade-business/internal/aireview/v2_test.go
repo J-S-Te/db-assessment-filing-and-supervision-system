@@ -138,6 +138,9 @@ elif cmd == "run":
             "code": "CH6_TOTAL_MISMATCH",
             "title": "第6章合计项数与各安全类分项之和不一致",
             "summary": "表6-1合计值与分项之和存在偏差。",
+            "observed": "合计行记为 100 项",
+            "expected": "各安全类分项共 98 项",
+            "verification_note": "已核对原件合计行。",
             "calculation": {"formula": "sum(categories)", "reported": "100", "recomputed_exact": "98"},
             "evidences": [{"path": "overall_evaluation.reported_totals", "pages": [2], "quote": "总计 100 项"}],
             "suggested_action": "请核对表6-1合计行。"
@@ -266,8 +269,12 @@ else:
 	if len(view.Gaps) != 1 || view.Gaps[0].Kind != "PARSER_NOT_RUN" {
 		t.Fatalf("unexpected view gaps: %+v", view.Gaps)
 	}
-	if !strings.Contains(item.Reason, "原报告值：100；复算值：98") {
-		t.Fatalf("missing calculation explanation in reason: %q", item.Reason)
+	if item.Reason != "表6-1合计值与分项之和存在偏差。" {
+		t.Fatalf("问题说明应只保留摘要：%q", item.Reason)
+	}
+	if item.Observed != "合计行记为 100 项" || item.Expected != "各安全类分项共 98 项" ||
+		item.VerificationNote != "已核对原件合计行。" {
+		t.Fatalf("报告记录、预期或核证说明未独立保留：%+v", item)
 	}
 	if len(view.Limitations) != 1 || !strings.Contains(view.Limitations[0], "解析未执行") {
 		t.Fatalf("unexpected limitations: %v", view.Limitations)
