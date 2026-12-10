@@ -148,10 +148,16 @@ func (s *Service) resultHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var raw json.RawMessage
-	err = s.db.QueryRow(r.Context(), `SELECT jsonb_build_object(
-      'schema_version',result->'schema_version','fixture_kind',result->'fixture_kind','run_id',result->'run_id',
-      'status',result->'status','identity',jsonb_build_object('source_sha256',source_sha256,'publication_sha256',publication_sha256),
-      'versions',result->'versions','coverage',result->'coverage','metrics',result->'metrics','limitations',result->'limitations')
+	err = s.db.QueryRow(r.Context(), `SELECT CASE
+      WHEN result->>'contract' = 'dbdr-review-v2' THEN jsonb_build_object(
+        'contract',result->'contract','run',result->'run','profile',result->'profile',
+        'summary',result->'summary','coverage',result->'coverage','platform_binding',result->'platform_binding',
+        'identity',jsonb_build_object('source_sha256',source_sha256,'publication_sha256',publication_sha256))
+      ELSE jsonb_build_object(
+        'schema_version',result->'schema_version','fixture_kind',result->'fixture_kind','run_id',result->'run_id',
+        'status',result->'status','identity',jsonb_build_object('source_sha256',source_sha256,'publication_sha256',publication_sha256),
+        'versions',result->'versions','coverage',result->'coverage','metrics',result->'metrics','limitations',result->'limitations')
+      END
       FROM report_ai_review_runs WHERE id=$1 AND COALESCE(report_id,upload_id)=$2 AND result IS NOT NULL`, j.ID, j.ReportID).Scan(&raw)
 	reply(w, 200, raw, sourceError(err))
 }
@@ -238,16 +244,19 @@ func (s *Service) collectionHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := "checks"
+	v2Key := "ledger"
 	if findings {
 		key = "findings"
+		v2Key = "issues"
 	}
 	if strings.HasSuffix(r.URL.Path, "/gaps") {
 		key = "gaps"
+		v2Key = "gaps"
 	}
 	// 字段名来自固定白名单，全部筛选值均作为数据库参数传入。
-	predicate := ` FROM report_ai_review_runs r CROSS JOIN LATERAL jsonb_array_elements(r.result->'` + key + `') WITH ORDINALITY a(item,position)
+	predicate := ` FROM report_ai_review_runs r CROSS JOIN LATERAL jsonb_array_elements(COALESCE(CASE WHEN r.result->>'contract'='dbdr-review-v2' THEN r.result->'` + v2Key + `' ELSE r.result->'` + key + `' END, '[]'::jsonb)) WITH ORDINALITY a(item,position)
       WHERE r.id=$1 AND COALESCE(r.report_id,r.upload_id)=$2 AND ($3='' OR strpos(lower(item::text),lower($3))>0)
-      AND ($4='' OR item->>'result'=$4) AND ($5='' OR item->>'priority'=$5) AND ($6='' OR item->>'kind'=$6)`
+      AND ($4='' OR item->>'result'=$4 OR item->>'status'=$4) AND ($5='' OR item->>'priority'=$5) AND ($6='' OR item->>'kind'=$6)`
 	args := []any{j.ID, j.ReportID, query.query, query.result, query.priority, query.kind}
 	out := itemPage{Items: []json.RawMessage{}, Offset: query.offset, Limit: query.limit}
 	err = s.db.QueryRow(r.Context(), "SELECT count(*)"+predicate, args...).Scan(&out.Total)

@@ -118,6 +118,9 @@ func (s *Service) pageViewHTTP(w http.ResponseWriter, r *http.Request) {
 // 参数：raw 为已验证的审核结果，job 提供冻结原件与物理页，view 接收投影，titles 提供规则的中文标题。
 // 返回值：无效 JSON 或范围错误；只采用原件同摘要的页级锚点。
 func projectPageItems(raw []byte, job Job, view *pageView, titles map[string]string) error {
+	if isV2ReviewPayload(raw) {
+		return projectV2PageItems(raw, job, view)
+	}
 	var result struct {
 		Evidence struct {
 			Anchors []reportAnchor `json:"anchors"`
