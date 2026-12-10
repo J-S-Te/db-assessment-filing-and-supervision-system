@@ -52,6 +52,8 @@ const uploadPath = computed(() => '/ai-review/uploads/' + encodeURIComponent(pro
 const runsPath = computed(() => casePath.value + '/ai-review/runs')
 const archiveURL = computed(() => run.value && isComplete(run.value)
   ? '/api/v1' + runsPath.value + '/' + encodeURIComponent(run.value.run_id) + '/original' : '')
+const markdownURL = computed(() => run.value && isComplete(run.value) && run.value.markdown_available
+  ? '/api/v1' + runsPath.value + '/' + encodeURIComponent(run.value.run_id) + '/markdown' : '')
 const viewingArchive = computed(() => attachment.value === archivedChoice)
 const viewedAttachmentID = computed(() => viewingArchive.value ? run.value?.attachment_id ?? '' : attachment.value)
 const streamURL = computed(() => viewingArchive.value ? archiveURL.value : attachment.value
@@ -498,7 +500,8 @@ function resizeByKey(event: KeyboardEvent) {
           aria-orientation="vertical" :aria-valuenow="split" :aria-valuemin="33" :aria-valuemax="72"
           @pointerdown="setSplit" @keydown="resizeByKey"></div>
         <ReviewIssuePanel :run="isComplete(run) ? run : null" :page="page" :linked="reviewable"
-          :active="active" :busy="deciding" :writable="canDecide && !submitting" @select="select" @decide="save" />
+          :active="active" :busy="deciding" :writable="canDecide && !submitting"
+          :markdown-url="markdownURL" @select="select" @decide="save" />
       </div>
       <details v-if="currentJob?.id && run?.run_id === currentJob.id" class="review-limits">
         <summary>本次任务</summary>
@@ -507,9 +510,6 @@ function resizeByKey(event: KeyboardEvent) {
           <dt>审核模式</dt><dd>{{ reviewModeLabels[currentJob.mode] }}</dd>
           <dt>物理页范围</dt><dd>{{ currentJob.pages }}</dd>
         </dl>
-      </details>
-      <details v-if="run?.limitations.length" class="review-limits"><summary>本次审核的范围说明</summary>
-        <ul><li v-for="(limit, index) in run.limitations" :key="index">{{ limit }}</li></ul>
       </details>
     </template>
   </main>

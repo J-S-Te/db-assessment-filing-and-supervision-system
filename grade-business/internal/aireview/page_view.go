@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 )
 
@@ -13,28 +15,68 @@ type pageQuote struct {
 	Quote string `json:"quote"`
 }
 
+type numericSummary struct {
+	PrintedTotal string `json:"printed_total,omitempty"`
+	Computed     string `json:"computed,omitempty"`
+	Difference   string `json:"difference,omitempty"`
+	Formula      string `json:"formula,omitempty"`
+}
+
 type pageItem struct {
-	ID       string         `json:"item_id"`
-	Type     string         `json:"item_type"`
-	Title    string         `json:"title"`
-	Priority string         `json:"priority,omitempty"`
-	Reason   string         `json:"reason,omitempty"`
-	Action   string         `json:"suggested_action,omitempty"`
-	Primary  *int           `json:"primary_page"`
-	Pages    []int          `json:"pages"`
-	Quotes   []pageQuote    `json:"page_quotes"`
-	Decision *humanDecision `json:"human_decision,omitempty"`
+	ID                 string          `json:"item_id"`
+	Type               string          `json:"item_type"`
+	Category           string          `json:"category,omitempty"`
+	Source             string          `json:"source,omitempty"`
+	Domain             string          `json:"domain,omitempty"`
+	Code               string          `json:"code,omitempty"`
+	Title              string          `json:"title"`
+	Priority           string          `json:"priority,omitempty"`
+	Reason             string          `json:"reason,omitempty"`
+	Observed           string          `json:"observed,omitempty"`
+	Expected           string          `json:"expected,omitempty"`
+	Action             string          `json:"suggested_action,omitempty"`
+	VerificationStatus string          `json:"verification_status,omitempty"`
+	VerificationNote   string          `json:"verification_note,omitempty"`
+	NumericSummary     *numericSummary `json:"numeric_summary,omitempty"`
+	Primary            *int            `json:"primary_page"`
+	Pages              []int           `json:"pages"`
+	Quotes             []pageQuote     `json:"page_quotes"`
+	Decision           *humanDecision  `json:"human_decision,omitempty"`
+}
+
+type pageGap struct {
+	GapID  string `json:"gap_id"`
+	Kind   string `json:"kind"`
+	Domain string `json:"domain,omitempty"`
+	Code   string `json:"code,omitempty"`
+	Pages  []int  `json:"pages,omitempty"`
+	Reason string `json:"reason"`
+}
+
+type pageSummary struct {
+	SubstantiveErrors   int `json:"substantive_errors"`
+	QualityDefects      int `json:"quality_defects"`
+	Advisories          int `json:"advisories"`
+	ReviewQueueItems    int `json:"review_queue_items"`
+	ParserGaps          int `json:"parser_gaps"`
+	ParserNotRun        int `json:"parser_not_run"`
+	ExternalContextGaps int `json:"external_context_gaps"`
+	ExecutionSkipped    int `json:"execution_skipped"`
+	LedgerUnits         int `json:"ledger_units"`
 }
 
 type pageView struct {
-	RunID        string          `json:"run_id"`
-	AttachmentID string          `json:"attachment_id"`
-	ReportSHA256 string          `json:"report_sha256"`
-	Status       string          `json:"status"`
-	FailureCode  string          `json:"failure_code,omitempty"`
-	Items        []pageItem      `json:"items"`
-	Limitations  []string        `json:"limitations"`
-	Progress     *reviewProgress `json:"progress,omitempty"`
+	RunID             string          `json:"run_id"`
+	AttachmentID      string          `json:"attachment_id"`
+	ReportSHA256      string          `json:"report_sha256"`
+	Status            string          `json:"status"`
+	FailureCode       string          `json:"failure_code,omitempty"`
+	Items             []pageItem      `json:"items"`
+	Limitations       []string        `json:"limitations"`
+	Gaps              []pageGap       `json:"gaps,omitempty"`
+	Summary           *pageSummary    `json:"summary,omitempty"`
+	MarkdownAvailable bool            `json:"markdown_available,omitempty"`
+	Progress          *reviewProgress `json:"progress,omitempty"`
 }
 
 type reportAnchor struct {
@@ -105,6 +147,11 @@ func (s *Service) pageViewHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if err == nil {
 			err = s.readDecisions(r.Context(), &view)
+		}
+		if err == nil && s.root != "" && validID(job.ID) {
+			if info, statErr := os.Stat(filepath.Join(s.directory(job.ID), "result", "review-zh.md")); statErr == nil && info.Mode().IsRegular() {
+				view.MarkdownAvailable = true
+			}
 		}
 		if err != nil {
 			reply(w, 0, nil, sourceError(err))
