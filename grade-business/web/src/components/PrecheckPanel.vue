@@ -24,7 +24,7 @@ const loading = ref(false)
 type PrecheckStartMode = 'regular' | 'fresh' | 'visual'
 const starting = ref<PrecheckStartMode>()
 const reuseNotice = ref('')
-// 暂时关闭节点明细和调用正文入口，保留后端与组件实现。
+// 节点明细和调用正文入口暂时关闭；流程节点只展示耗时与状态，不展开内部明细。
 const reviewInternalsEnabled = false
 const authorizeTargetImages = ref(false)
 const pendingStart = ref<boolean>()

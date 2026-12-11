@@ -852,7 +852,12 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		result.failure = "材料版本暂时无法读取，请重新发起预审。"
 		return result, nil
 	}
-	docs, unit, err := s.content(deadline, id, materials)
+	contentCtx := deadline
+	if run != nil && run.authorized && run.targetImages {
+		// 解析阶段必须与模型阶段共用本次目标图授权，否则 TargetImages 会在预提取时被丢弃。
+		contentCtx = filingaudit.WithTargetImageAuthorization(contentCtx)
+	}
+	docs, unit, err := s.content(contentCtx, id, materials)
 	if err != nil {
 		if canResumeReview(ctx, err, run) && run.attempt < maxPrecheckAttempts {
 			return result, errResumeTimedOutReview
@@ -874,6 +879,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		}
 		subcheckPlan = append(subcheckPlan, directoryPlan...)
 	}
+	var mathResults filingaudit.MathPrefilterResults
 	defer func() {
 		if resultErr != nil || result.source == "" || result.failure != "" {
 			return
@@ -930,6 +936,11 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		batch.SubcheckPlan = subcheckPlan
 		result.coverage = filingaudit.AuditCoverage(coverageDocs, batch,
 			result.checks, complete && result.source == "deepseek")
+		filingaudit.AttachSkippedRuleExecutions(result.coverage, mathResults.BlockedRules)
+		// 执行缺口与证据不足只能进入待核，严禁保持明确缺陷状态。
+		result.checks = filingaudit.EnforceCoverageGapState(result.checks, result.coverage)
+		// 模型明确缺陷即使引文无法精确定位，也必须保留在结果和待核范围中。
+		filingaudit.AttachUnlocatedDefectGaps(result.checks, result.coverage)
 		filingaudit.RecordUnexecutedModelRules(result.coverage, unexecutedModelRules)
 		filingaudit.PublishLocalSealChecks(result.checks, result.coverage, docs)
 		filingaudit.ReconcileTerminalAuditSummary(result.checks, result.coverage, docs)
@@ -945,9 +956,18 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		filingaudit.AttachIssueSnapshots(result.checks, result.issues)
 		if result.coverage != nil {
 			s.carryForwardQualityDefects(ctx, run, result.coverage)
-			result.coverage.Conclusions = filingaudit.BuildAuditConclusions(result.coverage, result.issues)
+			result.coverage.Conclusions = filingaudit.BuildAuditConclusions(
+				result.coverage, result.issues, coverageDocs...)
 		}
 	}()
+	if mathPrefilterEnabled(s.assessor) {
+		math := filingaudit.BuildMathPrefilter(docs, subcheckPlan)
+		mathResults = math
+		if len(math.Subchecks) != 0 {
+			subcheckPlan = append(subcheckPlan, math.Subchecks...)
+			ctx = filingaudit.WithMathPrefilterResults(ctx, math)
+		}
+	}
 	if run != nil {
 		run.unit, run.unitKey = unit, unitFingerprint(unit)
 		if run.findings != nil {
@@ -1049,6 +1069,13 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	asOf := time.Now().In(time.FixedZone("UTC+8", 8*60*60))
 	result.checks, result.source = filingaudit.Evaluate(docs, unit, asOf), "local_rules"
 	return result, nil
+}
+
+// mathPrefilterEnabled 用途 读取模型客户端的数学前置总开关。
+func mathPrefilterEnabled(assessor Assessor) bool {
+	type enabled interface{ MathPrefilterEnabled() bool }
+	config, ok := assessor.(enabled)
+	return ok && config.MathPrefilterEnabled()
 }
 
 // modelReviewAllowed 用途 判断本批次是否允许调用外部模型。
@@ -1216,7 +1243,7 @@ func (s *Service) carryForwardQualityDefects(ctx context.Context, run *aiExecuti
 		if coverage.Quality.Status == "complete" || weakCarriedQualityEvidence(finding) {
 			// 质量完整或原缺陷本身只有泛化坐标时，不直接判缺陷，转为待复查。
 			finding.Severity = "review"
-			finding.Message = "上次已确认缺陷本次未复现，待复查：" + finding.Message
+			finding.Message = "历史审核发现本次未复现，待复查：" + finding.Message
 		}
 		coverage.Quality.Findings = append(coverage.Quality.Findings, finding)
 	}

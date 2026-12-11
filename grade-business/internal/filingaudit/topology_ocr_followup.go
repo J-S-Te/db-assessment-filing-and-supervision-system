@@ -3,7 +3,6 @@ package filingaudit
 import (
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"golang.org/x/text/width"
@@ -25,30 +24,8 @@ var topologyOCRShortNoise = regexp.MustCompile(`(?i)^(?:[a-z]{2,5}|[a-z]{1,3}[0-
 // 参数 doc 为当前定级报告，observations 为本轮已取得的视觉依据。
 // 返回值 有原图出处的有限摘录，证据类型为定位线索，不能确认图文结论。
 func topologyOCRSources(doc Document, observations []preparedSource) []preparedSource {
-	if doc.Kind != report || doc.AttachmentID == "" || len(doc.LocalTopologyText) == 0 ||
-		len(topologyAssetTextSources(doc, 0)) == 0 {
-		return nil
-	}
-	var sources []preparedSource
-	for _, item := range doc.LocalTopologyText {
-		if item.Location == "" || item.Text == "" || item.Failure != "" {
-			continue
-		}
-		labels := missingTopologyOCRLabels(doc, item, observations)
-		if len(labels) == 0 {
-			continue
-		}
-		source := aiSource(0, doc, item.Location)
-		source.Prompt.ID = "TO" + strconv.Itoa(len(sources)+1)
-		source.Prompt.RuleID, source.Prompt.Kind = "assets", "image_location"
-		source.Prompt.Text = topologyOCRLabelPrefix + strings.Join(labels, " · ")
-		source.Ref.Kind, source.Ref.Quote = source.Prompt.Kind, source.Prompt.Text
-		sources = append(sources, source)
-		if len(sources) == TopologyEvidenceLimit {
-			break
-		}
-	}
-	return sources
+	// 本地 OCR 已退出审核链路；拓扑文字只由外部视觉模型直接读取。
+	return nil
 }
 
 // isTopologyOCRHint 用途 在证据归并时识别本机标签线索。

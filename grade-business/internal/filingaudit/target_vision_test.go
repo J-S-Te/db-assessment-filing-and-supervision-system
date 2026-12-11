@@ -118,3 +118,40 @@ func TestTargetCertificateNearMatchRequiresHuman(t *testing.T) {
 		t.Fatalf("仅相差一字且其他两项一致时保留可定位待核: %+v", got)
 	}
 }
+
+// TestTargetVisionRequiresIncludeImages 用途 验证未开启图片外发时不会因存在 TargetImages 而创建视觉任务。
+// 参数 t 为配置和对象计划测试上下文。
+// 返回值 无。
+func TestTargetVisionRequiresIncludeImages(t *testing.T) {
+	doc := Document{Kind: report, AttachmentID: "report", FileName: "报告.docx", TargetImages: []Image{{
+		Topology: true, RuleID: "assets", Location: "第 9 段 · 内嵌图像 image1.png", MIME: "image/png", Data: []byte("fixture")}}}
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture")
+	model.productionSemantic = true
+	model.config.VisionModel = "fixture-vision"
+	model.config.IncludeImages = false
+	object := semanticObject{documents: []Document{doc}}
+	if jobs := model.planTargetVision(WithTargetImageAuthorization(t.Context()), object, nil); len(jobs) != 0 {
+		t.Fatalf("include_images=false 时不得创建图像任务：%+v", jobs)
+	}
+	model.config.IncludeImages = true
+	source := preparedSource{Prompt: promptSource{ID: "r02", Category: report, File: "报告.docx", Location: "第 1 段",
+		Text: "网络拓扑图明确标注业务区与安全管理区。", Metadata: &sourceMetadata{DocType: report, SectionCode: "R02"}},
+		Ref: doc.evidenceAt("第 1 段", "网络拓扑图明确标注业务区与安全管理区。")}
+	if jobs := model.planTargetVision(WithTargetImageAuthorization(t.Context()), object, []preparedSource{source}); len(jobs) != 1 {
+		t.Fatalf("include_images=true 且授权时应创建图像任务：%+v", jobs)
+	}
+}
+
+// TestRecordTargetVisionGaps 用途 验证视觉请求未返回可用回执时保留 visual_unverified 原始位置。
+// 参数 t 为覆盖账本单元测试上下文。
+// 返回值 无。
+func TestRecordTargetVisionGaps(t *testing.T) {
+	coverage := &Coverage{Status: "complete"}
+	doc := Document{Kind: report, AttachmentID: "report", FileName: "报告.docx"}
+	job := targetVisionJob{doc: doc, image: Image{Topology: true, RuleID: "assets", Location: "第 9 段 · 内嵌图像 image1.png"}}
+	(&DeepSeek{}).recordTargetVisionGaps(coverage, []targetVisionJob{job}, []targetVisionOutcome{{}})
+	if len(coverage.Gaps) != 1 || coverage.Gaps[0].Kind != GapKindVisualUnverified ||
+		coverage.Gaps[0].Location != job.image.Location || coverage.Gaps[0].SubcheckKey != "report_topology_scope" {
+		t.Fatalf("视觉失败应保留原图待核：%+v", coverage.Gaps)
+	}
+}

@@ -18,7 +18,7 @@ import (
 
 const maxDOCXConversionBytes = 20 << 20
 
-var docConversionSlots = make(chan struct{}, 2)
+var docConversionSlots = make(chan struct{}, 3)
 
 // ErrDOCConverterUnavailable 表示本机缺少 LibreOffice Writer。
 var ErrDOCConverterUnavailable = errors.New("LibreOffice Writer 不可用")

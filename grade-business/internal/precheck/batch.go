@@ -125,13 +125,10 @@ func (s *Service) attachSemanticQuality(ctx context.Context, result *filingaudit
 	if !ok {
 		return
 	}
-	qualityCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
-	defer cancel()
-	review, err := quality.ReviewQuality(qualityCtx, docs)
+	review, err := quality.ReviewQuality(ctx, docs)
 	if err != nil {
 		slog.Warn("语义质量审核未完成", "err", err)
-		result.Quality = &filingaudit.QualityReview{Status: "partial"}
-		return
+		review.Status = "partial"
 	}
 	if review.Status == "" || review.Status == "disabled" {
 		return

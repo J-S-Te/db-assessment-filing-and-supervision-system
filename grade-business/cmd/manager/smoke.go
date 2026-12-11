@@ -20,10 +20,10 @@ import (
 )
 
 type smokeConfig struct {
-	base                     *url.URL
-	username, password, area string
-	report, attachment       string
-	metadataOnly             bool
+	base                      *url.URL
+	username, password, area  string
+	report, attachment        string
+	metadataOnly, checkReview bool
 }
 
 // loadSmokeConfig 校验发布探针的固定目标及所需的专用账号和合成报告标识。
@@ -39,6 +39,10 @@ func loadSmokeConfig() (smokeConfig, error) {
 	cfg.metadataOnly, err = strconv.ParseBool(env("GRADE_SMOKE_METADATA_ONLY", "false"))
 	if err != nil {
 		return smokeConfig{}, errors.New("GRADE_SMOKE_METADATA_ONLY 必须是布尔值")
+	}
+	cfg.checkReview, err = strconv.ParseBool(env("GRADE_SMOKE_CHECK_REVIEW", "true"))
+	if err != nil || (!cfg.metadataOnly && !cfg.checkReview) {
+		return smokeConfig{}, errors.New("GRADE_SMOKE_CHECK_REVIEW 仅可在隔离演练中关闭")
 	}
 	cfg.base, err = smokeOrigin(os.Getenv("GRADE_SMOKE_BASE_URL"), cfg.metadataOnly)
 	if err != nil {
@@ -114,7 +118,13 @@ func runSmoke(ctx context.Context, cfg smokeConfig, client *http.Client) (err er
 	if err := probe.checkSession(ctx, cfg.area); err != nil {
 		return err
 	}
-	return probe.report(ctx, cfg)
+	if err := probe.report(ctx, cfg); err != nil {
+		return err
+	}
+	if cfg.checkReview {
+		return probe.page(ctx, "审核工作台", "/review/", `data-page="platform-review"`)
+	}
+	return nil
 }
 
 // login 通过正式登录接口发放专用探针账号的会话 Cookie。

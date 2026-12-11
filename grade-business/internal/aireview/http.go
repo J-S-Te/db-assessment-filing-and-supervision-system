@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -22,7 +21,6 @@ const runsPath = "/api/v1/reports/{id}/ai-review/runs"
 // 参数：mux 为平台业务路由。
 // 返回值：无；所有子资源均再次核验报告归属，不代理任意路径。
 func (s *Service) Register(mux *http.ServeMux) {
-	mux.HandleFunc("GET "+uploadsPath, s.listUploadsHTTP)
 	mux.HandleFunc("POST "+uploadsPath, s.uploadHTTP)
 	mux.HandleFunc("GET "+uploadsPath+"/{id}", func(w http.ResponseWriter, r *http.Request) {
 		upload, err := s.readUpload(r.Context(), r.PathValue("id"))
@@ -59,7 +57,6 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+runsPath+"/{runId}/gaps", s.collectionHTTP)
 	mux.HandleFunc("GET "+runsPath+"/{runId}/evidence/{sourceId}", s.evidenceHTTP)
 	mux.HandleFunc("GET "+runsPath+"/{runId}/original", s.originalHTTP)
-	mux.HandleFunc("GET "+runsPath+"/{runId}/markdown", s.markdownHTTP)
 	mux.HandleFunc("GET "+runsPath+"/{runId}/events", s.eventsHTTP)
 }
 
@@ -151,16 +148,10 @@ func (s *Service) resultHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var raw json.RawMessage
-	err = s.db.QueryRow(r.Context(), `SELECT CASE
-      WHEN result->>'contract' = 'dbdr-review-v2' THEN jsonb_build_object(
-        'contract',result->'contract','run',result->'run','profile',result->'profile',
-        'summary',result->'summary','coverage',result->'coverage','platform_binding',result->'platform_binding',
-        'identity',jsonb_build_object('source_sha256',source_sha256,'publication_sha256',publication_sha256))
-      ELSE jsonb_build_object(
-        'schema_version',result->'schema_version','fixture_kind',result->'fixture_kind','run_id',result->'run_id',
-        'status',result->'status','identity',jsonb_build_object('source_sha256',source_sha256,'publication_sha256',publication_sha256),
-        'versions',result->'versions','coverage',result->'coverage','metrics',result->'metrics','limitations',result->'limitations')
-      END
+	err = s.db.QueryRow(r.Context(), `SELECT jsonb_build_object(
+      'schema_version',result->'schema_version','fixture_kind',result->'fixture_kind','run_id',result->'run_id',
+      'status',result->'status','identity',jsonb_build_object('source_sha256',source_sha256,'publication_sha256',publication_sha256),
+      'versions',result->'versions','coverage',result->'coverage','metrics',result->'metrics','limitations',result->'limitations')
       FROM report_ai_review_runs WHERE id=$1 AND COALESCE(report_id,upload_id)=$2 AND result IS NOT NULL`, j.ID, j.ReportID).Scan(&raw)
 	reply(w, 200, raw, sourceError(err))
 }
@@ -247,19 +238,16 @@ func (s *Service) collectionHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := "checks"
-	v2Key := "ledger"
 	if findings {
 		key = "findings"
-		v2Key = "issues"
 	}
 	if strings.HasSuffix(r.URL.Path, "/gaps") {
 		key = "gaps"
-		v2Key = "gaps"
 	}
 	// 字段名来自固定白名单，全部筛选值均作为数据库参数传入。
-	predicate := ` FROM report_ai_review_runs r CROSS JOIN LATERAL jsonb_array_elements(COALESCE(CASE WHEN r.result->>'contract'='dbdr-review-v2' THEN r.result->'` + v2Key + `' ELSE r.result->'` + key + `' END, '[]'::jsonb)) WITH ORDINALITY a(item,position)
+	predicate := ` FROM report_ai_review_runs r CROSS JOIN LATERAL jsonb_array_elements(r.result->'` + key + `') WITH ORDINALITY a(item,position)
       WHERE r.id=$1 AND COALESCE(r.report_id,r.upload_id)=$2 AND ($3='' OR strpos(lower(item::text),lower($3))>0)
-      AND ($4='' OR item->>'result'=$4 OR item->>'status'=$4) AND ($5='' OR item->>'priority'=$5) AND ($6='' OR item->>'kind'=$6)`
+      AND ($4='' OR item->>'result'=$4) AND ($5='' OR item->>'priority'=$5) AND ($6='' OR item->>'kind'=$6)`
 	args := []any{j.ID, j.ReportID, query.query, query.result, query.priority, query.kind}
 	out := itemPage{Items: []json.RawMessage{}, Offset: query.offset, Limit: query.limit}
 	err = s.db.QueryRow(r.Context(), "SELECT count(*)"+predicate, args...).Scan(&out.Total)
@@ -339,35 +327,6 @@ func (s *Service) originalHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Report-SHA256", j.SourceSHA256)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, "report.pdf", j.CreatedAt, file)
-}
-
-// markdownHTTP 用途：下载 v2 审核器产出的中文 Markdown 审读件（review-zh.md）。
-func (s *Service) markdownHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.RawQuery != "" {
-		reply(w, 0, nil, ErrInput)
-		return
-	}
-	j, err := s.resultReady(r.Context(), r.PathValue("id"), r.PathValue("runId"))
-	if err != nil {
-		reply(w, 0, nil, err)
-		return
-	}
-	if s.root == "" || !validID(j.ID) {
-		reply(w, 0, nil, ErrNotFound)
-		return
-	}
-	mdPath := filepath.Join(s.directory(j.ID), "result", "review-zh.md")
-	data, err := readLimited(mdPath, 16<<20)
-	if err != nil {
-		reply(w, 0, nil, sourceError(err))
-		return
-	}
-	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"review-%s.md\"", j.ID[:8]))
-	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
 }
 
 // eventsHTTP 用途：返回指定任务已持久化的阶段事件。

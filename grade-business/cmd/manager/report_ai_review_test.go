@@ -111,13 +111,6 @@ func TestStandaloneReportUpload(t *testing.T) {
 	}
 	metadata := endpoint + "/" + saved.ID
 	original := metadata + "/pdf"
-	hit(nil, "GET", endpoint, nil, 401)
-	if listed := hit(owner, "GET", endpoint, nil, 200).Body.String(); !strings.Contains(listed, saved.ID) || strings.Contains(listed, otherSaved.ID) {
-		t.Fatalf("独立上传列表必须按账号隔离：%s", listed)
-	}
-	if listed := hit(other, "GET", endpoint, nil, 200).Body.String(); !strings.Contains(listed, otherSaved.ID) || strings.Contains(listed, saved.ID) {
-		t.Fatalf("另一账号的独立上传列表发生越权混入：%s", listed)
-	}
 	hit(owner, "GET", metadata, nil, 200)
 	hit(other, "GET", metadata, nil, 404)
 	hit(other, "GET", original, nil, 404)
@@ -165,9 +158,6 @@ func TestStandaloneReportUpload(t *testing.T) {
 		if strings.Contains(body, `"status":"COMPLETED_WITH_GAPS"`) {
 			if !strings.Contains(body, `"primary_page":1`) || !strings.Contains(body, digest) {
 				t.Fatal("独立审核未返回原件来源", body)
-			}
-			if listed := hit(owner, "GET", endpoint, nil, 200).Body.String(); !strings.Contains(listed, saved.ID) || !strings.Contains(listed, `"latestRunStatus":"COMPLETED_WITH_GAPS"`) {
-				t.Fatalf("独立上传列表未同步最新审核状态：%s", listed)
 			}
 			if strings.Contains(body, `"human_decision"`) {
 				t.Fatal("未操作的发现应保留机器结果，默认显示由页面处理")

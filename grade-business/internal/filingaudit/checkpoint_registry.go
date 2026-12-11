@@ -48,7 +48,7 @@ const (
 	onPersonalInfo      checkpointTrigger = "table6_personal_info_selected"
 	onOtherData         checkpointTrigger = "table6_other_data_source_selected"
 	onSubsystemRows     checkpointTrigger = "report_has_subsystem_table"
-	onSupportPlatform   checkpointTrigger = "actual_platform_or_base_support"
+	onSupportPlatform   checkpointTrigger = "actual_infrastructure_or_independent_system_support"
 	onDataFlow          checkpointTrigger = "same_object_data_and_flow_direction"
 	onSignRequired      checkpointTrigger = "material_seal_required"
 	onCloudCustomer     checkpointTrigger = "cloud_customer_platform_proof_required"

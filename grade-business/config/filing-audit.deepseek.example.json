@@ -1,9 +1,12 @@
 {
   "model": "deepseek-flash",
   "semantic_section_bundles": true,
+  "semantic_request": { "thinking": "disabled", "reasoning_effort": "none", "max_tokens": 8192 },
+  "quality_request": { "thinking": "disabled", "reasoning_effort": "none", "max_tokens": 8192 },
   "max_batch_concurrency": 4,
   "reasoning_effort": "max",
-  "include_images": false,
+  "include_images": true,
+  "vision_model": "deepseek-flash",
   "vision_regions": [],
   "timeout_seconds": 75,
   "max_tokens": 32768,

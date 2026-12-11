@@ -28,12 +28,10 @@ const maxResultArchiveBytes = 512 << 20
 type CLIConfig struct {
 	ParserBinary     string `json:"parserBinary"`
 	ParserContract   string `json:"parserContract,omitempty"`
-	WatermarkBinary  string `json:"watermarkBinary,omitempty"`
 	TemplateDir      string `json:"templateDir,omitempty"`
 	ReviewerBinary   string `json:"reviewerBinary"`
-	MinerUConfig     string `json:"mineruConfig,omitempty"`
-	PaddleConfig     string `json:"paddleConfig,omitempty"`
-	ReviewerConfig   string `json:"reviewerConfig,omitempty"`
+	MinerUConfig     string `json:"mineruConfig"`
+	ReviewerConfig   string `json:"reviewerConfig"`
 	ReviewerRulepack string `json:"reviewerRulepack,omitempty"`
 	Python           string `json:"python,omitempty"`
 	ParserModelEnv   string `json:"parserModelEnv,omitempty"`
@@ -88,13 +86,10 @@ func LoadEngine(path string) (*CLIEngine, error) {
 		return nil, errors.New("报告审核期限、预算或数据处理说明无效")
 	}
 	base, _ := filepath.Abs(filepath.Dir(path))
-	for _, field := range []*string{&cfg.ParserBinary, &cfg.WatermarkBinary, &cfg.ReviewerBinary, &cfg.MinerUConfig, &cfg.PaddleConfig, &cfg.ReviewerConfig, &cfg.Python, &cfg.ParserModelEnv, &cfg.ReviewerModelEnv, &cfg.TemplateDir} {
+	for _, field := range []*string{&cfg.ParserBinary, &cfg.ReviewerBinary, &cfg.MinerUConfig, &cfg.ReviewerConfig, &cfg.Python, &cfg.ParserModelEnv, &cfg.ReviewerModelEnv, &cfg.TemplateDir} {
 		if *field != "" && !filepath.IsAbs(*field) {
 			*field = filepath.Join(base, *field)
 		}
-	}
-	if isV2Contract(cfg.ParserContract) {
-		return loadV2Engine(cfg)
 	}
 	engine := &CLIEngine{config: cfg, files: map[string]string{}}
 	for _, name := range []string{cfg.ParserBinary, cfg.ReviewerBinary, cfg.MinerUConfig, cfg.ReviewerConfig, cfg.Python, cfg.ParserModelEnv, cfg.ReviewerModelEnv} {
@@ -292,9 +287,6 @@ func reviewerExecutionMode(mode string) string {
 // 返回值：已核对身份的正式结果，CLI 错误、依赖变化或引用异常时拒收。
 // 约束：不使用 shell；不继承平台数据库凭据；需要的模型必须具有部署配置和本次任务授权。
 func (e *CLIEngine) Execute(ctx context.Context, in Input, stage func(string) error) (Output, error) {
-	if isV2Contract(e.config.ParserContract) {
-		return e.executeV2(ctx, in, stage)
-	}
 	if !hasMode(e.Capabilities().Modes, in.Job.Mode) {
 		return Output{}, ErrUnavailable
 	}
@@ -658,7 +650,7 @@ type finalFinding struct {
 // isReportContract 识别平台支持的正式页级报告契约。
 func isReportContract(contract string) bool {
 	switch contract {
-	case v2ParserContract, "dbdp-parsed-report-29", "dbdp-parsed-report-30", "dbdp-parsed-report-31":
+	case "dbdp-parsed-report-29", "dbdp-parsed-report-30", "dbdp-parsed-report-31":
 		return true
 	default:
 		return false
@@ -669,9 +661,6 @@ func isReportContract(contract string) bool {
 // 参数：raw 为正式最终结果；job 为冻结任务；publicationSHA 为实际 Parser JSON 字节摘要。
 // 返回值：实际完成状态；跨报告、未知引用或错误模式的结果拒收。
 func ValidateResult(raw []byte, job Job, publicationSHA string) (string, error) {
-	if isV2ReviewPayload(raw) {
-		return validateV2Result(raw, job, publicationSHA)
-	}
 	return validateResult(raw, job, publicationSHA, "")
 }
 

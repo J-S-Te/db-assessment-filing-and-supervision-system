@@ -14,7 +14,7 @@ const certificateEvidencePrompt = "依据已核验的表四实际技术选项和
 	"已脱敏的证明编号交由本地按双方原件精确核对；需要比对时引用两处编号字段并使用 cloud_certificate_number_comparison 或 bigdata_certificate_number_comparison。"
 
 var platformNumberText = regexp.MustCompile(
-	`((?:云(?:计算|服务)?|大数据)?平台(?:的)?备案(?:编号|号)[\t 　]*(?:为[\t 　]*)?[:：]?[\t 　]*(?:\r?\n[\t 　]*)?(?:[_＿]+[\t 　]*)?)([A-Za-z0-9Ａ-Ｚａ-ｚ０-９\p{Han}][A-Za-z0-9Ａ-Ｚａ-ｚ０-９\p{Han}._／/－—-]{3,63})`)
+	`((?:(?:云(?:计算|服务)?|大数据)?平台(?:的)?)?备案(?:编号|号)[\t 　]*(?:为[\t 　]*)?[:：]?[\t 　]*(?:\r?\n[\t 　]*)?(?:[_＿]+[\t 　]*)?)([A-Za-z0-9Ａ-Ｚａ-ｚ０-９\p{Han}][A-Za-z0-9Ａ-Ｚａ-ｚ０-９\p{Han}._／/－—-]{3,63})`)
 var platformNumberToken = regexp.MustCompile(`^[A-Za-z0-9Ａ-Ｚａ-ｚ０-９\p{Han}][A-Za-z0-9Ａ-Ｚａ-ｚ０-９\p{Han}._／/－—-]{3,63}$`)
 var platformNumberDigit = regexp.MustCompile(`[0-9０-９]`)
 var proofReportCode = regexp.MustCompile(`^R([0-9]{2})(?:[- 　:：]|$)`)

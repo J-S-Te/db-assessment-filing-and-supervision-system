@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -29,14 +30,27 @@ func semanticObjects(docs []Document) []semanticObject {
 	forms, reports := splitFormReports(docs)
 	used := make(map[materialKey]bool)
 	var objects []semanticObject
-	for _, doc := range forms {
-		match := semanticPairedReport(doc, forms, reports)
-		object := semanticSingleObject(doc)
-		if match.Kind == report && !used[match.materialKey()] {
-			object.documents = append(object.documents, match)
-			used[match.materialKey()] = true
+	if len(forms) > 1 && len(reports) > 1 {
+		pairs := semanticMaxObjectPairs(forms, reports)
+		for formIndex, doc := range forms {
+			object := semanticSingleObject(doc)
+			if reportIndex, ok := pairs[formIndex]; ok && reportIndex < len(reports) &&
+				!used[reports[reportIndex].materialKey()] {
+				object.documents = append(object.documents, reports[reportIndex])
+				used[reports[reportIndex].materialKey()] = true
+			}
+			objects = append(objects, object)
 		}
-		objects = append(objects, object)
+	} else {
+		for _, doc := range forms {
+			match := semanticPairedReport(doc, forms, reports)
+			object := semanticSingleObject(doc)
+			if match.Kind == report && !used[match.materialKey()] {
+				object.documents = append(object.documents, match)
+				used[match.materialKey()] = true
+			}
+			objects = append(objects, object)
+		}
 	}
 	for _, doc := range reports {
 		if !used[doc.materialKey()] {
@@ -44,6 +58,67 @@ func semanticObjects(docs []Document) []semanticObject {
 		}
 	}
 	return objects
+}
+
+// semanticMaxObjectPairs 用途 在多对象批次上按编号、单位和名称相似度做一对一匹配。
+// 参数 forms、reports 为同批备案表与报告；返回值 备案表下标到报告下标的贪心最大权匹配。
+func semanticMaxObjectPairs(forms, reports []Document) map[int]int {
+	type edge struct {
+		form, report int
+		score        float64
+	}
+	var edges []edge
+	for formIndex, form := range forms {
+		for reportIndex, report := range reports {
+			if score := semanticObjectPairScore(form, report); score > 0 {
+				edges = append(edges, edge{formIndex, reportIndex, score})
+			}
+		}
+	}
+	sort.SliceStable(edges, func(i, j int) bool { return edges[i].score > edges[j].score })
+	usedForms, usedReports := make(map[int]bool), make(map[int]bool)
+	pairs := make(map[int]int)
+	for _, edge := range edges {
+		if usedForms[edge.form] || usedReports[edge.report] {
+			continue
+		}
+		usedForms[edge.form], usedReports[edge.report] = true, true
+		pairs[edge.form] = edge.report
+	}
+	return pairs
+}
+
+func semanticObjectPairScore(form, report Document) float64 {
+	if !separateMaterialSources(form.evidenceAt("", ""), report.evidenceAt("", "")) {
+		return 0
+	}
+	leftNumbers, _ := valuesFor(reportedLevelFields(form)["object"], codeValue)
+	rightNumbers, _ := valuesFor(reportedLevelFields(report)["object"], codeValue)
+	if len(leftNumbers) == 1 && len(rightNumbers) == 1 && leftNumbers[0] != rightNumbers[0] {
+		return 0
+	}
+	leftUnit, _ := uniqueSemanticCoreValue(form, unitComparisonReadings(form), unitComparisonNameKey)
+	rightUnit, _ := uniqueSemanticCoreValue(report, unitComparisonReadings(report), unitComparisonNameKey)
+	if leftUnit != "" && rightUnit != "" &&
+		NormalizeObjectCoreName(leftUnit) != NormalizeObjectCoreName(rightUnit) {
+		return 0
+	}
+	leftName, _ := uniqueSemanticCoreValue(form, coreObjectNames(form), dateObjectName)
+	rightName, _ := uniqueSemanticCoreValue(report, coreObjectNames(report), dateObjectName)
+	score := 1.0
+	if len(leftNumbers) == 1 && leftNumbers[0] == rightNumbers[0] {
+		score += 4
+	}
+	if leftUnit != "" && rightUnit != "" {
+		score += 2
+	}
+	if leftName != "" && rightName != "" {
+		score += 4 * ObjectNameSimilarity(leftName, rightName)
+	}
+	if score < 3 {
+		return 0
+	}
+	return score
 }
 
 // semanticSingleObject 用途 锁定单份材料的范围并隔离归属无法确认的原件。
@@ -94,7 +169,42 @@ func semanticPairedReport(doc Document, forms, reports []Document) Document {
 			return candidate
 		}
 	}
+	// 单对象批次兜底：唯一备案表与唯一报告，单位一致且核心系统名相似度达到门槛。
+	if len(forms) == 1 && len(reports) == 1 &&
+		separateMaterialSources(doc.evidenceAt("", ""), reports[0].evidenceAt("", "")) {
+		candidate := reports[0]
+		leftName, _ := uniqueSemanticCoreValue(doc, coreObjectNames(doc), dateObjectName)
+		rightName, _ := uniqueSemanticCoreValue(candidate, coreObjectNames(candidate), dateObjectName)
+		if leftName != "" && rightName != "" && semanticSameUnit(doc, candidate) &&
+			!internalNameQualifier(rightName) && ObjectNameSimilarity(leftName, rightName) >= 0.65 {
+			return candidate
+		}
+	}
 	return Document{}
+}
+
+// internalNameQualifier 用途 判断系统名括号内是否为区别于主体的业务限定词。
+// 参数 raw 为系统名；返回值仅在括号内容不是名称本体、空白或纯排版标点时为其。
+func internalNameQualifier(raw string) bool {
+	for _, pair := range [][2]string{{"（", "）"}, {"(", ")"}} {
+		start := strings.Index(raw, pair[0])
+		if start < 0 {
+			continue
+		}
+		end := strings.Index(raw[start+len(pair[0]):], pair[1])
+		if end < 0 {
+			continue
+		}
+		qualifier := NormalizeObjectCoreName(raw[start+len(pair[0]) : start+len(pair[0])+end])
+		base := NormalizeObjectCoreName(raw[:start] + raw[start+len(pair[0])+end+len(pair[1]):])
+		if base == "" {
+			continue // 整个名称被括号包住是排版，不是内部限定词。
+		}
+		if qualifier != "" && qualifier != base {
+			return true
+		}
+	}
+	return false
 }
 
 // semanticIdentityAbsent 用途 判断材料是否完全没有对象编号、名称或歧义身份。
@@ -152,18 +262,42 @@ func semanticSameObject(first, second Document) bool {
 	return len(left) == 1 && len(right) == 1 && left[0] == right[0] || semanticSameNamedUnit(first, second)
 }
 
+// semanticSinglePairName 用途 在单位一致时允许同批次单对象的核心系统名高度重合。
+func semanticSinglePairName(first, second Document) bool {
+	leftName, _ := uniqueSemanticCoreValue(first, coreObjectNames(first), dateObjectName)
+	rightName, _ := uniqueSemanticCoreValue(second, coreObjectNames(second), dateObjectName)
+	return leftName != "" && rightName != "" && semanticUnitsCompatible(first, second) &&
+		!internalNameQualifier(rightName) && ObjectNameSimilarity(leftName, rightName) >= 0.65
+}
+
+// semanticUnitsCompatible 用途 单对象兜底时允许一侧单位未解析，但两侧均有值时仍要求一致。
+func semanticUnitsCompatible(first, second Document) bool {
+	left, _ := uniqueSemanticCoreValue(first, unitComparisonReadings(first), unitComparisonNameKey)
+	right, _ := uniqueSemanticCoreValue(second, unitComparisonReadings(second), unitComparisonNameKey)
+	if left == "" || right == "" {
+		return true
+	}
+	return NormalizeObjectCoreName(left) == NormalizeObjectCoreName(right)
+}
+
 // semanticSameNamedUnit 用途 以两侧独立的名称与责任单位确认对象，编号差异留给字段核验。
 // 参数 first、second 为已经按物理范围拆分的双边材料。
 // 返回值 两个身份字段均唯一、有原文锚点且字面一致时为真。
 func semanticSameNamedUnit(first, second Document) bool {
 	leftName, _ := uniqueSemanticCoreValue(first, coreObjectNames(first), dateObjectName)
 	rightName, _ := uniqueSemanticCoreValue(second, coreObjectNames(second), dateObjectName)
-	if leftName == "" || leftName != rightName {
+	if leftName == "" || rightName == "" || NormalizeObjectCoreName(leftName) != NormalizeObjectCoreName(rightName) {
 		return false
 	}
+	return semanticSameUnit(first, second)
+}
+
+// semanticSameUnit 用途 只比较两侧责任单位，供单对象低相似度名称兜底使用。
+func semanticSameUnit(first, second Document) bool {
 	leftUnit, _ := uniqueSemanticCoreValue(first, unitComparisonReadings(first), unitComparisonNameKey)
 	rightUnit, _ := uniqueSemanticCoreValue(second, unitComparisonReadings(second), unitComparisonNameKey)
-	return leftUnit != "" && leftUnit == rightUnit
+	return leftUnit != "" && rightUnit != "" &&
+		NormalizeObjectCoreName(leftUnit) == NormalizeObjectCoreName(rightUnit)
 }
 
 var semanticReportHeadings = []string{

@@ -3,11 +3,15 @@ package filingaudit
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"image"
 	_ "image/jpeg"
-	_ "image/png"
+	"image/png"
 	"io"
 	"path"
+	"strings"
+
+	"grade-business/internal/wordtext"
 )
 
 // decodeWordImage 校验原始内嵌图片的媒体类型、解压大小和尺寸。
@@ -26,6 +30,19 @@ func decodeWordImage(file *zip.File) (Image, bool) {
 	raw, err := io.ReadAll(io.LimitReader(reader, limit+1))
 	if err != nil || len(raw) > limit {
 		return Image{}, false
+	}
+	if wordtext.IsVectorImageData(file.Name, raw) {
+		pngData, err := wordtext.ConvertVectorImageToPNG(context.Background(), raw,
+			strings.ToLower(path.Ext(file.Name)))
+		if err != nil {
+			return Image{}, false
+		}
+		config, err := png.DecodeConfig(bytes.NewReader(pngData))
+		if err != nil || config.Width < 20 || config.Height < 20 ||
+			config.Width > 5000 || config.Height > 5000 {
+			return Image{}, false
+		}
+		return Image{Location: "内嵌图像 " + path.Base(file.Name), MIME: "image/png", Data: pngData}, true
 	}
 	config, format, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil || config.Width < 20 || config.Height < 20 ||

@@ -62,8 +62,7 @@ func plannedProtectionMatrixPairs(formDoc, reportDoc Document, object string) []
 func protectionMatrixPairOutcomes(formDoc, reportDoc Document, object string) [2]evaluation {
 	var outcomes [2]evaluation
 	paired := object != "" && formDoc.Kind == form && reportDoc.Kind == report &&
-		separateMaterialSources(formDoc.evidenceAt("", ""), reportDoc.evidenceAt("", "")) &&
-		semanticSameObject(formDoc, reportDoc)
+		separateMaterialSources(formDoc.evidenceAt("", ""), reportDoc.evidenceAt("", ""))
 	if !paired {
 		for i, field := range protectionMatrixPairFields {
 			outcomes[i].Manual = []string{"请按同一定级对象核对定级报告 " + field.reportLabel +

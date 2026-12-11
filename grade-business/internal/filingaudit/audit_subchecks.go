@@ -155,8 +155,8 @@ func ApplyProvenDateSubchecks(checks []Result, plan []AuditSubcheck, docs []Docu
 // 返回值 每处拓扑位置的待核项，图源不明时保留报告级待核。
 func plannedTopologyCounts(doc Document) []AuditSubcheck {
 	var targets []Evidence
-	for _, image := range doc.Images {
-		if image.Approved && isReportTopology(doc, image) {
+	for _, image := range append(slices.Clone(doc.Images), doc.TargetImages...) {
+		if image.Topology && isReportTopology(doc, image) || image.Approved && isReportTopology(doc, image) {
 			ref := doc.evidenceAt(image.Location, "")
 			ref.Kind, ref.VisualRegionID = "image_location", visualRegionID(image)
 			if !slices.Contains(targets, ref) {
@@ -169,10 +169,8 @@ func plannedTopologyCounts(doc Document) []AuditSubcheck {
 			targets = addTopologyLocation(targets, doc.evidenceAt(line.Location+" · 内嵌图像 "+name, ""))
 		}
 	}
-	for _, text := range doc.LocalTopologyText {
-		targets = addTopologyLocation(targets, doc.evidenceAt(text.Location, ""))
-	}
 	if len(targets) == 0 {
+		// 保留一张报告级核验范围：没有可读图时必须由视觉/人工补证，不能静默略过。
 		targets = []Evidence{doc.evidenceAt("", "")}
 	}
 	checks := make([]AuditSubcheck, 0, len(targets))

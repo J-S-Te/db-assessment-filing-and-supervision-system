@@ -132,7 +132,7 @@ test('渲染整案默认范围、四类计数和筛选且保留原文引用', as
   await router.isReady()
   app.mount(root)
   await setImmediate()
-  const [all] = hostFind(root, node => node.tag === 'button' && node.textContent === '全部审核项')
+  const [all] = hostFind(root, node => node.tag === 'button' && node.textContent.startsWith('全部审核项'))
   assert.equal(all?.props['aria-selected'], true)
   const conclusionsPanel = hostFind(root, node => node.tag === 'section' &&
     node.props['aria-labelledby'] === 'audit-conclusions-title')[0]

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="等级保护平台报告审核工作空间，复用平台账号与数据范围。">
-  <title>报告审核 · 等级保护平台</title>
+  <title>报告审核工作台 · 等级保护平台</title>
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="review-platform.mjs"></script>
 </head>
@@ -12,12 +12,14 @@
   <a class="m8-skip" href="#content">跳至内容</a>
   <div class="app-shell m8-shell">
     <aside class="sidebar" id="m8-sidebar" aria-label="审核导航">
-      <a class="brand" href="#reports">
+      <a class="brand" href="#dashboard">
         <span class="brand-mark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v6c0 5-5 8-8 10-3-2-8-5-8-10V6z"/><path d="m8 12 3 3 5-6"/></svg></span>
         <span><strong>网络安全<br>等级保护平台</strong><small>AI 智能审核</small></span>
       </a>
       <div class="m8-navigation">
-        <section class="m8-nav-group"><h2 class="nav-label" id="main-nav-label">报告审核</h2><nav id="main-nav" aria-labelledby="main-nav-label"></nav></section>
+        <section class="m8-nav-group"><h2 class="nav-label" id="main-nav-label">报告与办理</h2><nav id="main-nav" aria-labelledby="main-nav-label"></nav></section>
+        <section class="m8-nav-group"><h2 class="nav-label" id="ai-nav-label">AI 审核</h2><nav id="ai-nav" aria-labelledby="ai-nav-label"></nav></section>
+        <section class="m8-nav-group"><h2 class="nav-label" id="manage-nav-label">依据与追溯</h2><nav id="manage-nav" aria-labelledby="manage-nav-label"></nav></section>
       </div>
       <div class="sidebar-bottom"><a href="/" id="platform-home" title="返回等保平台"><span aria-hidden="true">←</span><span class="nav-text">返回等保平台</span></a></div>
     </aside>
@@ -25,7 +27,7 @@
     <div class="main-shell">
       <header class="topbar">
         <button type="button" class="icon-button menu-toggle" id="menu-toggle" aria-label="收起导航" aria-controls="m8-sidebar" aria-expanded="true">☰</button>
-        <div class="breadcrumb">AI 智能审核 <span aria-hidden="true">/</span><b id="crumb">报告审核</b></div>
+        <div class="breadcrumb">AI 智能审核 <span aria-hidden="true">/</span><b id="crumb">工作台</b></div>
         <div class="topbar-right">
           <span class="m8-scope" id="workspace-scope">正在校验平台会话</span>
           <button type="button" class="button" id="refresh-platform" aria-label="刷新当前页面">刷新</button>
@@ -36,7 +38,7 @@
         </div>
       </header>
       <div id="platform-error" class="m8-global-error" role="alert" hidden></div>
-      <main id="content" tabindex="-1" aria-busy="true"><div class="m8-empty"><h1>正在进入报告审核</h1><p>校验平台账号与报告访问范围…</p></div></main>
+      <main id="content" tabindex="-1" aria-busy="true"><div class="m8-empty"><h1>正在进入审核工作空间</h1><p>校验平台账号与报告访问范围…</p></div></main>
       <footer class="app-footer"><span>网络安全等级保护平台</span><span id="checked-at">等待会话校验</span></footer>
     </div>
   </div>

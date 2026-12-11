@@ -19,11 +19,11 @@ func TestBuildAuditConclusionsMergesSameFact(t *testing.T) {
 		t.Fatalf("同事实应合并为一个单位信息缺陷：%+v", got)
 	}
 	if !got[0].CarriedOver {
-		t.Fatalf("上次确认缺陷应保留 carriedOver：%+v", got[0])
+		t.Fatalf("历史审核发现应保留 carriedOver：%+v", got[0])
 	}
 	if len(got[0].Sources) != 4 || got[0].Sources[0] != "AI" || got[0].Sources[1] != "子项回执" ||
-		got[0].Sources[2] != "语义质量" || got[0].Sources[3] != "上次已确认" {
-		t.Fatalf("来源应保留 AI、子项回执、语义质量和已确认来源：%+v", got[0].Sources)
+		got[0].Sources[2] != "语义质量" || got[0].Sources[3] != "历史审核" {
+		t.Fatalf("来源应保留 AI、子项回执、语义质量和历史来源：%+v", got[0].Sources)
 	}
 }
 
@@ -153,7 +153,7 @@ func TestBuildAuditConclusionsConsolidatesObjectBlockers(t *testing.T) {
 	ref := Evidence{AttachmentID: "form", Location: "第 1 段", Quote: "名称"}
 	issues := []Issue{
 		{ID: "name", RuleID: "system_information", Status: "confirmed", Source: "local_rules",
-			Message: "定级对象名称不一致", Evidence: []Evidence{ref}, CheckKey: "report_system_name_consistency"},
+			Message: "对象未确认：材料未配对", Evidence: []Evidence{ref}, CheckKey: "report_system_name_consistency"},
 		{ID: "obj", RuleID: "system_information", Status: "pending", Source: "coverage",
 			Message: "待核实该字段的同对象双边原件及坐标", Evidence: []Evidence{ref}, CheckKey: "core_object_name"},
 		{ID: "tech", RuleID: "assets", Status: "pending", Source: "coverage",
@@ -166,7 +166,7 @@ func TestBuildAuditConclusionsConsolidatesObjectBlockers(t *testing.T) {
 			parent = &got[index]
 		}
 	}
-	if len(got) != 2 || parent == nil || parent.RelatedCount != 2 || len(parent.BlockedChecks) != 2 {
+	if len(got) != 2 || parent == nil || parent.RelatedCount != 1 || len(parent.BlockedChecks) != 1 {
 		t.Fatalf("对象阻断应收敛为一个父问题：%+v", got)
 	}
 }
@@ -189,11 +189,13 @@ func TestBuildAuditConclusionsKeepsMatrixOutOfObjectParent(t *testing.T) {
 	ref := Evidence{AttachmentID: "form", Location: "第 1 段", Quote: "名称"}
 	issues := []Issue{
 		{ID: "name", RuleID: "system_information", Status: "confirmed", Source: "local_rules",
-			Message: "定级对象名称不一致", Evidence: []Evidence{ref}, CheckKey: "report_system_name_consistency"},
+			Message: "对象未确认：材料未配对", Evidence: []Evidence{ref}, CheckKey: "report_system_name_consistency"},
 		{ID: "matrix", RuleID: "protection_level", Status: "pending", Source: "coverage",
 			Message: "对象归属待核，需核对矩阵", Evidence: []Evidence{ref}, CheckKey: "compare_business_matrix_selection"},
 		{ID: "core", RuleID: "system_information", Status: "pending", Source: "coverage",
 			Message: "待核实同对象双边原件", Evidence: []Evidence{ref}, CheckKey: "core_object_name"},
+		{ID: "tech", RuleID: "assets", Status: "pending", Source: "coverage",
+			Message: "暂未确认同一定级对象的双边材料", Evidence: []Evidence{ref}, CheckKey: "form_report_technology_usage"},
 	}
 	got := BuildAuditConclusions(&Coverage{}, issues)
 	parentFound, matrixFound := false, false

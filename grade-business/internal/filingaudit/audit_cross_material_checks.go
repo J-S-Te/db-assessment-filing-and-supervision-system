@@ -52,11 +52,11 @@ func plannedCrossMaterialChecks(docs []Document) []AuditSubcheck {
 }
 
 // plannedPersonnelContact 用途 核对明确角色的人名，配对不明时仅保留一侧证据。
-// 参数 formDoc、reportDoc 为待核备案表与配对报告，配对未知时报告为空。
+// 参数 formDoc、reportDoc 为待核备案表与配对报告，verified 为已验证的报告主管人员姓名。
 // 返回值 姓名差异、已核或有可定位证据的待核回执。备案表一侧可引用 06、08、10 多个候选栏目。
-func plannedPersonnelContact(formDoc, reportDoc Document) (AuditSubcheck, bool) {
+func plannedPersonnelContact(formDoc, reportDoc Document, verified ...value) (AuditSubcheck, bool) {
 	var outcome evaluation
-	evaluateResponsibilityContact(&outcome, []Document{formDoc, reportDoc})
+	evaluateResponsibilityContact(&outcome, []Document{formDoc, reportDoc}, verified...)
 	if len(outcome.Evidence) == 0 {
 		return AuditSubcheck{}, false
 	}

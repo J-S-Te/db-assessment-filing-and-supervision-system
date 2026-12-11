@@ -136,107 +136,18 @@ function stageButton(root, stage) {
   return row && find(row, node => node.type === 'button')
 }
 
-test.skip('各时间线节点可展开，逐项只显示服务端归属的请求次数与实际回执', async t => {
+test('节点明细入口暂时关闭，时间线只保留耗时状态', async t => {
   t.mock.method(globalThis, 'fetch', async url => {
-    if (url === '/api/v1' + path + '/prechecks/latest') return Response.json(job)
-    if (url === `/api/v1${path}/prechecks/batch%2Ftest/stage-detail/call-retry?stage=deepseek`) {
-      return Response.json({
-        validation: 'evidence_needs_review',
-        content: { request: [{ role: 'user', text: '实际送审材料' }], response: '<script>实际回复</script>' },
-      })
-    }
-    const stage = new URL(url, 'https://fixture.invalid').searchParams.get('stage')
-    assert.equal(url, `/api/v1${path}/prechecks/batch%2Ftest/stage-detail?stage=${stage}`)
-    return Response.json(stage === 'deepseek' ? deepseek : { stage, requestCount: 0, items: [], requests: [] })
+    assert.equal(url, '/api/v1' + path + '/prechecks/latest')
+    return Response.json(job)
   })
   const root = mountPanel(t)
   await setImmediate()
-
-  for (const [stage, label] of [['queued', '首次排队'], ['materials', '读取材料'], ['deepseek', '独立审核'],
-    ['deepseek_compare', '跨材料核对'], ['deepseek_summary', '汇总终审']]) {
+  for (const stage of ['queued', 'materials', 'deepseek', 'deepseek_compare', 'deepseek_summary']) {
     const button = stageButton(root, stage)
-    assert.ok(button, `${label}应通过原生按钮打开明细`)
+    assert.ok(button, `${stage} 节点仍应展示耗时状态`)
+    assert.equal(button.props.disabled, true)
     assert.equal(button.props['aria-expanded'], false)
-    button.props.onClick()
-    await setImmediate()
-    assert.equal(button.props['aria-expanded'], true)
-    const panel = find(root, node => node.props.id === button.props['aria-controls'])
-    assert.match(readableText(panel), new RegExp(label))
-    if (stage !== 'deepseek') continue
-
-    const aiRow = find(panel, node => node.type === 'li' && readableText(node).includes('系统名称'))
-    assert.match(readableText(aiRow), /系统名称.*逐字段审核.*AI.*已发送.*2 次.*call-first.*call-retry/s)
-    assert.ok(find(aiRow, node => node.type === 'button' && readableText(node) === '下载该条记录'), '逐项记录应提供合并下载按钮')
-    assert.doesNotMatch(readableText(aiRow), /call-other/)
-    assert.ok(find(panel, node => node.type === 'button' && readableText(node) === '下载节点明细'), '阶段明细应提供下载按钮')
-    const jump = find(aiRow, node => node.type === 'button' && readableText(node) === 'call-retry')
-    assert.ok(jump, '可以通过请求编号直接定位对应回执')
-    jump.props.onClick()
-    const focusedRequest = find(panel, node => node.props.id === jump.props['aria-controls'])
-    assert.equal(focusedRequest.focused, true)
-    await setImmediate()
-    assert.match(readableText(focusedRequest), /实际送审材料.*<script>实际回复<\/script>/s)
-    assert.equal(find(focusedRequest, node => node.type === 'script'), undefined)
-    assert.ok(find(focusedRequest, node => node.type === 'button' && readableText(node) === '下载调用正文'), '调用正文应提供下载按钮')
-    assert.match(readableText(focusedRequest), /call-retry.*第 2 次/s)
-    assert.match(readableText(panel), /材料对照.*复用代码预核结果/s)
-    assert.match(readableText(panel), /文档识别.*代码.*0 次.*AI 请求记录 · 3 次/s)
-    assert.match(readableText(panel), /第 2 次.*1\.25 秒.*超时.*证据待复核/s)
-    assert.match(readableText(panel), /system_name.*待人工核验.*待核验.*结构化发现 1 条/s)
-    assert.match(readableText(panel), /call-other.*耗时未记录.*结构化发现 0 条/s)
-    assert.match(readableText(panel), /旧批次字段.*来源未记录.*次数未记录/s)
-    assert.match(readableText(panel), /已发布结论.*系统名称发布结论.*已检查/s)
   }
+  assert.doesNotMatch(readableText(root), /正在读取节点明细/)
 })
-
-test.skip('切换节点和批次时拒绝已离开明细的迟到响应', async t => {
-  const revision = ref('1')
-  const slowMaterials = Promise.withResolvers()
-  const slowSummary = Promise.withResolvers()
-  const compare = {
-    stage: 'deepseek_compare', requestCount: 0,
-    items: [{ id: 'compare', title: '当前跨材料明细', executor: 'code', requestCount: 0 }], requests: [],
-  }
-  const oldSignals = []
-  t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
-    if (url === '/api/v1' + path + '/prechecks/latest') {
-      return Response.json(revision.value === '1' ? job : { ...job, id: 'next-batch' })
-    }
-    const stage = new URL(url, 'https://fixture.invalid').searchParams.get('stage')
-    if (stage === 'materials' || stage === 'deepseek_summary') {
-      oldSignals.push(signal)
-      return (stage === 'materials' ? slowMaterials : slowSummary).promise
-    }
-    return Response.json(compare)
-  })
-  const root = mountPanel(t, {
-    inheritAttrs: false,
-    render: () => h(PrecheckPanel, { path, revision: revision.value }),
-  })
-  await setImmediate()
-
-  stageButton(root, 'materials').props.onClick()
-  await setImmediate()
-  stageButton(root, 'deepseek_compare').props.onClick()
-  await setImmediate()
-  slowMaterials.resolve(Response.json({ ...compare, stage: 'materials', items: [
-    { id: 'old-material', title: '已离开的材料明细', executor: 'code', requestCount: 0 },
-  ] }))
-  await setImmediate()
-  assert.equal(oldSignals[0].aborted, true)
-  assert.match(readableText(root), /当前跨材料明细/)
-  assert.doesNotMatch(readableText(root), /已离开的材料明细/)
-
-  stageButton(root, 'deepseek_summary').props.onClick()
-  await setImmediate()
-  revision.value = '2'
-  await setImmediate()
-  slowSummary.resolve(Response.json({ ...compare, stage: 'deepseek_summary', items: [
-    { id: 'old-batch', title: '旧批次汇总明细', executor: 'code', requestCount: 0 },
-  ] }))
-  await setImmediate()
-  assert.equal(oldSignals[1].aborted, true)
-  assert.equal(stageButton(root, 'deepseek_summary').props['aria-expanded'], false)
-  assert.doesNotMatch(readableText(root), /旧批次汇总明细/)
-})
-

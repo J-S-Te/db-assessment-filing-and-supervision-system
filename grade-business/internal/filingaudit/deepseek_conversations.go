@@ -184,7 +184,7 @@ func recordImageObservationGaps(batch *BatchResult, doc Document, err error) err
 		batch.Coverage = &Coverage{Status: "complete"}
 	}
 	for _, gap := range gaps.failures {
-		batch.Coverage.AddKind(GapKindModelIncomplete, doc, gap.location, ModelFailureMessage(gap.reason))
+		batch.Coverage.AddKind(GapKindModelIncomplete, doc, gap.location, gap.reason.Error())
 		if IsRetryableReviewGap(gap.reason) || IsReviewTimeout(gap.reason) {
 			batch.recoverableGap = errors.Join(batch.recoverableGap, modelIncomplete)
 		}

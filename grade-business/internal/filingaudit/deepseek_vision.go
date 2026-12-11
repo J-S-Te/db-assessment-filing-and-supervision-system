@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -131,6 +132,17 @@ type imageObservationGaps struct {
 // 返回值 固定的技术缺项说明。
 func (*imageObservationGaps) Error() string { return "部分图像观察未取得模型结果" }
 
+// visionModelName 用途 返回本次视觉请求实际使用的模型名。
+func (d *DeepSeek) visionModelName() string {
+	if d != nil && d.config.VisionModel != "" {
+		return d.config.VisionModel
+	}
+	if d != nil {
+		return d.config.Model
+	}
+	return ""
+}
+
 // observeImages 用途为按需调用图像理解，失败或看不清时保留本地待核实状态。
 // 参数 ctx、doc、images 为上下文、所属材料与已授权局部图，store、progress 用于租约及阶段。
 // 返回值 可供同会话引用的观察、拓扑状态，以及可分离的观察缺项或任务错误。
@@ -151,7 +163,8 @@ func (d *DeepSeek) observeImages(ctx context.Context, doc Document, images []Ima
 		if err != nil {
 			var failure modelFailure
 			if errors.As(err, &failure) && ctx.Err() == nil {
-				gaps.failures = append(gaps.failures, imageObservationFailure{image.Location, err})
+				gaps.failures = append(gaps.failures, imageObservationFailure{image.Location,
+					fmt.Errorf("视觉模型 %s 调用失败：%w", d.visionModelName(), err)})
 				if isReportTopology(doc, image) {
 					states = append(states, topologyFailed)
 				}

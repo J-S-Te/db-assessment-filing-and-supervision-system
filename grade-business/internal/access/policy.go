@@ -46,7 +46,7 @@ const reportAuditPermission = "admin.grade.report.audit"
 func isAIReviewPattern(pattern string) bool {
 	switch pattern {
 	case aiReviewContextPattern, "GET /api/v1/reports/{id}/attachments/{attachmentId}/pdf-stream",
-		"GET /api/v1/ai-review/uploads", "GET /api/v1/ai-review/uploads/{id}", "GET /api/v1/ai-review/uploads/{id}/pdf",
+		"GET /api/v1/ai-review/uploads/{id}", "GET /api/v1/ai-review/uploads/{id}/pdf",
 		"GET /api/v1/reports/{id}/ai-review/runs/latest",
 		"GET /api/v1/reports/{id}/ai-review/runs/{runId}/page-view", "GET /review/{$}", "GET /review/{asset...}", "GET /review",
 		"GET /api/v1/ai-review/capabilities",

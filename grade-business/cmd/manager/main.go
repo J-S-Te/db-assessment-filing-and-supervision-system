@@ -240,29 +240,12 @@ func loadSettings() (settings, error) {
 	if err != nil {
 		return cfg, err
 	}
-	// 兼容通道默认两路。严格通道采用生产语义包的独立名额和单请求期限。
-	cfg.filingAI = cfg.filingAI.WithDefaultCaseConcurrency(2).WithDefaultSemanticBundles().
+	// 生产默认单案四路；严格通道使用生产语义包的独立名额和单请求期限。
+	cfg.filingAI = cfg.filingAI.WithDefaultCaseConcurrency(filingaudit.DefaultCaseModelConcurrency).WithDefaultSemanticBundles().
 		WithImageRedaction(reportextract.RedactFilingImage)
 	cfg.reviewRoot = env("GRADE_BUSINESS_AI_REVIEW_DIR", filepath.Join(cfg.attachments, ".ai-review"))
 	cfg.reportAI, err = aireview.LoadEngine(os.Getenv("GRADE_BUSINESS_AI_REVIEW_CONFIG"))
-	if err != nil {
-		slog.Warn("报告审核运行器不可用，平台保留历史审核查询", "reason", err)
-	}
-	return cfg, nil
-}
-
-// newPlatformReportReview 用途 接入维护方提供的运行器，并将目录异常限制在报告审核功能内。
-// 参数 pool、records 为平台数据库和材料服务，engine、root 为审核执行器和工件目录。
-// 返回值 正常审核服务，或保留数据库查询的只读服务及其初始化错误。
-func newPlatformReportReview(pool *pgxpool.Pool, records *cases.Service, engine aireview.Engine,
-	root string,
-) (*aireview.Service, error) {
-	review, err := aireview.New(pool, records, engine, root)
-	if err == nil {
-		return review, nil
-	}
-	slog.Warn("报告审核工件目录不可用，平台保留历史审核查询", "reason", err)
-	return aireview.New(pool, records, nil, "")
+	return cfg, err
 }
 
 // privateIPv4Subnet 校验部署网段完全包含在 IPv4 私网地址段中。
@@ -348,7 +331,7 @@ func serve(ctx context.Context, cfg settings) error {
 	if cfg.reportAI != nil {
 		reportEngine = cfg.reportAI
 	}
-	reportReview, err := newPlatformReportReview(pool, records, reportEngine, cfg.reviewRoot)
+	reportReview, err := aireview.New(pool, records, reportEngine, cfg.reviewRoot)
 	if err != nil {
 		return errors.New("报告审核存储初始化失败")
 	}

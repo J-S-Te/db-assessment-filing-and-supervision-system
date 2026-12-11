@@ -60,7 +60,7 @@
 - 未验证项：真实 DOCX 跨页续表解析后的表头锚点、真实供应商迟到回包与数据库 claim 令牌竞争（本机无 PostgreSQL，相关用例跳过）、跨 job 的端到端不重复派发；保留在后续批次。
 - 同一请求内复用原件分节：`Document`/`preparedSource` 共享不参与序列化与指纹的 `proofSections`，证书与表四核验不再按“每条发现×每类技术”重复全量扫描。回环 2×1200 行/10 请求由 p50 519 毫秒降至 255 毫秒、分配 370 MB 降至 211 MB、allocs 3.26M 降至 1.76M；4 案并发/全局 2 吞吐 5.61→6.90 案/秒。新增缓存语义用例，现有证书/表四/行业/R14/黄金样本全部通过。
 - 分节缓存扩展为同时缓存脱敏行，请求开始即绑定；`certificateContextEvidence`/`certificatePlatformFields` 复用后分配 211→190 MB、吞吐 6.90→7.18 案/秒。
-- 生产加载默认单案两路：配置未出现 `case_model_concurrency` 时 `cmd/manager` 调用 `WithDefaultCaseConcurrency(2)`，显式 0 关闭、1–4 生效；库默认仍为 0，原调度测试不变。新增默认值用例，解决“单案并发突破 2 个槽位”与库测试的冲突。
+- 生产加载默认单案四路：配置未出现 `case_model_concurrency` 时 `cmd/manager` 调用 `WithDefaultCaseConcurrency(DefaultCaseModelConcurrency)`，默认 4，显式 0 关闭、1–4 生效；库默认仍为 0，原有调度测试不变。
 - 多对象报告续审只配同对象备案表：按对象编号唯一配对时缩小跨材料上下文，编号缺失或歧义时保留原范围，避免报告引用另一对象的备案表；新增 `TestFollowupFormsPairSameObject`，单对象/无编号路径行为不变。
 - 新增 `TestCheckpointReusesUnchangedObjectOnly`：同一材料同 job 重领不再发请求；仅变化对象按组重算，未变化对象不进入请求体。
 - 批次共享扫描缓存：在 `reviewDocuments` 入口克隆文档后为完整材料绑定共享 `proofSections` 并自引用，字段出处/分节/脱敏行按材料只算一次。回环 p50 241→230 毫秒、p95 254→238 毫秒，分配 190→155 MB、allocs 1.73M→1.52M；相对首次缓存前 519 毫秒/370 MB 约 2.2×、分配降 58%。
@@ -1194,3 +1194,8 @@
 - 条件缓存允许 coverage partial（quality 必须 complete），并提示覆盖不完整。
 - 条件缓存允许 quality partial，并提示不完整。Web 240 通过。
 - 基准标注 JSON 包含人工决定、备注、审核人、时间。Web 240 通过。
+- 暂时关闭材料审阅导出和预审节点明细/调用正文入口。Web 238 通过/2 skip。
+- 快照复跑测试比较稳定 checks，避免 change/diff 字段误报。
+
+- 2026-12-10 AI 备案审核四项系统性整改：动态目标图仅在本批授权后提取，外发前 Tesseract 像素遮盖并把裁切/遮盖元数据写入 call_trace；单案默认并发改为 4，旧 DOC 转换槽位改为 3、单个渲染/等待预算 30 秒，上传后仍由持久化扫描 worker 预热；新增 AI/大数据等隐藏技术关键词与表四填否的待核冲突，表五适用性核清后清除兜底待核；前端按缺陷/待核/关注/不适用分组，已通过汇总默认折叠，范围 Tab 显示缺陷·待核徽标。Go race、vet、Web 238 通过/2 skip、typecheck、build 通过。
+- 恢复材料审阅导出和预审节点明细/调用正文入口；Web 240 通过、0 skip。

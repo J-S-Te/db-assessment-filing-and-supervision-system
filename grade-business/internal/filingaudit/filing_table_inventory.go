@@ -91,7 +91,7 @@ func readFilingTableInventory(docs []Document, unit Unit) filingTableInventory {
 // 返回值 两张物理表能归属于同一实交对象且报告身份一致时为真。
 func sameSubmittedFilingObject(filing, reportDoc Document) bool {
 	if !separateMaterialSources(filing.evidenceAt("", ""), reportDoc.evidenceAt("", "")) ||
-		!semanticSameNamedUnit(filing, reportDoc) {
+		(!semanticSameNamedUnit(filing, reportDoc) && !semanticSinglePairName(filing, reportDoc)) {
 		return false
 	}
 	objectTables, gradeTables := filingSubcheckTables(filing, 2), filingSubcheckTables(filing, 3)

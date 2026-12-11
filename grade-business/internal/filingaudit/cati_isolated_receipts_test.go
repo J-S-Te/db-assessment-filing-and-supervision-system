@@ -172,16 +172,13 @@ func TestPreparedTopologyNormalizesLabelsLocally(t *testing.T) {
 	jobs := model.planSemanticJobs(object, model.semanticSources(doc, object.id), Unit{})
 	for _, job := range jobs {
 		if slices.ContainsFunc(job.checks, func(check checkpointRegistration) bool { return check.CheckpointID == topologyOCRCheck }) {
-			t.Fatal("图文标签的本地对照不应占用模型待审项")
+			t.Fatal("本地 OCR 已移除，不应再登记 topology_ocr_labels 检查点")
 		}
 	}
 	coverage := &Coverage{}
 	_, err := reconcileSemanticJobs(jobs, make([]semanticOutcome, len(jobs)), coverage, true)
-	if err != nil || !slices.ContainsFunc(coverage.Subchecks, func(check AuditSubcheck) bool {
-		return check.Key == topologyOCRCheck && check.Status == "checked" && len(check.Evidence) >= 2 &&
-			strings.Contains(check.Message, "座席") && strings.Contains(check.Message, "Web")
-	}) {
-		t.Fatal("已核实的图文标签应提供原图位置和原文引文")
+	if err != nil || slices.ContainsFunc(coverage.Subchecks, func(check AuditSubcheck) bool { return check.Key == topologyOCRCheck }) {
+		t.Fatal("本地 OCR 已移除，不应发布 topology_ocr_labels 待核")
 	}
 }
 

@@ -33,9 +33,11 @@ type evidenceLocator struct {
 
 type evidenceDocumentText struct {
 	pdf       bool
+	ordered   []orderedEvidenceLine
 	locations map[string][]string
 	wordCells map[WordEvidenceAnchor][]string
 	cellAt    map[string]WordEvidenceAnchor
+	wordAt    map[string]WordEvidenceAnchor
 	// rowCells 保存同一物理表行的单元格顺序，用于回查跨列的表格引文。
 	rowCells map[string][]WordEvidenceAnchor
 }
@@ -59,12 +61,12 @@ func PublishEvidenceLocations(docs []Document, checks []Result, coverage *Covera
 	locator := newEvidenceLocator(docs)
 	locator.locateResults(checks)
 	for i := range issues {
-		issues[i].Evidence = locator.locate(issues[i].Evidence)
+		issues[i].Evidence = DeduplicateAndSortEvidence(locator.locate(issues[i].Evidence))
 	}
 	if coverage != nil {
 		for i := range coverage.Subchecks {
 			item := &coverage.Subchecks[i]
-			item.Evidence = locator.locate(item.Evidence)
+			item.Evidence = DeduplicateAndSortEvidence(locator.locate(item.Evidence))
 		}
 	}
 	return appendUnlocatedEvidenceIssues(issues, checks), locator.counts()
@@ -102,6 +104,7 @@ func indexEvidenceDocumentText(doc Document) *evidenceDocumentText {
 		locations: make(map[string][]string),
 		wordCells: make(map[WordEvidenceAnchor][]string),
 		cellAt:    make(map[string]WordEvidenceAnchor),
+		wordAt:    make(map[string]WordEvidenceAnchor),
 		rowCells:  make(map[string][]WordEvidenceAnchor),
 	}
 	for _, line := range doc.Lines {
@@ -109,8 +112,13 @@ func indexEvidenceDocumentText(doc Document) *evidenceDocumentText {
 		if index.pdf {
 			location = normalizedPageLocation(location)
 		}
+		index.ordered = append(index.ordered, orderedEvidenceLine{location: location, text: line.Text})
 		index.locations[location] = append(index.locations[location], line.Text)
-		if cell := line.Structure; (extension == ".docx" || extension == ".doc") && cell != nil &&
+		word := extension == ".docx" || extension == ".doc"
+		if word {
+			index.wordAt[location] = displayWordAnchor(line)
+		}
+		if cell := line.Structure; word && cell != nil &&
 			cell.Table > 0 && cell.Row > 0 && cell.Column > 0 {
 			anchor := WordEvidenceAnchor{Table: cell.Table, Row: cell.Row, Column: cell.Column}
 			index.cellAt[location] = anchor
@@ -130,7 +138,7 @@ func indexEvidenceDocumentText(doc Document) *evidenceDocumentText {
 func (locator *evidenceLocator) locateResults(checks []Result) {
 	for i := range checks {
 		check := &checks[i]
-		check.Evidence = locator.locate(check.Evidence)
+		check.Evidence = DeduplicateAndSortEvidence(locator.locate(check.Evidence))
 		check.TopologyComparisons = slices.Clone(check.TopologyComparisons)
 		for j := range check.TopologyComparisons {
 			comparison := &check.TopologyComparisons[j]
@@ -155,15 +163,37 @@ func (locator *evidenceLocator) locateResults(checks []Result) {
 func (locator *evidenceLocator) locate(refs []Evidence) []Evidence {
 	located := slices.Clone(refs)
 	for i, ref := range located {
+		sectionEmpty := false
+		if refined, ok := locator.rollAndFallback(ref); ok {
+			located[i] = refined
+			ref = refined
+			sectionEmpty = refined.VerificationStatus == evidenceUnverifiable
+		}
 		key := redactEvidence(ref)
 		key.WordAnchor = WordEvidenceAnchor{}
+		key.HighlightSnippet, key.AnchorRole = "", ""
 		key.VerificationStatus = ""
 		status, known := locator.statuses[key]
 		if !known {
 			status = locator.verificationStatus(key)
 			locator.statuses[key] = status
 		}
-		located[i].VerificationStatus = status
+		if sectionEmpty {
+			status = evidenceUnverifiable
+		}
+		result := &located[i]
+		result.VerificationStatus = status
+		if doc := locator.documents[key.materialKey()]; doc != nil {
+			if anchor := doc.wordAt[ref.Location]; anchor.Paragraph > 0 {
+				result.WordAnchor = anchor
+				if status == evidenceVerified {
+					result.HighlightSnippet = wordHighlightSnippet(ref, doc.locations[ref.Location])
+					if result.HighlightSnippet == "" {
+						result.HighlightSnippet = wordHighlightSnippet(ref, doc.wordCells[doc.cellAt[ref.Location]])
+					}
+				}
+			}
+		}
 	}
 	return located
 }
@@ -424,9 +454,13 @@ func appendUnlocatedEvidenceIssues(issues []Issue, checks []Result) []Issue {
 		if len(missing) == 0 {
 			continue
 		}
+		message := "有引文未在对应原件范围内定位，请人工核对引文出处。"
+		if check.Status == "fail" {
+			message = "模型明确给出缺陷，但引文未在对应原件范围内定位；请人工核对后方可结清。"
+		}
 		issue := IdentifyIssue(RedactIssue(Issue{RuleID: check.RuleID, Field: evidenceLocationIssueField,
 			Kind: "pending", Status: "pending", Source: "local_rules", Evidence: missing,
-			Message: "有引文未在对应原件范围内定位，请人工核对引文出处。"}))
+			Message: message}))
 		if !slices.ContainsFunc(issues, func(existing Issue) bool { return existing.ID == issue.ID }) {
 			issues = append(issues, issue)
 		}

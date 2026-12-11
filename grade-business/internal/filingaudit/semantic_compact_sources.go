@@ -6,6 +6,49 @@ import (
 	"strings"
 )
 
+// sharedSemanticCore 用途 从多个已剪枝包共同读取的本对象原文中选择精简背景。
+// 参数 jobs、owner 为分包结果及对象标识。
+// 返回值 按原始顺序排列的脱敏短段，不提供可被误用的证据 ID。
+func sharedSemanticCore(jobs []semanticJob, owner string) []string {
+	if owner == "" {
+		return nil
+	}
+	var ordered []preparedSource
+	counts := make(map[string]int)
+	for _, job := range jobs {
+		if len(job.checks) == 0 {
+			continue
+		}
+		seen := make(map[string]bool)
+		for _, source := range job.sources {
+			p := source.Prompt
+			if p.Metadata == nil || p.Metadata.ObjectID != owner || p.ID == "" ||
+				p.Text == "" || seen[p.ID] {
+				continue
+			}
+			seen[p.ID] = true
+			if counts[p.ID] == 0 {
+				ordered = append(ordered, source)
+			}
+			counts[p.ID]++
+		}
+	}
+	var core []string
+	budget := 480
+	for _, src := range ordered {
+		if counts[src.Prompt.ID] < 2 || slices.Contains(core, src.Prompt.Text) {
+			continue
+		}
+		size := len([]rune(src.Prompt.Text))
+		if size > budget {
+			continue
+		}
+		core = append(core, src.Prompt.Text)
+		budget -= size
+	}
+	return core
+}
+
 // semanticReportDependency 用途 确定某个待审原子项可读取的报告章节。
 // 参数 spec、src、sources 为计划项、原文出处和同包可用出处。
 // 返回值 该章是本项直接证据或明确的联读依赖时为真。
@@ -84,6 +127,9 @@ func semanticCrossSectionSource(spec checkpointRegistration, src preparedSource)
 		return (meta.SectionCode == "R04" || meta.SectionCode == "R01" || meta.SectionCode == "R05") &&
 			containsOne(text, []string{"数据安全", "数据管理", "数据保护", "数据处理"}) &&
 			containsOne(text, []string{"负责", "职责", "承担", "责任部门", "主管"})
+	case "report_support_system_levels":
+		return (meta.SectionCode == "R01" || meta.SectionCode == "R02" || meta.SectionCode == "R03") &&
+			supportRoleClaim(text)
 	case "report_business_scale":
 		return meta.SectionCode == "R06" && semanticScaleQuantity.MatchString(text)
 	case "report_system_data_call":

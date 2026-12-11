@@ -51,6 +51,7 @@ func TestFilingCommissionDoesNotBorrowNextRow(t *testing.T) {
 func TestCloudCertificateVisionPlansEveryPageOfPhysicalRow(t *testing.T) {
 	doc := multiPageCloudCertificateFixture(t)
 	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key").WithDefaultSemanticBundles()
+	model.config.VisionModel = "fixture-vision"
 	object := semanticObject{documents: []Document{doc}}
 	if jobs := model.planTargetVision(t.Context(), object, nil); len(jobs) != 0 {
 		t.Fatalf("没有图像授权却准备了 %d 张图", len(jobs))
@@ -81,6 +82,7 @@ func TestCloudCertificateReadsAllPagesWhenFormValueIsMissing(t *testing.T) {
 		}
 	}
 	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key").WithDefaultSemanticBundles()
+	model.config.VisionModel = "fixture-vision"
 	jobs := model.planTargetVision(WithTargetImageAuthorization(t.Context()),
 		semanticObject{documents: []Document{doc}}, nil)
 	if len(jobs) != 3 {

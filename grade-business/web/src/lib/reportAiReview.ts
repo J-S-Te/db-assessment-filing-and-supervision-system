@@ -1,39 +1,22 @@
 export type ReviewPriority = 'P0' | 'P1' | 'P2'
 export type Decision = 'CONFIRMED' | 'DISMISSED' | 'NEEDS_CHECK'
-export type ReviewState = 'UNREVIEWED' | 'CONFIRMED' | 'DISMISSED'
-export type ReviewVerdict = 'PENDING' | 'CONFIRMED' | 'DISMISSED'
-export type IssueCategory = 'ISSUE' | 'REVIEW_QUEUE'
 export interface HumanDecision {
   decision: Decision
   comment: string
   decided_by: string
   decided_at: string
 }
-export interface NumericSummary {
-  printed_total?: string
-  computed?: string
-  difference?: string
-  formula?: string
-}
 export interface Issue {
   item_id: string
   item_type: 'FINDING'
-  category?: IssueCategory
-  source?: string
-  domain?: string
-  code?: string
   title: string
   priority?: ReviewPriority
   reason?: string
-  observed?: string
-  expected?: string
   suggested_action?: string
-  verification_status?: string
-  verification_note?: string
   primary_page: number | null
   pages: number[]
   page_quotes: { page_no: number; quote: string }[]
-  numeric_summary?: NumericSummary
+  numeric_summary?: { printed_total?: string; computed?: string; difference?: string }
   human_decision: HumanDecision | null
 }
 export interface ReviewRun {
@@ -44,7 +27,6 @@ export interface ReviewRun {
   failure_code?: string
   items: Issue[]
   limitations: string[]
-  markdown_available?: boolean
   progress?: ReviewProgress
 }
 
@@ -52,113 +34,12 @@ interface ReviewProgress {
   observedAt: number
   events: { stage: string; at: number }[]
   parserBatch?: { done: number; total: number }
-  detail?: string
 }
 
 export const decisionLabels: Record<Decision, string> = {
   CONFIRMED: '不通过',
   DISMISSED: '通过',
   NEEDS_CHECK: '待核实',
-}
-
-export const reviewStateLabels: Record<ReviewState, string> = {
-  UNREVIEWED: '待确认',
-  CONFIRMED: '已确认不通过',
-  DISMISSED: '已核实通过',
-}
-
-export const verdictLabels: Record<ReviewVerdict, string> = {
-  PENDING: '待复核',
-  CONFIRMED: '不通过',
-  DISMISSED: '通过',
-}
-
-export const priorityLabels: Record<ReviewPriority, string> = {
-  P0: 'P0 实质性错误',
-  P1: 'P1 编制缺陷',
-  P2: 'P2 优化建议',
-}
-
-export const sourceLabels: Record<string, string> = {
-  DETERMINISTIC: '确定性核查',
-  SEMANTIC_CONFIRMED: '语义审核',
-}
-
-const domainLabels: Record<string, string> = {
-  FRONT: '前置与签章',
-  CH1: '第1章',
-  CH2: '第2章',
-  CH3: '第3章',
-  CH4: '第4章',
-  CH5: '第5章',
-  CH6: '第6章',
-  CH7: '第7章',
-  CH8: '第8章',
-  APPENDIX_A: '附录A',
-  APPENDIX_B: '附录B',
-  APPENDIX_C: '附录C',
-  APPENDIX_D: '附录D',
-  D: '附录D',
-  APPENDIX_E: '附录E',
-  APPENDIX_F: '附录F',
-  APPENDIX_G: '附录G',
-  APPENDIX_H: '附录H',
-  APPENDIX_I: '附录I',
-  APPENDIX_J: '附录J',
-  APPENDIX_K: '附录K',
-  CROSS: '跨章一致性',
-  IDENTITY: '身份与时序',
-  GRADING: '定级与适用性',
-  ASSETS: '资产与选样',
-  CONCLUSION: '测评结论',
-}
-
-export function formatDomain(domain?: string): string {
-  if (!domain) return ''
-  return domainLabels[domain.toUpperCase()] ?? domain
-}
-
-/** 拆分 v2 附录 D 的固定展示格式，其他记录保留完整原文。 */
-export function reportObservation(item: Pick<Issue, 'domain' | 'observed'>) {
-  const text = item.observed?.trim() ?? ''
-  const prefix = '符合情况='
-  const separator = '；结果记录='
-  if (item.domain === 'D' && text.startsWith(prefix)) {
-    const end = text.indexOf(separator, prefix.length)
-    if (end >= 0) {
-      const reportedStatus = text.slice(prefix.length, end).trim()
-      const excerpt = text.slice(end + separator.length).trim()
-      if (reportedStatus && excerpt) return { reportedStatus, text: excerpt }
-    }
-  }
-  return { reportedStatus: '', text }
-}
-
-/** 区分未人工复核、已确认不通过、已核实通过三种界面状态。 */
-export function reviewState(issue: Pick<Issue, 'human_decision'>): ReviewState {
-  if (!issue.human_decision) return 'UNREVIEWED'
-  return issue.human_decision.decision === 'DISMISSED' ? 'DISMISSED' : 'CONFIRMED'
-}
-
-/** 区分人工尚未复核与已明确判定（不通过 / 通过），避免待复核项与已确认项混淆。 */
-export function reviewVerdict(issue: Pick<Issue, 'human_decision'>): ReviewVerdict {
-  if (issue.human_decision?.decision === 'CONFIRMED') return 'CONFIRMED'
-  if (issue.human_decision?.decision === 'DISMISSED') return 'DISMISSED'
-  return 'PENDING'
-}
-
-/** 统计当前批次复核三态数量与已复核总数。 */
-export function reviewSummary(items: readonly Pick<Issue, 'human_decision'>[]) {
-  let pending = 0
-  let confirmed = 0
-  let dismissed = 0
-  for (const item of items) {
-    const verdict = reviewVerdict(item)
-    if (verdict === 'CONFIRMED') confirmed += 1
-    else if (verdict === 'DISMISSED') dismissed += 1
-    else pending += 1
-  }
-  return { total: items.length, pending, confirmed, dismissed, reviewed: confirmed + dismissed }
 }
 
 /** 将未复核的问题默认显示为不通过，通过需要已有人工判定。 */
@@ -205,24 +86,8 @@ export function readReviewRun(value: unknown): ReviewRun {
       quote && pages.includes(quote.page_no) && typeof quote.quote === 'string' && quote.quote.trim(),
     ) : []
     const decision = item.human_decision
-    const num = item.numeric_summary && typeof item.numeric_summary === 'object' ? {
-      printed_total: typeof item.numeric_summary.printed_total === 'string' ? item.numeric_summary.printed_total : undefined,
-      computed: typeof item.numeric_summary.computed === 'string' ? item.numeric_summary.computed : undefined,
-      difference: typeof item.numeric_summary.difference === 'string' ? item.numeric_summary.difference : undefined,
-      formula: typeof item.numeric_summary.formula === 'string' ? item.numeric_summary.formula : undefined,
-    } : undefined
-    const hasNum = Boolean(num && (num.printed_total || num.computed || num.difference))
     return {
       ...item, item_type: 'FINDING', pages, primary_page: primary, page_quotes: quotes,
-      category: item.category === 'REVIEW_QUEUE' ? 'REVIEW_QUEUE' : item.category === 'ISSUE' ? 'ISSUE' : undefined,
-      source: typeof item.source === 'string' && item.source ? item.source : undefined,
-      domain: typeof item.domain === 'string' && item.domain ? item.domain : undefined,
-      code: typeof item.code === 'string' && item.code ? item.code : undefined,
-      observed: typeof item.observed === 'string' && item.observed ? item.observed : undefined,
-      expected: typeof item.expected === 'string' && item.expected ? item.expected : undefined,
-      verification_status: typeof item.verification_status === 'string' && item.verification_status ? item.verification_status : undefined,
-      verification_note: typeof item.verification_note === 'string' && item.verification_note ? item.verification_note : undefined,
-      numeric_summary: hasNum ? num : undefined,
       suggested_action: typeof item.suggested_action === 'string' ? item.suggested_action : undefined,
       human_decision: decision && Object.hasOwn(decisionLabels, decision.decision)
         ? { ...decision, comment: typeof decision.comment === 'string' ? decision.comment : '' } : null,
@@ -230,14 +95,13 @@ export function readReviewRun(value: unknown): ReviewRun {
   })
   return {
     ...run, items, progress: readProgress(run.progress),
-    markdown_available: run.markdown_available === true,
     limitations: Array.isArray(run.limitations) ? run.limitations.filter(note => typeof note === 'string') : [],
   }
 }
 
 function readProgress(value: unknown): ReviewProgress | undefined {
   if (!value || typeof value !== 'object') return undefined
-  const raw = value as { observedAt?: unknown; events?: unknown; parserBatch?: { done: number; total: number }; detail?: unknown }
+  const raw = value as { observedAt?: unknown; events?: unknown; parserBatch?: { done: number; total: number } }
   const observedAt = typeof raw.observedAt === 'string' ? Date.parse(raw.observedAt) : NaN
   if (!Number.isFinite(observedAt) || !Array.isArray(raw.events)) return undefined
   const events = raw.events.flatMap(event => {
@@ -249,8 +113,7 @@ function readProgress(value: unknown): ReviewProgress | undefined {
   const batch = raw.parserBatch
   const parserBatch = batch && Number.isSafeInteger(batch.done) && Number.isSafeInteger(batch.total) &&
     batch.total > 0 && batch.done >= 0 && batch.done <= batch.total ? { done: batch.done, total: batch.total } : undefined
-  const detail = typeof raw.detail === 'string' && raw.detail.trim() ? raw.detail.trim() : undefined
-  return { events, observedAt, parserBatch, detail }
+  return { events, observedAt, parserBatch }
 }
 
 const phases = [
@@ -344,68 +207,17 @@ export interface RunCapabilities {
 export interface ReviewJob {
   id: string
   reportId: string
-  requestedBy?: string
   attachmentId: string
-  fileName?: string
   sourceSha256: string
   pages: string
   mode: ReviewMode
   status: string
-  cancelRequested?: boolean
-  stale?: boolean
   failureCode?: string
-  createdAt?: string
-  startedAt?: string
-  finishedAt?: string
 }
 
 export interface ReviewJobPage {
   items: ReviewJob[]
   materialRevision: number
-  hasMore?: boolean
-}
-
-export interface UploadedReportSummary {
-  id: string
-  kind: string
-  fileName: string
-  size: number
-  uploadedAt: string
-  latestRunStatus?: string
-  latestRunAt?: string
-}
-
-const activeStatuses = new Set(['QUEUED', 'PARSING', 'REVIEWING', 'VALIDATING'])
-
-/** 判断任务是否仍处于排队或执行中。 */
-export function isActiveJobStatus(status?: string) {
-  return Boolean(status && activeStatuses.has(status))
-}
-
-/** 仅允许任务发起人或系统管理员取消运行中的任务。 */
-export function canCancelJob(
-  job: Pick<ReviewJob, 'status' | 'requestedBy' | 'cancelRequested'> | null | undefined,
-  actor: { id?: string; roleCode?: string } | null | undefined,
-) {
-  if (!job || !actor || !isActiveJobStatus(job.status) || job.cancelRequested) return false
-  return actor.roleCode === 'ROLE_SYS_ADMIN' || Boolean(job.requestedBy && actor.id === job.requestedBy)
-}
-
-/** 生成用于批次下拉框的简明中文标签（时间 · 模式 · 状态）。 */
-export function formatBatchLabel(job: Pick<ReviewJob, 'createdAt' | 'mode' | 'status' | 'cancelRequested'>) {
-  const parts: string[] = []
-  if (job.createdAt) {
-    const date = new Date(job.createdAt)
-    if (Number.isFinite(date.valueOf())) {
-      parts.push(date.toLocaleString('zh-CN', {
-        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-        hour12: false, timeZone: 'Asia/Shanghai',
-      }))
-    }
-  }
-  parts.push(reviewModeLabels[job.mode] ?? job.mode)
-  parts.push(job.cancelRequested && isActiveJobStatus(job.status) ? '取消中' : (runLabels[job.status] ?? job.status))
-  return parts.join(' · ')
 }
 
 /** 为当前材料和运行配置构造任务请求，调用方在同一请求重试时复用幂等键。 */

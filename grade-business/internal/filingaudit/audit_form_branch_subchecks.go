@@ -9,6 +9,8 @@ import (
 
 const filingBranchPrefix = "filing_form_branch_"
 const filingCloudAdoptionLabels = "是否采用云计算技术|是否采用云计算|是否采用云计算场景"
+const filingMobileAdoptionLabels = "是否采用移动互联技术|是否采用移动互联|是否采用移动互联网技术"
+const filingMobileApplicationLabels = "移动应用软件或小程序名称|移动应用软件名称|移动应用名称|小程序名称|移动应用软件名称、小程序名称等"
 
 var filingBranchBox = regexp.MustCompile(`[☑☒✓✔√□☐]\s*(?:[0-9０-９]{1,2}[\s.．、]*)?`)
 var filingBranchOrdinal = regexp.MustCompile(`^[0０][1-9１-９][\s.．、]*`)
@@ -16,7 +18,7 @@ var filingBranchAttachment = regexp.MustCompile(`(?:^|\s)附件(?:文件)?名称
 
 var filingBranchTechnology = []struct{ key, labels string }{
 	{"cloud", filingCloudAdoptionLabels},
-	{"mobile", "是否采用移动互联技术|是否采用移动互联|是否采用移动互联网技术"},
+	{"mobile", filingMobileAdoptionLabels},
 	{"iot", "是否采用物联网技术|是否采用物联网|是否为物联网系统"},
 	{"industrial", "是否采用工业控制技术|是否采用工业控制|是否采用工控技术|是否为工业控制系统"},
 	{"bigdata", "是否采用大数据技术|是否采用大数据|是否采用大数据场景"},
@@ -37,7 +39,7 @@ var filingBranchCommonFields = map[string][]filingBranchField{
 		filingCloudDeploymentField,
 	},
 	"mobile": {
-		{"mobile_application", "移动应用软件或小程序名称|移动应用软件名称|移动应用名称|小程序名称|移动应用软件名称、小程序名称等", ""},
+		{"mobile_application", filingMobileApplicationLabels, ""},
 		{"mobile_wireless_channel", "无线通道|无线通道类型|无线通道情况", "*"},
 		{"mobile_terminal", "终端类型|移动终端类型|移动终端情况", "*"},
 	},
@@ -462,6 +464,9 @@ func branchAttachmentOutcome(input filingBranchInput, refs []Evidence, choice, t
 // 参数 doc、rows、labels 为原件、限定行和允许的精确字段标签。
 // 返回值 字段位置、仅供本地判断的实填原文及可发布证据。重复标签或未知列关系保持待核。
 func branchFieldInput(doc Document, rows []*filingFormRow, labels string) filingBranchInput {
+	if labels == filingMobileApplicationLabels {
+		return mobileApplicationField(doc, rows)
+	}
 	var input filingBranchInput
 	found := false
 	for _, row := range rows {

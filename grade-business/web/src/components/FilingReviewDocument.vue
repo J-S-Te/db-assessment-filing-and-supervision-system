@@ -5,6 +5,7 @@ import { api, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import type { Attachment } from '../lib/domain'
 import PdfPageCanvasViewer from './aireview/PdfPageCanvasViewer.vue'
 import FilingWordOriginal from './FilingWordOriginal.vue'
+import type { WordLayoutCitation } from '../lib/filingWordLayout'
 import { canPreviewWord, wordParagraphKey, wordTextCitationParagraph,
   type FilingTextDocument, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 
@@ -57,12 +58,14 @@ const layoutURL = computed(() => {
 })
 const showLayout = computed(() => Boolean(layoutURL.value) && (isPDF.value || format.value === 'layout'))
 const activeWordLayout = computed(() => showLayout.value && !isPDF.value && !layoutFailure.value ? layoutURL.value : '')
+const unlocatedWordCitation = shallowRef<WordLayoutCitation>()
 const targetDocument = computed(() => documents.value.find(document => document.member === member.value))
 const layoutCitation = computed(() => {
   const target = activeTarget.value
-  return target && (target.paragraph || target.quote || target.pictureName || target.wordCell)
+  return target && (target.paragraph || target.quote || target.pictureName || target.wordCell || target.rawWordCell)
     ? { document: targetDocument.value, paragraph: target.paragraph ?? 0, quote: target.quote,
-        pictureName: target.pictureName, wordCell: target.wordCell }
+        pictureName: target.pictureName, wordCell: target.wordCell, rawWordCell: target.rawWordCell,
+        highlightSnippet: target.highlightSnippet }
     : undefined
 })
 const locatedParagraph = computed(() => {
@@ -128,6 +131,16 @@ function onWordFailed(url: string) {
   if (url === activeWordLayout.value) layoutFailure.value = true
   wordLayoutUse.delete(url)
   wordLayouts.value = wordLayouts.value.filter(item => item !== url)
+}
+
+/**
+ * 用途 仅对当前版式中的当前出处报告定位结果。
+ * 参数 url、citation、found 分别为原件地址、请求的引用和定位结果。
+ * 返回值 无。
+ */
+function onWordCitationResolved(url: string, citation: WordLayoutCitation, found: boolean) {
+  if (url !== activeWordLayout.value || citation !== layoutCitation.value) return
+  unlocatedWordCitation.value = found ? undefined : citation
 }
 
 /**
@@ -264,11 +277,14 @@ onBeforeUnmount(() => {
           @quote-located="searchedPage = $event" @page-rendered="onPDFPageRendered"
           @update:page="page = $event" @update:total="pageCount = $event" @failed="layoutFailure = true" />
       </template>
+      <p v-if="activeWordLayout && unlocatedWordCitation === layoutCitation && unlocatedWordCitation"
+        class="muted" role="status">已打开引用原件。该处未能高亮，请按批注中的段号或摘录核对。</p>
       <div v-for="url in wordLayouts" v-show="url === activeWordLayout" :key="url" class="word-review-layout">
         <FilingWordOriginal :url="url" :active="url === activeWordLayout"
           :citation="url === activeWordLayout ? layoutCitation : undefined"
           :review-at-start="Boolean(target?.reviewRange && !target.paragraph)"
-          @geometry="emit('geometry')" @failed="onWordFailed(url)" />
+          @geometry="emit('geometry')" @failed="onWordFailed(url)"
+          @citation-resolved="(citation, found) => onWordCitationResolved(url, citation, found)" />
       </div>
       <p v-if="layoutFailure && showLayout" class="muted" role="status">
         版式预览暂不可用。

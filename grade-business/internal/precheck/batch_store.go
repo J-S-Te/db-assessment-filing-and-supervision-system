@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
-	"grade-business/internal/filingaudit"
 	"grade-business/internal/filingpolicy"
 )
 
@@ -75,7 +74,7 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 	}
 	args := []any{filing, snapshot.Revision, snapshot.Materials, policy.Version,
 		rules, s.profile(), force, initial, authorizedBy, unitKey,
-		authorizedBy != "" && filingaudit.TargetImagesAuthorized(ctx)}
+		authorizedBy != ""}
 	job, activeForce, err := scanBatch(tx.QueryRow(ctx, insertCurrentBatch, args...))
 	if err == pgx.ErrNoRows {
 		// 当前运行批次仍绑定上一版单位事实，不返回它的首版。

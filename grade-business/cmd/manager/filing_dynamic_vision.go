@@ -38,7 +38,15 @@ func prepareFilingImageEvidence(ctx context.Context, doc *filingaudit.Document, 
 		doc.SealObservations = readFilingSealPages(ctx, pdf, doc.Kind == "filing_form")
 	}
 	if !dynamic {
+		slog.Info("备案动态视觉跳过", "attachmentId", doc.AttachmentID, "reason", "视觉开关或视觉模型未启用")
 		return
+	}
+	// 先在本机完成图片提取与脱敏，解决预提取阶段尚无用户授权时图片丢失；
+	// 是否外发仍由 runTargetVision 的 TargetImagesAuthorized 严格决定。
+	authorized := filingaudit.TargetImagesAuthorized(ctx)
+	if !authorized {
+		slog.Info("备案动态视觉仅本地提取", "attachmentId", doc.AttachmentID,
+			"reason", "缺少用户整图外发授权，保留本机脱敏结果不发送")
 	}
 	if format == ".docx" {
 		doc.TargetImages = readTargetVisionImages(*doc, source, size)
@@ -46,6 +54,8 @@ func prepareFilingImageEvidence(ctx context.Context, doc *filingaudit.Document, 
 	if len(doc.TargetImages) == 0 && pdf != nil && doc.Kind == "classification_report" {
 		doc.TargetImages = filingTopologyPDFImage(ctx, pdf, format == ".pdf", *doc)
 	}
+	slog.Info("备案动态视觉任务", "attachmentId", doc.AttachmentID, "format", format,
+		"extracted", len(doc.TargetImages), "includeImages", dynamic)
 	var safe []filingaudit.Image
 	for _, candidate := range doc.TargetImages {
 		original := sha256.Sum256(candidate.Data)
@@ -57,9 +67,11 @@ func prepareFilingImageEvidence(ctx context.Context, doc *filingaudit.Document, 
 		}
 		candidate.OCRImageDigest = fmt.Sprintf("%x", original)
 		candidate.MIME, candidate.Data, candidate.PixelRedacted = "image/png", raster, true
+		candidate.Dynamic, candidate.MaskedRegions = true, masked
 		safe = append(safe, candidate)
 	}
 	doc.TargetImages = safe
+	slog.Info("备案动态视觉完成", "attachmentId", doc.AttachmentID, "ready", len(safe))
 }
 
 // filingSealPageCandidate 用途 判断 Word 文档是否有明确的用章题签或落款需本机渲染。

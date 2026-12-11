@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 )
 
@@ -15,68 +13,28 @@ type pageQuote struct {
 	Quote string `json:"quote"`
 }
 
-type numericSummary struct {
-	PrintedTotal string `json:"printed_total,omitempty"`
-	Computed     string `json:"computed,omitempty"`
-	Difference   string `json:"difference,omitempty"`
-	Formula      string `json:"formula,omitempty"`
-}
-
 type pageItem struct {
-	ID                 string          `json:"item_id"`
-	Type               string          `json:"item_type"`
-	Category           string          `json:"category,omitempty"`
-	Source             string          `json:"source,omitempty"`
-	Domain             string          `json:"domain,omitempty"`
-	Code               string          `json:"code,omitempty"`
-	Title              string          `json:"title"`
-	Priority           string          `json:"priority,omitempty"`
-	Reason             string          `json:"reason,omitempty"`
-	Observed           string          `json:"observed,omitempty"`
-	Expected           string          `json:"expected,omitempty"`
-	Action             string          `json:"suggested_action,omitempty"`
-	VerificationStatus string          `json:"verification_status,omitempty"`
-	VerificationNote   string          `json:"verification_note,omitempty"`
-	NumericSummary     *numericSummary `json:"numeric_summary,omitempty"`
-	Primary            *int            `json:"primary_page"`
-	Pages              []int           `json:"pages"`
-	Quotes             []pageQuote     `json:"page_quotes"`
-	Decision           *humanDecision  `json:"human_decision,omitempty"`
-}
-
-type pageGap struct {
-	GapID  string `json:"gap_id"`
-	Kind   string `json:"kind"`
-	Domain string `json:"domain,omitempty"`
-	Code   string `json:"code,omitempty"`
-	Pages  []int  `json:"pages,omitempty"`
-	Reason string `json:"reason"`
-}
-
-type pageSummary struct {
-	SubstantiveErrors   int `json:"substantive_errors"`
-	QualityDefects      int `json:"quality_defects"`
-	Advisories          int `json:"advisories"`
-	ReviewQueueItems    int `json:"review_queue_items"`
-	ParserGaps          int `json:"parser_gaps"`
-	ParserNotRun        int `json:"parser_not_run"`
-	ExternalContextGaps int `json:"external_context_gaps"`
-	ExecutionSkipped    int `json:"execution_skipped"`
-	LedgerUnits         int `json:"ledger_units"`
+	ID       string         `json:"item_id"`
+	Type     string         `json:"item_type"`
+	Title    string         `json:"title"`
+	Priority string         `json:"priority,omitempty"`
+	Reason   string         `json:"reason,omitempty"`
+	Action   string         `json:"suggested_action,omitempty"`
+	Primary  *int           `json:"primary_page"`
+	Pages    []int          `json:"pages"`
+	Quotes   []pageQuote    `json:"page_quotes"`
+	Decision *humanDecision `json:"human_decision,omitempty"`
 }
 
 type pageView struct {
-	RunID             string          `json:"run_id"`
-	AttachmentID      string          `json:"attachment_id"`
-	ReportSHA256      string          `json:"report_sha256"`
-	Status            string          `json:"status"`
-	FailureCode       string          `json:"failure_code,omitempty"`
-	Items             []pageItem      `json:"items"`
-	Limitations       []string        `json:"limitations"`
-	Gaps              []pageGap       `json:"gaps,omitempty"`
-	Summary           *pageSummary    `json:"summary,omitempty"`
-	MarkdownAvailable bool            `json:"markdown_available,omitempty"`
-	Progress          *reviewProgress `json:"progress,omitempty"`
+	RunID        string          `json:"run_id"`
+	AttachmentID string          `json:"attachment_id"`
+	ReportSHA256 string          `json:"report_sha256"`
+	Status       string          `json:"status"`
+	FailureCode  string          `json:"failure_code,omitempty"`
+	Items        []pageItem      `json:"items"`
+	Limitations  []string        `json:"limitations"`
+	Progress     *reviewProgress `json:"progress,omitempty"`
 }
 
 type reportAnchor struct {
@@ -148,11 +106,6 @@ func (s *Service) pageViewHTTP(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			err = s.readDecisions(r.Context(), &view)
 		}
-		if err == nil && s.root != "" && validID(job.ID) {
-			if info, statErr := os.Stat(filepath.Join(s.directory(job.ID), "result", "review-zh.md")); statErr == nil && info.Mode().IsRegular() {
-				view.MarkdownAvailable = true
-			}
-		}
 		if err != nil {
 			reply(w, 0, nil, sourceError(err))
 			return
@@ -165,9 +118,6 @@ func (s *Service) pageViewHTTP(w http.ResponseWriter, r *http.Request) {
 // 参数：raw 为已验证的审核结果，job 提供冻结原件与物理页，view 接收投影，titles 提供规则的中文标题。
 // 返回值：无效 JSON 或范围错误；只采用原件同摘要的页级锚点。
 func projectPageItems(raw []byte, job Job, view *pageView, titles map[string]string) error {
-	if isV2ReviewPayload(raw) {
-		return projectV2PageItems(raw, job, view)
-	}
 	var result struct {
 		Evidence struct {
 			Anchors []reportAnchor `json:"anchors"`

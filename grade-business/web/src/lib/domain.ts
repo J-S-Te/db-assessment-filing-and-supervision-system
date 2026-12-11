@@ -164,6 +164,7 @@ export interface FilingAuditConclusion {
   change?: 'new' | 'changed' | 'existing' | 'fixed'
   previousConclusion?: string
   evidence?: FilingRuleEvidence[]
+  reviewLocations?: FilingAuditIssue["reviewLocations"]
   sources?: string[]
   ruleIds?: string[]
   quality?: boolean
@@ -358,10 +359,21 @@ export interface FilingRuleEvidence {
   scopeId?: FilingAuditMaterialScope
   location: string
   quote: string
-  kind?: 'image' | 'image_location' | 'embedded_certificate_image_cloud' | 'embedded_certificate_image_bigdata'
+  kind?: 'text' | 'image' | 'image_location' | 'embedded_certificate_image_cloud' | 'embedded_certificate_image_bigdata'
   visualRegionId?: string
   verificationStatus?: 'verified' | 'unverifiable' | 'not_checked'
-  wordAnchor?: { paragraph: number; table?: number; row?: number; column?: number }
+  highlightSnippet?: string
+  previewText?: string
+  anchorRole?: 'source' | 'target'
+  wordAnchor?: {
+    paragraph: number
+    table?: number
+    row?: number
+    column?: number
+    tableIndex?: number
+    rawRow?: number
+    rawCol?: number
+  }
   pdfAnchor?: {
     page: number
     bbox: [number, number, number, number]
@@ -370,6 +382,7 @@ export interface FilingRuleEvidence {
 }
 
 export interface FilingTopologyComparison {
+  field?: string
   subject: string
   status: 'matched' | 'different' | 'pending'
   message: string

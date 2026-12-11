@@ -272,11 +272,12 @@ type topologyComparisonKey struct {
 func publishTopologyComparisons(check *Result) {
 	check.TopologyComparisons = nil
 	seen := make(map[topologyComparisonKey][][]Evidence)
-	for _, finding := range check.findings {
-		if !isTopologyAssetComparisonField(finding.Field) || finding.Subject == "" {
+	for _, finding := range topologyInventoryFindings(check.findings) {
+		if (!isTopologyAssetComparisonField(finding.Field) && !isPairedTopologyLocation(finding)) ||
+			finding.Subject == "" {
 			continue
 		}
-		comparison := TopologyComparison{Subject: finding.Subject, Message: finding.Text}
+		comparison := TopologyComparison{Subject: finding.Subject, Field: finding.Field, Message: finding.Text}
 		pending := finding.Kind == "pending" || finding.Kind == "compare"
 		for _, ref := range finding.Evidence {
 			if ref.Kind == "" || topologyImageObservation(ref) || pending && isTopologyOCRHint(ref) {
@@ -309,6 +310,49 @@ func publishTopologyComparisons(check *Result) {
 		check.TopologyComparisons = append(check.TopologyComparisons, comparison)
 		check.Evidence = appendUniqueTopologyEvidence(check.Evidence, comparison.Evidence...)
 	}
+}
+
+// isPairedTopologyLocation 用途 只把有双边确定性依据的部署位置放进逐设备对照。
+// 参数 finding 为设备核验的结构化发现。
+// 返回值 有图文部署位置可比较时为真，普通位置待核归入风险卡片。
+func isPairedTopologyLocation(finding reviewFinding) bool {
+	return finding.Field == topologyAssetLocationField &&
+		(finding.Kind == "checked" || finding.Kind == "defect" || finding.Kind == "cross_defect")
+}
+
+// topologyInventoryFindings 用途 在逐设备清单中拆开同一张图的未匹配设备提示。
+// 参数 findings 为资产规则里经过验收的发现及实际出处。
+// 返回值 每个有独立图像出处的设备条目，原待核记录不变。
+func topologyInventoryFindings(findings []reviewFinding) []reviewFinding {
+	var rows []reviewFinding
+	for _, finding := range findings {
+		if finding.Field != topologyAssetIdentityField || finding.Kind != "pending" ||
+			finding.Subject != "图中未匹配设备" || finding.DiagramAssetName == "" {
+			rows = append(rows, finding)
+			continue
+		}
+		start := len(rows)
+		for _, label := range strings.Split(finding.DiagramAssetName, "、") {
+			if strings.TrimSpace(label) == "" {
+				continue
+			}
+			refs := slices.DeleteFunc(slices.Clone(finding.Evidence), func(ref Evidence) bool {
+				return (!topologyImageObservation(ref) && !isTopologyOCRHint(ref)) ||
+					!containsTopologyAssetSubject(ref.Quote, label)
+			})
+			if len(refs) == 0 {
+				continue
+			}
+			row := finding
+			row.Subject, row.DiagramAssetName, row.Evidence = label, label, refs
+			row.Text = "图中标注「" + label + "」，尚未与 R02 中的设备可靠对应。"
+			rows = append(rows, row)
+		}
+		if len(rows) == start {
+			rows = append(rows, finding)
+		}
+	}
+	return rows
 }
 
 // allReportTopologiesObserved 用途为核对本批每份报告均有同附件同材料范围的真实图像证据。

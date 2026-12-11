@@ -278,3 +278,17 @@ func TestModelCallTracePreservesQualityKind(t *testing.T) {
 		t.Fatalf("质量调用类型丢失：%+v", trace)
 	}
 }
+
+// TestUsageImageRecordsDynamicRedaction 用途 验证 call_trace 只记录动态裁切和脱敏元数据。
+// 参数 t 为图像用量跟踪单元测试上下文。
+// 返回值 无。
+func TestUsageImageRecordsDynamicRedaction(t *testing.T) {
+	ctx := context.WithValue(t.Context(), usageTraceKey, ModelCallTrace{})
+	ctx = withUsageImage(ctx, Image{Dynamic: true, PixelRedacted: true, MaskedRegions: 2,
+		RuleID: "assets", Location: "第 2 段 · 内嵌图像 image1.png", OCRImageDigest: "abc"}, targetVisionGroup)
+	trace, _ := ctx.Value(usageTraceKey).(ModelCallTrace)
+	if len(trace.VisualSources) != 1 || !trace.VisualSources[0].Dynamic ||
+		trace.VisualSources[0].MaskedRegions != 2 || trace.VisualSources[0].OriginalDigest != "abc" {
+		t.Fatalf("动态视觉脱敏元数据未进入调用跟踪：%+v", trace.VisualSources)
+	}
+}

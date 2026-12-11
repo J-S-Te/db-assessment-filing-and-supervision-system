@@ -522,6 +522,9 @@ func issuesForCheck(check Result) []Issue {
 			continue
 		}
 		kind, status := finding.Kind, "pending"
+		if kind == "pending" && IsAdvisoryText(finding.Text) {
+			kind = "advisory"
+		}
 		if kind == "defect" || kind == "cross_defect" {
 			if check.Status == "fail" {
 				status = "confirmed"
@@ -551,7 +554,10 @@ func issuesForCheck(check Result) []Issue {
 	for _, line := range lines {
 		line = strings.TrimSpace(issueNumber.ReplaceAllString(line, ""))
 		key := auditIssueTextKey(line)
-		if line == "" || skipIssueLine(line) || settledFilingCountLine(check.RuleID, line) ||
+		if line == "" || skipIssueLine(line) ||
+			strings.Contains(line, unlocatedDefectMessage) ||
+			strings.Contains(line, fieldRelationUnverifiedMessage) ||
+			settledFilingCountLine(check.RuleID, line) ||
 			slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
 				original := strings.TrimSuffix(finding.Text, "；"+crossObjectReviewNote)
 				return strings.Contains(line, original) || key == auditIssueTextKey(original)
@@ -643,7 +649,7 @@ func passIssueLine(line string) bool {
 	if containsOne(line, []string{"不一致", "不符", "缺失", "缺少", "未见", "无法", "待核", "需核", "缺陷", "问题", "填错", "错误", "有误", "多填", "少填", "漏填", "矛盾", "冲突"}) {
 		return false
 	}
-	return containsOne(line, []string{"一致", "符合要求", "已明确", "均已", "无缺陷", "无需补正", "已核对"})
+	return containsOne(line, []string{"一致", "符合要求", "已明确", "均已", "无缺陷", "无需补正", "已核对", "已载明"})
 }
 
 const incompleteSummaryMessage = "该项汇总终审未完成，需人工复核。"

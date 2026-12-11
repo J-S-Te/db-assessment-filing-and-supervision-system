@@ -13,7 +13,11 @@ func TestSemanticBundlesShareCurrentObjectSummary(t *testing.T) {
 	doc := Document{AttachmentID: "report", FileName: "报告.docx", Kind: report,
 		Lines: []Line{{Location: "第 1 段", Text: "R14 定级结论"},
 			{Location: "第 2 段", Text: "定级对象名称：样例业务系统"},
-			{Location: "第 3 段", Text: "最终安全保护等级：第二级"}}}
+			{Location: "第 3 段", Text: "定级对象编号：260001"},
+			{Location: "第 4 段", Text: "责任单位：合成单位"},
+			{Location: "第 5 段", Text: "最终安全保护等级：第二级"},
+			{Location: "第 6 段", Text: "R03 承载业务情况"},
+			{Location: "第 7 段", Text: "本系统提供医保线上结算服务。"}}}
 	model := &DeepSeek{config: defaultDeepSeekConfig()}
 	var first json.RawMessage
 	for _, bundle := range []checkpointBundle{bundleA, bundleB, bundleC, bundleD, bundleE} {
@@ -32,7 +36,13 @@ func TestSemanticBundlesShareCurrentObjectSummary(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !bytes.Contains(payload.Summary, []byte("样例业务系统")) ||
-			!bytes.Contains(payload.Summary, []byte("protectionLevel")) {
+			!bytes.Contains(payload.Summary, []byte("protectionLevel")) ||
+			!bytes.Contains(payload.Summary, []byte("objectNumber")) ||
+			!bytes.Contains(payload.Summary, []byte("unitName")) ||
+			!bytes.Contains(payload.Summary, []byte("businessSummary")) ||
+			!bytes.Contains(payload.Summary, []byte("260001")) ||
+			!bytes.Contains(payload.Summary, []byte("合成单位")) ||
+			!bytes.Contains(payload.Summary, []byte("医保线上结算")) {
 			t.Fatalf("%s 的摘要缺少当前对象或等级：%s", bundle, payload.Summary)
 		}
 		if first == nil {

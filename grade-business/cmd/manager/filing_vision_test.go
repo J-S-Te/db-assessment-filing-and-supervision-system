@@ -136,9 +136,8 @@ func TestFilingEvidenceRoutesApprovedWordRegionsToTheirScopes(t *testing.T) {
 		color.RGBAModel.Convert(crop.At(1, 1)) != color.RGBAModel.Convert(color.White) {
 		t.Fatalf("应只遮盖裁切区域中获准覆盖的指定像素：%v", crop)
 	}
-	if len(form.LocalTopologyText) != 0 || len(report.LocalTopologyText) != 1 ||
-		report.LocalTopologyText[0].Location != "第 5 段 · 内嵌图像 image2.png" || budget != 2 {
-		t.Fatalf("只应由报告图片使用本机 OCR 额度：%+v，%+v，额度 %d", form.LocalTopologyText, report.LocalTopologyText, budget)
+	if len(form.LocalTopologyText) != 0 || len(report.LocalTopologyText) != 0 || budget != 3 {
+		t.Fatalf("本地 OCR 已移除，不应生成本机拓扑文字或消耗额度：%+v，%+v，额度 %d", form.LocalTopologyText, report.LocalTopologyText, budget)
 	}
 }
 

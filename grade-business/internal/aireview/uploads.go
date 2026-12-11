@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -25,61 +24,6 @@ const uploadsPath = "/api/v1/ai-review/uploads"
 type reviewUpload struct {
 	cases.Attachment
 	digest string
-}
-
-type reviewUploadSummary struct {
-	cases.Attachment
-	LatestRunStatus string     `json:"latestRunStatus,omitempty"`
-	LatestRunAt     *time.Time `json:"latestRunAt,omitempty"`
-}
-
-// listUploadsHTTP 用途：返回当前账号已上传的独立审核原件及最近审核状态。
-// 参数：w、r 为受平台会话保护的响应和查询请求。
-// 返回值：无；仅返回当前账号本人上传的记录。
-func (s *Service) listUploadsHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.RawQuery != "" {
-		reply(w, 0, nil, ErrInput)
-		return
-	}
-	items, err := s.listUploads(r.Context())
-	reply(w, 200, struct {
-		Items []reviewUploadSummary `json:"items"`
-	}{Items: items}, err)
-}
-
-func (s *Service) listUploads(ctx context.Context) ([]reviewUploadSummary, error) {
-	actor, ok := access.Current(ctx)
-	if !ok || (actor.Role != access.SystemAdmin && actor.Role != access.Regulator) {
-		return nil, ErrNotFound
-	}
-	if s.db == nil {
-		return nil, ErrUnavailable
-	}
-	rows, err := s.db.Query(ctx, `SELECT u.id::text, u.file_name, u.source_bytes, u.uploaded_at,
-		COALESCE(r.status, ''), r.created_at
-		FROM report_ai_review_uploads u
-		LEFT JOIN LATERAL (
-			SELECT status, created_at FROM report_ai_review_runs
-			WHERE upload_id = u.id
-			ORDER BY created_at DESC, id DESC
-			LIMIT 1
-		) r ON true
-		WHERE u.owner_id = $1
-		ORDER BY u.uploaded_at DESC, u.id DESC
-		LIMIT 50`, actor.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []reviewUploadSummary{}
-	for rows.Next() {
-		item := reviewUploadSummary{Attachment: cases.Attachment{Kind: "report_file"}}
-		if err = rows.Scan(&item.ID, &item.FileName, &item.Size, &item.UploadedAt, &item.LatestRunStatus, &item.LatestRunAt); err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	return items, rows.Err()
 }
 
 // uploadHTTP 用途：接收一份独立审核 PDF，并返回当前账号私有的材料标识。

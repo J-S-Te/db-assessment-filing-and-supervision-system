@@ -66,6 +66,24 @@ func bindBatchReports(objects []filingBatchObject, identities []filingInventoryO
 		}
 		objects[index].reports = append(objects[index].reports, doc)
 	}
+	// 单对象兜底：表二唯一、报告唯一且单位一致时，允许核心名称达到 2-Gram 门槛。
+	if len(objects) == 1 && len(objects[0].reports) == 0 && objects[0].primary.doc != nil {
+		for _, doc := range docs {
+			if doc.Kind != report || doc.UnreadableReason != "" {
+				continue
+			}
+			id := filingInventoryReportObject(doc)
+			if id.name == "" || len(id.evidence) == 0 ||
+				!semanticSameUnit(*objects[0].primary.doc, doc) ||
+				ObjectNameSimilarity(objects[0].identity.id.name, id.name) < 0.65 {
+				continue
+			}
+			if separateMaterialSources(objects[0].primary.ref, id.evidence[0]) {
+				objects[0].reports = append(objects[0].reports, doc)
+				break
+			}
+		}
+	}
 	for i := range objects {
 		if len(objects[i].reports) == 1 {
 			objects[i].data = batchReportCategories(objects[i].reports[0])

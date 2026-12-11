@@ -7,6 +7,8 @@ import (
 	"unicode"
 )
 
+const reportSupervisorCheckpoint = "report_direct_supervisor"
+
 const filingResponsibilityContactRule = "核对同一定级对象：定级报告「安全责任」（R05）中直接负责的主管人员姓名，" +
 	"应与备案表表一第 06 栏单位负责人、第 08 栏网络安全责任部门联系人、第 10 栏数据安全管理部门联系人的姓名之一相同。" +
 	"忽略排版空白，与三栏已填姓名均明确不同时判缺陷；报告姓名或备案表某栏已填姓名无法读取、对象归属无法确认时待核实。" +
@@ -157,10 +159,17 @@ func personnelCitedAnotherCandidate(verified *evaluation, docs []Document, cited
 }
 
 // evaluateResponsibilityContact 用途 对照同一定级对象的报告主管人员与备案表三个候选栏目的实填姓名。
-// 参数 out 为审核结论，docs 为本批备案原件。
+// 参数 out 为审核结论，docs 为本批备案原件，verified 为已验证引文和任命角色的报告姓名。
 // 返回值 无。任一候选栏目姓名与报告相同即通过；已填姓名均不同且没有读不出的栏目才判缺陷，其余待核实。
-func evaluateResponsibilityContact(out *evaluation, docs []Document) {
+func evaluateResponsibilityContact(out *evaluation, docs []Document, verified ...value) {
 	readings, reportValues, formDoc, reportDoc := responsibilityReadings(docs)
+	if len(reportValues) == 0 && reportDoc != nil {
+		for _, fact := range verified {
+			if fact.source.materialKey() == reportDoc.materialKey() {
+				reportValues = append(reportValues, fact)
+			}
+		}
+	}
 	var filled, missing, unreadable, ambiguous []personnelReading
 	for _, reading := range readings {
 		switch names := len(reading.names()); {
@@ -549,6 +558,26 @@ func reportSupervisorNameAt(lines []Line, index int) (string, int, string) {
 		}
 	}
 	return "", index, ""
+}
+
+var supervisorDepartmentPrefix = regexp.MustCompile(`^\p{Han}{1,30}(?:办公室|工作组|中心|部|处|科|室|组)$`)
+
+// reportSupervisorQuoteMatches 用途 校验部门和姓名连写的正式任命引文。
+// 参数 name 为模型提取的姓名，quote 为已定位到 R05 的连续原文，source 为原文块。
+// 返回值 姓名是任命句完整主体或紧邻明确部门后缀、且职责表述未被否定时为真。
+func reportSupervisorQuoteMatches(name, quote, source string) bool {
+	key := responsibilityNameKey(name)
+	if key == "" || supervisorAppointmentNegated(source) || causalExampleText.MatchString(source) {
+		return false
+	}
+	for _, match := range reportSupervisorNamedClause.FindAllStringSubmatch(quote, -1) {
+		subject := strings.Join(strings.Fields(match[1]), "")
+		prefix, ok := strings.CutSuffix(subject, strings.Join(strings.Fields(name), ""))
+		if ok && (prefix == "" || supervisorDepartmentPrefix.MatchString(prefix)) {
+			return true
+		}
+	}
+	return false
 }
 
 // supervisorAppointmentNegated 用途 排除否定句式里的主管人员任命。

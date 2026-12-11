@@ -39,6 +39,7 @@ func TestCheckedSubcheckTopic(t *testing.T) {
 		"备案表定级时间与填表日期":                  "form_dates",
 		"表二 01 与定级报告 R14 的定级对象名称":       "object_name",
 		"拓扑资产数量的核验范围":                   "",
+		"表五 二级系统适用性":                    "table5_applicability",
 	}
 	for title, want := range cases {
 		got := checkedSubcheckTopic(AuditSubcheck{Title: title})

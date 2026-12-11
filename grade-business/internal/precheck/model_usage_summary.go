@@ -13,7 +13,8 @@ WITH calls AS (
 	       usage_reported AND call_trace @> '{"reasoningReported":true}'::jsonb AS reasoning_reported,
 	       (call_trace->>'textInputBytes')::bigint AS input_bytes,
 	       (call_trace->>'evidenceSourceCount')::bigint AS evidence_sources,
-	       (call_trace->>'imageCount')::bigint AS image_count
+	       (call_trace->>'imageCount')::bigint AS image_count,
+	       pruned_rules_count, saved_tokens_est
 	  FROM filing_precheck_ai_usage
 	 WHERE job_id=$1
 )
@@ -29,7 +30,8 @@ SELECT COALESCE(stage, 'all'), count(*),
        COALESCE(sum(prompt_cache_miss_tokens) FILTER (WHERE cache_reported), 0),
        COALESCE(sum(input_bytes), 0), count(input_bytes),
        COALESCE(sum(evidence_sources), 0), count(evidence_sources),
-       COALESCE(sum(image_count), 0), COALESCE(sum(duration_ms), 0)
+       COALESCE(sum(image_count), 0), COALESCE(sum(duration_ms), 0),
+       COALESCE(sum(pruned_rules_count), 0), COALESCE(sum(saved_tokens_est), 0)
   FROM calls
  GROUP BY GROUPING SETS ((), (stage))
  ORDER BY GROUPING(stage) DESC, stage`
@@ -52,6 +54,8 @@ type modelUsageTotals struct {
 	EvidenceMeasuredCalls int64  `json:"evidenceMeasuredCalls"`
 	ImageCount            int64  `json:"imageCount"`
 	RequestDurationMS     int64  `json:"requestDurationMs"`
+	PrunedRulesCount      int64  `json:"prunedRulesCount"`
+	SavedTokensEst        int64  `json:"savedTokensEst"`
 }
 
 // loadModelUsageSummary 用途 读取本批实际模型调用的整案和阶段合计。
@@ -70,7 +74,8 @@ func (run *aiExecution) loadModelUsageSummary(ctx context.Context) ([]modelUsage
 			&item.ReasoningUnknownCalls, &item.CacheUnknownCalls, &item.InputTokens, &item.CompletionTokens,
 			&item.OutputTokens, &item.ReasoningTokens, &item.CacheHitTokens, &item.CacheMissTokens,
 			&item.TextInputBytes, &item.TextMeasuredCalls, &item.EvidenceSources,
-			&item.EvidenceMeasuredCalls, &item.ImageCount, &item.RequestDurationMS)
+			&item.EvidenceMeasuredCalls, &item.ImageCount, &item.RequestDurationMS,
+			&item.PrunedRulesCount, &item.SavedTokensEst)
 		if err != nil {
 			return nil, err
 		}

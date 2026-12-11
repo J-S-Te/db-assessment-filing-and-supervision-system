@@ -21,6 +21,7 @@ func TestTargetVisionComparesOriginalCloudNumber(t *testing.T) {
 			doc := targetCloudNumberFixture(t, layout, original)
 			model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
 			model.productionSemantic = true
+			model.config.VisionModel = "fixture-vision"
 			object := semanticObject{documents: []Document{doc}}
 			if jobs := model.planTargetVision(t.Context(), object, nil); len(jobs) != 0 {
 				t.Fatal("无授权不创建图像任务")

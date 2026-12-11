@@ -50,6 +50,7 @@ fileReviews 的 topologyStatus 是系统记录的图像核验状态。image_loca
 补正动作随同触发它的发现输出，沿用对应的 field 和引文；正文范围或图像内容确实无法核实时，单列实际缺少的证据。
 同一原图已有可引用观察时，禁止再沿用该图未读取的旧意见。正文范围无法核对时，只说明具体正文字段和欠缺的依据。
 对建议完善、明确缺陷及待核实事项分别判断。同一缺陷且一次补正能解决时合并并保留全部关联 R 编号和证据。
+仅“描述不够详尽、建议补充说明、模板或措辞优化”等非原则性问题不得使用 defect/fail，只能写入 advisory 或 pending；只有明确事实冲突、硬性字段缺失或违反强制条款才使用 defect。 
 只引用本轮 sources 的标识。unit 是系统名录，可用于已知值对照，在 message 说明其来源，不当作材料原文引用。
 confirmedFindings 列出服务端已经保留的问题。本轮只核对尚未覆盖的子项，发现其他矛盾或证据缺口时明确写出位置。服务端负责合并原有问题。本轮写 pass 时仍须有足够依据支持其余适用子项。
 
@@ -229,6 +230,16 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	batchModel.gradeWork = &exactReviewWork[gradeDependencyDecision]{}
 	batchModel.ocrWork = &exactReviewWork[string]{}
 	batchModel.auditSubcheckPlan = PlanAuditSubchecks(scopeDocs, unit)
+	if d.config.EnableMathPrefilter {
+		if math := MathPrefilterFromContext(ctx); len(math.Subchecks) != 0 {
+			batchModel.mathSubchecks = math.Subchecks
+			batchModel.ruleBlocked = math.BlockedRules
+			batchModel.prunedRulesCount = int64(math.PrunedRulesCount)
+			batchModel.savedTokensEst = int64(math.SavedTokensEst)
+			batchModel.auditSubcheckPlan = append(batchModel.auditSubcheckPlan, math.Subchecks...)
+			ctx = WithUsageMetrics(ctx, batchModel.prunedRulesCount, batchModel.savedTokensEst)
+		}
+	}
 	if d.config.PruneLocalRules || d.config.SemanticSectionBundles {
 		batchModel.auditSubcheckPlan = phase2LocalPlan(docs, batchModel.auditSubcheckPlan)
 		batchModel.board = newCheckpointBoard(batchModel.auditSubcheckPlan, docs)

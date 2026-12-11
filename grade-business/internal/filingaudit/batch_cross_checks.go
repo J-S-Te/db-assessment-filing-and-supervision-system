@@ -30,12 +30,13 @@ var (
 		"industrial": regexp.MustCompile(`(?:采用|使用|基于|部署|接入)[^，,；;。]{0,18}(?:工业控制|工控系统|SCADA)`),
 		"bigdata":    regexp.MustCompile(`(?:采用|使用|基于|部署(?:于|在)?|依托)[^，,；;。]{0,18}(?:大数据)`),
 	}
-	batchDataExchange = regexp.MustCompile(`(?:与[^，,；;。]{1,28}(?:进行|开展|实现|存在|发生|有)?(?:数据交换|数据共享|接口调用|数据传输|数据同步|数据交互)|` +
+	batchHiddenTechMention = regexp.MustCompile(`(?i)\bAI\b|人工智能|大模型|智能助手|云平台|云计算|物联网|大数据|工业控制`)
+	batchDataExchange      = regexp.MustCompile(`(?:与[^，,；;。]{1,28}(?:进行|开展|实现|存在|发生|有)?(?:数据交换|数据共享|接口调用|数据传输|数据同步|数据交互)|` +
 		`(?:向|从|由|接收来自|通过)[^，,；;。]{1,24}(?:推送|同步|共享|交换|传输|发送|提供|获取|接收|调用|流入|流出)[^，,；;。]{0,18}(?:数据|信息|记录|接口)|` +
 		`(?:开展|进行|发生|存在|实现|已启用)(?:了)?(?:数据交换|数据共享|数据传输|数据同步|数据交互))`)
 )
 
-// planBatchCrossChecks 用途 对每个匹配一份报告的备案对象分别核对两条交叉规则。
+// planBatchCrossChecks 用途 对每个匹配一份报告的备案对象分别核对新技术、移动应用和数据流转。
 // 参数 objects 为能追溯到物理表二、关联表及报告的批次对象。
 // 返回值 独立的对象检查点，未能唯一关联的报告不会形成跨材料结论。
 func planBatchCrossChecks(objects []filingBatchObject) []AuditSubcheck {
@@ -46,6 +47,9 @@ func planBatchCrossChecks(objects []filingBatchObject) []AuditSubcheck {
 		}
 		clauses := batchReportClauses(object.reports[0])
 		plan = append(plan, planBatchNewTechnology(object, clauses), planBatchDataFlow(object, clauses))
+		if check, ok := planBatchMobileApplication(object); ok {
+			plan = append(plan, check)
+		}
 	}
 	return plan
 }
@@ -145,12 +149,41 @@ func planBatchNewTechnology(object filingBatchObject, clauses []batchReportClaus
 			out.addEvidence(refs...)
 		}
 	}
+	if clause := firstBatchClause(clauses, []string{"R01", "R02", "R03"}, batchHiddenTechMention); clause.text != "" {
+		if allNo, refs := batchTableFourAllNotAdopted(object); allNo {
+			out.Manual = append(out.Manual, "报告正文记载新技术关键词，表四各项均明确填否："+clause.text)
+			out.addEvidence(clause.ref)
+			out.addEvidence(refs...)
+		}
+	}
 	message, status := "未发现报告实际采用与同对象表四明确填否的冲突", "not_applicable"
 	if len(out.Manual) > 0 {
 		message = "报告实文记载采用相关技术，表四对应选项明确填否，需人工核对：" + strings.Join(out.Manual, "、")
 		status = "insufficient_evidence"
 	}
 	return batchCrossReceipt(object, "assets", crossNewTechKey, "报告新技术与表四选择", message, status, out.Evidence)
+}
+
+// batchTableFourAllNotAdopted 用途 确认同对象表四所有已识别新技术项均明确填否。
+// 参数 object 为已关联对象的表四。
+// 返回值 至少一项明确填否且没有采用或未知项时为真，同时返回填否证据。
+func batchTableFourAllNotAdopted(object filingBatchObject) (bool, []Evidence) {
+	var refs []Evidence
+	known := false
+	for _, sheet := range object.sheets[4] {
+		for _, field := range filingBranchTechnology {
+			input := branchFieldInput(*sheet.doc, sheet.group.rows, field.labels)
+			if !input.known {
+				continue
+			}
+			known = true
+			if technologyChoice(input.text) != filingTechNotAdopted {
+				return false, nil
+			}
+			refs = appendUniqueEvidence(refs, input.evidence...)
+		}
+	}
+	return known && len(refs) > 0, refs
 }
 
 // planBatchDataFlow 用途 核对报告的实际数据交换与同对象表六 10、11 的双重无流转填写。

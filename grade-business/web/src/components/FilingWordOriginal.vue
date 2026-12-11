@@ -12,7 +12,7 @@ const props = defineProps<{
   citation?: WordLayoutCitation
   reviewAtStart?: boolean
 }>()
-const emit = defineEmits<{ failed: []; geometry: [] }>()
+const emit = defineEmits<{ failed: []; geometry: []; citationResolved: [citation: WordLayoutCitation, found: boolean] }>()
 const documentHTML = ref('')
 const frame = ref<HTMLIFrameElement>()
 let request: AbortController | undefined
@@ -69,7 +69,8 @@ async function read() {
       <style>html{overscroll-behavior-y:contain}
       body{margin:0;background:#e9f0f8}.docx-wrapper{min-width:max-content}
       [data-word-layout-citation]{outline:3px solid #b42318;outline-offset:-2px}
-      p[data-word-layout-citation]:not(td p,th p){background-color:#ffe9e7!important}
+      p[data-word-layout-citation]:not(td p,th p,[data-word-layout-precise]){background-color:#ffe9e7!important}
+      mark[data-word-layout-snippet]{background-color:#ffdf70;color:inherit;padding:0}
       [data-word-layout-citation]{animation:word-citation-pulse 1.45s ease-out}
       @keyframes word-citation-pulse{0%,40%{box-shadow:0 0 0 5px #f0443890}100%{box-shadow:none}}
       @media(prefers-reduced-motion:reduce){[data-word-layout-citation]{animation:none}}
@@ -103,6 +104,7 @@ function revealCitation() {
   const view = frame.value?.contentWindow
   if (!content || content !== loadedContent || !view) return
   const anchor = revealWordLayoutCitation(content, props.citation, convertedLegacy)
+  if (props.citation) emit('citationResolved', props.citation, Boolean(anchor))
   if (!props.citation && props.reviewAtStart) view.scrollTo({ top: 0, left: 0 })
   if (anchor && matchMedia('(max-width: 860px)').matches) frame.value.scrollIntoView({ block: 'nearest' })
   emit('geometry')

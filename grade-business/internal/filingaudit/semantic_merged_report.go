@@ -71,6 +71,8 @@ var reportCloudDeployment = regexp.MustCompile(
 	`(?:^|[，,。；;\n])\s*((?:本系统|该系统|系统)?部署在[^，,。；;\n]{1,90}(?:云平台|云环境))`)
 var reportDatabaseDeployment = regexp.MustCompile(
 	`(?:^|[，,。；;\n])\s*(部署了[^，,。；;\n]{0,58}数据库服务器)`)
+var reportPersistentDatabase = regexp.MustCompile(
+	`持久层(?:位于|部署于|部署在)[^，,。；;]{1,40}[，,]\s*(?:提供|承载|部署)[^，,。；;]{0,30}数据库`)
 var reportSeparateStorage = regexp.MustCompile(
 	`(?:数据(?:库)?(?:备份)?(?:存储|存放)(?:在|于|位置|地点)|(?:主库|备份库)(?:设在|位于|存放|存储))`)
 
@@ -182,19 +184,29 @@ func mergedReportStorageDeployment(spec checkpointRegistration, job semanticJob)
 			src.Ref.WordAnchor.Table != 0 || nonActualProtectionText.MatchString(line) {
 			continue
 		}
-		if match := reportCloudDeployment.FindStringSubmatch(line); match != nil {
+		deployment := line
+		if job.summary != nil && job.summary.Name != "" {
+			if afterName, found := strings.CutPrefix(line, job.summary.Name); found {
+				deployment = afterName
+			}
+		}
+		if match := reportCloudDeployment.FindStringSubmatch(deployment); match != nil {
 			if site.Quote != "" {
 				return nil
 			}
 			site = src.Ref
 			site.Quote = match[1]
 		}
+		databaseQuote := reportPersistentDatabase.FindString(line)
 		if match := reportDatabaseDeployment.FindStringSubmatch(line); match != nil {
+			databaseQuote = match[1]
+		}
+		if databaseQuote != "" {
 			if database.Quote != "" {
 				return nil
 			}
 			database = src.Ref
-			database.Quote = match[1]
+			database.Quote = databaseQuote
 		}
 	}
 	if site.Quote == "" || database.Quote == "" || site.materialKey() != database.materialKey() ||
