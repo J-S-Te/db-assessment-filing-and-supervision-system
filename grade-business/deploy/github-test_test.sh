@@ -312,7 +312,10 @@ case "$command" in
     echo scratch-db ;;
   exec)
     case " $* " in
-      *' pg_restore '*) cat >/dev/null; echo restore-db >> "$TRACE" ;;
+      *' pg_restore '*)
+        [[ " $* " == *' --no-privileges '* ]]
+        cat >/dev/null
+        echo restore-db >> "$TRACE" ;;
       *' database psql -XqAtw '*)
         marker="${TRACE%/trace}/review-gate-held"
         trap 'rm -f -- "$marker"' EXIT

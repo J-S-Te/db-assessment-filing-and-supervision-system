@@ -245,7 +245,7 @@ verify_database_backup() (
   run_release_smoke "$candidate" "container:$database" true smoke http://127.0.0.1:18444
 )
 
-# 用途 在临时数据库恢复归档并确认已有环境的迁移历史也已恢复。
+# 用途 在临时数据库恢复结构与数据，并确认已有环境的迁移历史也已恢复。
 # 参数 依次为数据库容器、备份目录、就绪期限和可选的上一版镜像 ID。
 # 返回值 PostgreSQL 启动、归档恢复和适用的迁移历史校验通过时成功。
 restore_database_archive() {
@@ -255,8 +255,9 @@ restore_database_archive() {
     ((SECONDS < deadline)) || return 1
     sleep 1
   done
+  # 临时库只有演练账号，跳过正式环境角色授权。归档保留完整授权。
   docker exec -i "$database" pg_restore --username=grade_business --dbname=grade_business \
-    --no-owner --exit-on-error < "$backup/database.dump" > "$backup/restore.log" 2>&1 || return 1
+    --no-owner --no-privileges --exit-on-error < "$backup/database.dump" > "$backup/restore.log" 2>&1 || return 1
   if [[ -n "$previous_image" ]]; then
     docker exec "$database" psql -XAtw -v ON_ERROR_STOP=1 -U grade_business -d grade_business \
       -c 'SELECT 1 FROM schema_migrations LIMIT 1' >> "$backup/restore.log" 2>&1 || return 1
