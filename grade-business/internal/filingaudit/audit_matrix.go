@@ -19,9 +19,11 @@ var reportMatrixCode = regexp.MustCompile(`(?m)^\s*(R(?:0[1-9]|1[0-4])(?:-[0-9]{
 var matrixMaterialCondition = regexp.MustCompile(`^filing_form_branch_materials_0[1-6]_status_present_at_level_3$`)
 
 type matrixRule struct {
-	ID       string `yaml:"id"`
-	Group    string `yaml:"group"`
-	Terminal string `yaml:"terminal"`
+	ID        string   `yaml:"id"`
+	Group     string   `yaml:"group"`
+	Terminal  string   `yaml:"terminal"`
+	DependsOn []string `yaml:"depends_on,omitempty"`
+	Blocking  bool     `yaml:"blocking,omitempty"`
 }
 
 type matrixCheckpoint struct {
@@ -93,7 +95,76 @@ func parseAuditMatrix(raw []byte) (auditMatrix, error) {
 	if err := validateMatrixRules(matrix); err != nil {
 		return matrix, err
 	}
+	if err := validateRuleDAG(matrix.Rules); err != nil {
+		return matrix, err
+	}
 	return matrix, validateMatrixCheckpoints(matrix)
+}
+
+// ruleDAGSpecification 是调度器使用的规则依赖声明。
+type ruleDAGSpecification struct {
+	ID        string
+	DependsOn []string
+	Blocking  bool
+}
+
+// ruleDAGSpecifications 用途 读取随程序发布的顶层规则依赖图。
+func ruleDAGSpecifications() ([]ruleDAGSpecification, error) {
+	matrix, err := parseAuditMatrix(embeddedAuditMatrix)
+	if err != nil {
+		return nil, err
+	}
+	specs := make([]ruleDAGSpecification, 0, len(matrix.Rules))
+	for _, rule := range matrix.Rules {
+		specs = append(specs, ruleDAGSpecification{ID: rule.ID, DependsOn: rule.DependsOn, Blocking: rule.Blocking})
+	}
+	return specs, nil
+}
+
+// validateRuleDAG 用途 校验顶层规则依赖存在、无自依赖，并在服务启动时拒绝环。
+// 参数 rules 为 YAML 中声明的规则及前置依赖。
+// 返回值 依赖缺失、重复或存在环时的配置错误。
+func validateRuleDAG(rules []matrixRule) error {
+	byID := make(map[string]matrixRule, len(rules))
+	for _, rule := range rules {
+		byID[rule.ID] = rule
+	}
+	for _, rule := range rules {
+		seen := make(map[string]bool, len(rule.DependsOn))
+		for _, dependency := range rule.DependsOn {
+			if dependency == rule.ID || seen[dependency] {
+				return fmt.Errorf("审核规则 %q 依赖自身或重复依赖 %q", rule.ID, dependency)
+			}
+			if _, ok := byID[dependency]; !ok {
+				return fmt.Errorf("审核规则 %q 依赖不存在的前置规则 %q", rule.ID, dependency)
+			}
+			seen[dependency] = true
+		}
+	}
+	state := make(map[string]uint8, len(rules))
+	var visit func(string) error
+	visit = func(id string) error {
+		switch state[id] {
+		case 1:
+			return fmt.Errorf("审核规则依赖存在环，环入口 %q", id)
+		case 2:
+			return nil
+		}
+		state[id] = 1
+		for _, dependency := range byID[id].DependsOn {
+			if err := visit(dependency); err != nil {
+				return err
+			}
+		}
+		state[id] = 2
+		return nil
+	}
+	for _, rule := range rules {
+		if err := visit(rule.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // validateMatrixRules 用途 对照原有正式目录和已接线的 Go 处理器核对顶层规则。

@@ -1,18 +1,19 @@
 # 官方审核规则、语义章节包、检查点与适用条件。
 version: 1
 rules:
-  - {id: object_number, group: identity, terminal: semantic}
-  - {id: system_information, group: identity, terminal: semantic}
-  - {id: unit_information, group: identity, terminal: semantic}
-  - {id: classification_date, group: identity, terminal: local_date}
-  - {id: seals, group: filing_materials, terminal: semantic}
-  - {id: responsible_person, group: identity, terminal: semantic}
-  - {id: protection_level, group: protection, terminal: semantic}
-  - {id: assets, group: assets_data, terminal: semantic}
-  - {id: business_description, group: business, terminal: semantic}
-  - {id: carried_data, group: assets_data, terminal: semantic}
-  - {id: responsible_entity, group: identity, terminal: semantic}
-  - {id: filing_certificate, group: filing_materials, terminal: semantic}
+  # 依赖链示例：材料/对象编号 -> 实体与定级校验 -> 语义包 A-E / 视觉局部核验。
+  - {id: object_number, group: identity, terminal: semantic, blocking: true}
+  - {id: system_information, group: identity, terminal: semantic, depends_on: [object_number], blocking: false}
+  - {id: unit_information, group: identity, terminal: semantic, depends_on: [object_number]}
+  - {id: classification_date, group: identity, terminal: local_date, depends_on: [object_number]}
+  - {id: seals, group: filing_materials, terminal: semantic, depends_on: [object_number]}
+  - {id: responsible_person, group: identity, terminal: semantic, depends_on: [system_information]}
+  - {id: protection_level, group: protection, terminal: semantic, depends_on: [object_number, system_information], blocking: false}
+  - {id: assets, group: assets_data, terminal: semantic, depends_on: [system_information]}
+  - {id: business_description, group: business, terminal: semantic, depends_on: [system_information]}
+  - {id: carried_data, group: assets_data, terminal: semantic, depends_on: [business_description]}
+  - {id: responsible_entity, group: identity, terminal: semantic, depends_on: [unit_information]}
+  - {id: filing_certificate, group: filing_materials, terminal: semantic, depends_on: [assets]}
 bundles:
   A: [R01, R02, R05, R14]
   B: [R02, R14]
@@ -21,6 +22,8 @@ bundles:
   E: [R03, R04, R06, R08, R09]
 # 新增地方子项时复用现有执行模式、章节包和适用条件。
 checkpoints:
+  # math_engine：本地实体对齐/CROSS_NEW_TECH_CONFLICT/CROSS_DATA_FLOW_CONFLICT。
+  # DeepSeek A-E 与视觉局部核验依赖上述规则通过后再执行。
   - {rule: object_number, id: filing_batch_object_count, mode: CODE_ONLY, bundle: A, when: filing_form}
   - {rule: assets, id: CROSS_NEW_TECH_CONFLICT, mode: CODE_ONLY, bundle: B, when: same_object_form_and_report, report: R02}
   - {rule: carried_data, id: CROSS_DATA_FLOW_CONFLICT, mode: CODE_ONLY, bundle: E, when: same_object_form_and_report, report: R04}
@@ -89,19 +92,18 @@ checkpoints:
   - {rule: assets, id: report_network_boundary, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-04}
   - {rule: assets, id: report_security_measures, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-05}
   - {rule: assets, id: report_equipment_deployment, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-06}
-  - {rule: assets, id: topology_ocr_labels, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02}
-  - {rule: assets, id: report_topology_scope, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: topology_visual_zones, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: topology_visual_links, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: topology_visual_boundary, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: topology_visual_deployment, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: topology_asset_identity, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: topology_asset_location, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
-  - {rule: assets, id: topology_asset_count, mode: AI_EXTRACT, bundle: B, when: classification_report, report: R02-07}
+  - {rule: assets, id: topology_asset_count, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: topology_vs_text_count, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: report_technology_usage, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-08}
   - {rule: assets, id: form_report_technology_usage, mode: AI_SEMANTIC, bundle: B, when: same_object_form_and_report, report: R02-08}
   - {rule: assets, id: form_report_cloud_deployment, mode: CODE_ONLY, bundle: B, when: same_object_form_and_report, report: R02-08}
+  - {rule: assets, id: form_report_mobile_application, mode: CODE_ONLY, bundle: B, when: same_object_form_and_report, report: R02-08}
   - {rule: assets, id: report_r02_heading_number, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02}
   - {rule: assets, id: filing_form_branch_materials_applicability, mode: CODE_ONLY, bundle: B, when: main_material}
   - {rule: filing_certificate, id: cloud_certificate_applicability, mode: CODE_ONLY, bundle: B, when: main_material, report: R02-08}
@@ -127,7 +129,7 @@ checkpoints:
   - {rule: business_description, id: report_subsystem_row, mode: AI_EXTRACT, bundle: C, when: report_has_subsystem_table, report: R03-07}
   - {rule: business_description, id: report_system_service_scope, mode: AI_SEMANTIC, bundle: C, when: classification_report, report: R10-01}
   - {rule: business_description, id: report_system_service_audience, mode: AI_SEMANTIC, bundle: C, when: classification_report, report: R10-02}
-  - {rule: business_description, id: report_support_system_levels, mode: AI_EXTRACT, bundle: C, when: actual_platform_or_base_support, report: R10-03}
+  - {rule: business_description, id: report_support_system_levels, mode: AI_EXTRACT, bundle: C, when: actual_infrastructure_or_independent_system_support, report: R10-03}
   - {rule: protection_level, id: filing_business_grade, mode: CODE_ONLY, bundle: D, when: filing_form}
   - {rule: protection_level, id: filing_service_grade, mode: CODE_ONLY, bundle: D, when: filing_form}
   - {rule: protection_level, id: filing_final_grade, mode: CODE_ONLY, bundle: D, when: filing_form}

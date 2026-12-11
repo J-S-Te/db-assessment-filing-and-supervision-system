@@ -16,6 +16,7 @@ import (
 )
 
 const filingWordCacheVersion = ".filing-word-cache-v1"
+const filingWordLayoutFile = "bookmarked-cells.docx"
 
 type filingWordCacheContextKey struct{}
 
@@ -71,6 +72,11 @@ func openFilingWord(ctx context.Context, name string, source io.ReaderAt, size i
 		}
 	} else if err != nil {
 		return nil, 0, nil, "", err
+	}
+	if anchored {
+		if err := ensureFilingWordLayout(dir); err != nil {
+			return nil, 0, nil, "", err
+		}
 	}
 	file, length, prefix, err := readFilingWordArtifact(dir, anchored)
 	if err != nil {
@@ -155,7 +161,7 @@ func saveFilingWordArtifact(ctx context.Context, root, dir, name string, source 
 	if err := os.WriteFile(filepath.Join(stage, "normalized.docx"), plain, 0600); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(stage, "bookmarked.docx"), anchored, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(stage, filingWordLayoutFile), anchored, 0600); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(stage, "prefix"), []byte(prefix), 0600); err != nil {
@@ -177,7 +183,7 @@ func readFilingWordArtifact(dir string, anchored bool) (*os.File, int64, string,
 		if err != nil {
 			return nil, 0, "", err
 		}
-		name, prefix = "bookmarked.docx", string(raw)
+		name, prefix = filingWordLayoutFile, string(raw)
 	}
 	file, err := os.Open(filepath.Join(dir, name))
 	if err != nil {
@@ -189,4 +195,35 @@ func readFilingWordArtifact(dir string, anchored bool) (*os.File, int64, string,
 		return nil, 0, "", err
 	}
 	return file, info.Size(), prefix, nil
+}
+
+// ensureFilingWordLayout 用途 用现存的 DOCX 缓存为历史 DOC 原件补齐原始单元格书签。
+// 参数 dir 为已有摘要锁保护的转档目录。
+// 返回值 书签版式就绪时为空，无法读取或发布时返回错误。
+func ensureFilingWordLayout(dir string) error {
+	layout := filepath.Join(dir, filingWordLayoutFile)
+	if _, err := os.Stat(layout); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	normalized, size, _, err := readFilingWordArtifact(dir, false)
+	if err != nil {
+		return err
+	}
+	defer normalized.Close()
+
+	bookmarked, _, err := wordtext.AnchoredDOCX(normalized, size)
+	if err != nil {
+		return err
+	}
+	staged, err := os.CreateTemp(dir, ".word-layout-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(staged.Name())
+	_, writeErr := staged.Write(bookmarked)
+	if err := errors.Join(writeErr, staged.Close()); err != nil {
+		return err
+	}
+	// 段落和单元格书签共用原正文摘要，历史 prefix 可以直接复用。
+	return os.Rename(staged.Name(), layout)
 }

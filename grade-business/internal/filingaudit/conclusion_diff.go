@@ -148,13 +148,45 @@ func auditConclusionMatchScore(current, previous AuditConclusion) int {
 	return 0
 }
 
+// auditConclusionSameLocation 用途 查找两条结论共用的实际原件位置。
+// 参数 left、right 为两组待对账的证据。
+// 返回值 至少有一个相同的材料与物理位置时为真。
 func auditConclusionSameLocation(left, right []Evidence) bool {
 	for _, first := range left {
 		for _, second := range right {
-			if first.AttachmentID == second.AttachmentID && first.Location != "" && first.Location == second.Location {
+			if sameConclusionEvidencePosition(first, second) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// sameConclusionEvidencePosition 用途 以完整材料身份和物理坐标核对出处。
+// 参数 first、second 为两条证据，兼容只保存段号的历史出处。
+// 返回值 同一格位、页框或同一原文段时为真。
+func sameConclusionEvidencePosition(first, second Evidence) bool {
+	if first.AttachmentID != second.AttachmentID ||
+		first.FileName != "" && second.FileName != "" && first.FileName != second.FileName ||
+		first.ScopeID != "" && second.ScopeID != "" && first.ScopeID != second.ScopeID {
+		return false
+	}
+	// 旧结论有时只有带材料或段落信息的文字位置，仍可用于内部去重。
+	if first.AttachmentID == "" {
+		return first.Location != "" && first.Location == second.Location &&
+			first.FileName == second.FileName && first.ScopeID == second.ScopeID
+	}
+	a, b := evidencePosition(first), evidencePosition(second)
+	if a.table > 0 && b.table > 0 {
+		// 一边只有旧版逻辑坐标时，由原段号接续兼容。
+		if (first.WordAnchor.TableIndex > 0) == (second.WordAnchor.TableIndex > 0) {
+			return a.table == b.table && a.row == b.row && a.column == b.column
+		}
+	}
+	if a.pdf.Page > 0 && b.pdf.Page > 0 {
+		return a.pdf == b.pdf
+	}
+	sameQuote := first.Quote != "" && first.Quote == second.Quote
+	return first.Location != "" && first.Location == second.Location &&
+		(sameQuote || hasPhysicalReviewLocation(first) && hasPhysicalReviewLocation(second))
 }

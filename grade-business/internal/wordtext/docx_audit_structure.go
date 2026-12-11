@@ -9,6 +9,7 @@ import (
 // ParagraphStructure 保存 Word 明确声明的段落大纲和私有字形。
 type ParagraphStructure struct {
 	HeadingLevel int
+	CellPosition CellPosition
 	Symbols      []Symbol
 }
 
@@ -46,7 +47,10 @@ func recordParagraphStructure(structures map[int]ParagraphStructure, node xml.St
 			}
 		}
 	}
-	if item.HeadingLevel > 0 || len(item.Symbols) > 0 {
+	if state.paragraph == len(state.stack) && node.Name.Local == "p" {
+		item.CellPosition = state.cellPosition()
+	}
+	if item.HeadingLevel > 0 || len(item.Symbols) > 0 || item.CellPosition.Table > 0 {
 		structures[index] = item
 	}
 }

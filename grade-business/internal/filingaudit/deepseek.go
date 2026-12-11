@@ -17,6 +17,8 @@ import (
 )
 
 const deepSeekEndpoint = "https://api.deepseek.com/chat/completions"
+const semanticDefaultReasoningEffort = "none"
+const qualityDefaultReasoningEffort = "none"
 const invalidEvidenceMessage = "模型结论缺少可核对的原件依据，请人工核实。"
 const conciseAuditFindingRule = "每个独立问题只写一句，先给材料及具体表栏或段落位置，再写缺什么、哪里错或哪两处不一致。待核事项指出具体要确认的事实。相同对象、字段、位置和问题只保留一次，无论来自逐件、续审或终审。原文摘录放 evidence，不独立列成问题，不重复写小结和原句。"
 
@@ -64,6 +66,10 @@ type DeepSeek struct {
 	provider           *providerAdmission
 	localAuditPlan     []AuditSubcheck
 	auditSubcheckPlan  []AuditSubcheck
+	mathSubchecks      []AuditSubcheck
+	ruleBlocked        map[string]string
+	prunedRulesCount   int64
+	savedTokensEst     int64
 	board              *checkpointBoard
 	windowWork         *exactReviewWork[BatchResult]
 	gradeWork          *exactReviewWork[gradeDependencyDecision]
@@ -140,12 +146,54 @@ type completionInput struct {
 // 参数 无。
 // 返回值 模型实际请求 JSON 及编码错误。
 func (input completionInput) MarshalJSON() ([]byte, error) {
+	return input.marshalThinking("")
+}
+
+// marshalThinking 用途 在保留全文接口采样参数的同时为分阶段请求设置思考协议。
+// 参数 thinking 为阶段思考模式，空值保持历史请求格式。
+// 返回值 实际请求 JSON 和编码错误。
+func (input completionInput) marshalThinking(thinking string) ([]byte, error) {
 	type requestFields completionInput
+	type thinkingMode struct {
+		Type string `json:"type"`
+	}
+	var mode *thinkingMode
+	if thinking != "" {
+		mode = &thinkingMode{Type: thinking}
+	}
 	return json.Marshal(struct {
 		requestFields
-		Temperature int `json:"temperature"`
-		TopP        int `json:"top_p"`
-	}{requestFields(input), 0, 1})
+		Temperature int           `json:"temperature"`
+		TopP        int           `json:"top_p"`
+		Thinking    *thinkingMode `json:"thinking,omitempty"`
+	}{requestFields(input), 0, 1, mode})
+}
+
+// stageCompletion 用途 按阶段应用独立的思考模式、档位与输出预算。
+// 参数 input 为带阶段默认值的请求，stage 为部署方覆盖配置。
+// 返回值 编码后的完整请求和可能的编码错误。
+func stageCompletion(input completionInput, stage DeepSeekStageConfig) ([]byte, error) {
+	if stage.ReasoningEffort != "" {
+		input.ReasoningEffort = stage.ReasoningEffort
+	}
+	if stage.MaxTokens != 0 {
+		input.MaxTokens = stage.MaxTokens
+	}
+	mode := stage.Thinking
+	if mode == "disabled" {
+		input.ReasoningEffort = "none"
+	}
+	if mode == "enabled" && input.ReasoningEffort == "none" {
+		input.ReasoningEffort = "low"
+	}
+	if mode == "" {
+		mode = "enabled"
+		if input.ReasoningEffort == "none" {
+			mode = "disabled"
+		}
+	}
+	input.MaxTokens = max(stageMinOutputTokens, input.MaxTokens)
+	return input.marshalThinking(mode)
 }
 
 type aiCitation struct {
@@ -444,6 +492,7 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		return nil, err
 	}
 	usage := Usage{Model: d.config.Model, Stage: stage, Outcome: "transport_error"}
+	applyUsageMetrics(ctx, &usage)
 	var requestSettings struct {
 		ReasoningEffort string `json:"reasoning_effort"`
 		MaxTokens       int    `json:"max_tokens"`

@@ -58,6 +58,7 @@ func PublishTerminalAuditIssues(checks []Result, coverage *Coverage, docs []Docu
 	issues = guardObjectIssues(issues, docs, true)
 	issues = suppressCheckedPendingIssues(issues, coverage)
 	issues = settlePublicationIssues(issues, coverage, owners)
+	issues = suppressUnlocatedCoverage(coverage, issues, docs, owners)
 	word, pdf := newWordEvidenceIndex(docs), newPDFEvidenceIndex(docs)
 	for i, issue := range issues {
 		original := issue.Evidence

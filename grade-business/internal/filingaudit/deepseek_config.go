@@ -16,38 +16,41 @@ import (
 
 // DeepSeekConfig 承载可调整的 DeepSeek 预审参数，不含凭据。
 type DeepSeekConfig struct {
-	SupportsSeed                      bool           `json:"supports_seed,omitempty"`
-	BaseURL                           string         `json:"-"`
-	VisionModel                       string         `json:"-"`
-	Model                             string         `json:"model"`
-	ReasoningEffort                   string         `json:"reasoning_effort"`
-	DocumentReasoningEffort           string         `json:"document_reasoning_effort"`
-	SummaryReasoningEffort            string         `json:"summary_reasoning_effort,omitempty"`
-	IncludeImages                     bool           `json:"include_images"` // 历史配置兼容，视觉只读取明确批准的区域。
-	VisionRegions                     []VisionRegion `json:"vision_regions,omitempty"`
-	TimeoutSeconds                    int            `json:"timeout_seconds"`
-	SummaryTimeoutSeconds             int            `json:"summary_timeout_seconds,omitempty"`
-	MaxTokens                         int            `json:"max_tokens"`
-	ReportMaxTokens                   int            `json:"report_max_tokens,omitempty"`
-	SummaryMaxTokens                  int            `json:"summary_max_tokens,omitempty"`
-	RetryMaxTokens                    int            `json:"retry_max_tokens,omitempty"`
-	MaxBatchModelCalls                int64          `json:"max_batch_model_calls,omitempty"`
-	MaxBatchTokens                    int64          `json:"max_batch_tokens,omitempty"`
-	ReuseVerifiedGradeEvidence        bool           `json:"reuse_verified_grade_evidence,omitempty"`
-	ReuseExactWindowWork              bool           `json:"reuse_exact_window_work,omitempty"`
-	RequireGradeObligationReceipts    bool           `json:"require_grade_obligation_receipts,omitempty"`
-	TrialWindowOutputBudget           bool           `json:"trial_window_output_budget,omitempty"`
-	TrialWindowRelationships          bool           `json:"trial_window_relationships,omitempty"`
-	OptimizeTerminalSummary           bool           `json:"optimize_terminal_summary,omitempty"`
-	TerminalCodeMerge                 bool           `json:"terminal_code_merge,omitempty"`
-	SemanticSectionBundles            bool           `json:"semantic_section_bundles,omitempty"`
-	PruneLocalRules                   bool           `json:"prune_local_rules,omitempty"`
-	ObjectScopedSources               bool           `json:"object_scoped_sources,omitempty"`
-	ObserveSourceReads                bool           `json:"observe_source_reads,omitempty"`
-	SemanticQuality                   bool           `json:"semantic_quality,omitempty"`
-	RequireTerminalObligationReceipts bool           `json:"require_terminal_obligation_receipts,omitempty"`
-	GlobalModelConcurrency            int            `json:"global_model_concurrency,omitempty"`
-	CaseModelConcurrency              int            `json:"case_model_concurrency,omitempty"`
+	SupportsSeed                      bool                `json:"supports_seed,omitempty"`
+	BaseURL                           string              `json:"-"`
+	VisionModel                       string              `json:"vision_model,omitempty"`
+	Model                             string              `json:"model"`
+	ReasoningEffort                   string              `json:"reasoning_effort"`
+	DocumentReasoningEffort           string              `json:"document_reasoning_effort"`
+	SummaryReasoningEffort            string              `json:"summary_reasoning_effort,omitempty"`
+	IncludeImages                     bool                `json:"include_images"` // 历史配置兼容，视觉只读取明确批准的区域。
+	VisionRegions                     []VisionRegion      `json:"vision_regions,omitempty"`
+	TimeoutSeconds                    int                 `json:"timeout_seconds"`
+	SummaryTimeoutSeconds             int                 `json:"summary_timeout_seconds,omitempty"`
+	MaxTokens                         int                 `json:"max_tokens"`
+	ReportMaxTokens                   int                 `json:"report_max_tokens,omitempty"`
+	SummaryMaxTokens                  int                 `json:"summary_max_tokens,omitempty"`
+	RetryMaxTokens                    int                 `json:"retry_max_tokens,omitempty"`
+	MaxBatchModelCalls                int64               `json:"max_batch_model_calls,omitempty"`
+	MaxBatchTokens                    int64               `json:"max_batch_tokens,omitempty"`
+	ReuseVerifiedGradeEvidence        bool                `json:"reuse_verified_grade_evidence,omitempty"`
+	ReuseExactWindowWork              bool                `json:"reuse_exact_window_work,omitempty"`
+	RequireGradeObligationReceipts    bool                `json:"require_grade_obligation_receipts,omitempty"`
+	TrialWindowOutputBudget           bool                `json:"trial_window_output_budget,omitempty"`
+	TrialWindowRelationships          bool                `json:"trial_window_relationships,omitempty"`
+	OptimizeTerminalSummary           bool                `json:"optimize_terminal_summary,omitempty"`
+	TerminalCodeMerge                 bool                `json:"terminal_code_merge,omitempty"`
+	SemanticSectionBundles            bool                `json:"semantic_section_bundles,omitempty"`
+	SemanticRequest                   DeepSeekStageConfig `json:"semantic_request,omitzero"`
+	QualityRequest                    DeepSeekStageConfig `json:"quality_request,omitzero"`
+	PruneLocalRules                   bool                `json:"prune_local_rules,omitempty"`
+	EnableMathPrefilter               bool                `json:"enable_math_prefilter,omitempty"`
+	ObjectScopedSources               bool                `json:"object_scoped_sources,omitempty"`
+	ObserveSourceReads                bool                `json:"observe_source_reads,omitempty"`
+	SemanticQuality                   bool                `json:"semantic_quality,omitempty"`
+	RequireTerminalObligationReceipts bool                `json:"require_terminal_obligation_receipts,omitempty"`
+	GlobalModelConcurrency            int                 `json:"global_model_concurrency,omitempty"`
+	CaseModelConcurrency              int                 `json:"case_model_concurrency,omitempty"`
 	// caseConcurrencyExplicit 记录部署方是否显式给出单案并发，供生产默认值判断。
 	caseConcurrencyExplicit      bool
 	IndependentReviewConcurrency int  `json:"independent_review_concurrency,omitempty"`
@@ -58,6 +61,15 @@ type DeepSeekConfig struct {
 	semanticBundlesExplicit      bool
 }
 
+// DeepSeekStageConfig 保存阶段的模型思考模式和包含推理内容的输出总额度。
+type DeepSeekStageConfig struct {
+	Thinking        string `json:"thinking,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	MaxTokens       int    `json:"max_tokens,omitempty"`
+}
+
+const stageMinOutputTokens = 4096
+
 type deepSeekFile struct {
 	DeepSeekConfig
 	APIKey              string `json:"api_key"`
@@ -65,6 +77,9 @@ type deepSeekFile struct {
 }
 
 const LocalDeepSeekConfig = "./config/filing-audit.deepseek.local.json"
+
+// DefaultCaseModelConcurrency 是生产装配未显式配置单案并发时的默认值。
+const DefaultCaseModelConcurrency = 4
 
 // LoadDeepSeek 读取指定配置并用运行时凭据构造客户端。
 // 参数 path 为可选配置文件位置，key 为进程环境中的 DeepSeek API 密钥，
@@ -111,7 +126,9 @@ func LoadDeepSeek(path, key string) (*DeepSeek, error) {
 		return nil, err
 	}
 	config.BaseURL = endpoint
-	config.VisionModel = strings.TrimSpace(os.Getenv("DEEPSEEK_VISION_MODEL"))
+	if vision := strings.TrimSpace(os.Getenv("DEEPSEEK_VISION_MODEL")); vision != "" {
+		config.VisionModel = vision
+	}
 	if strings.ContainsAny(config.VisionModel, "\r\n\x00") {
 		return nil, errors.New("DEEPSEEK_VISION_MODEL 包含非法字符")
 	}
@@ -162,6 +179,7 @@ func defaultDeepSeekConfig() DeepSeekConfig {
 	return DeepSeekConfig{
 		Model: "deepseek-flash", ReasoningEffort: "high", DocumentReasoningEffort: "high",
 		TimeoutSeconds: 180, MaxTokens: 16384, GlobalModelConcurrency: 6,
+		IncludeImages: true, EnableMathPrefilter: true,
 	}
 }
 
@@ -186,6 +204,7 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 		MaxTokens              *int  `json:"max_tokens"`
 		CaseModelConcurrency   *int  `json:"case_model_concurrency"`
 		SemanticSectionBundles *bool `json:"semantic_section_bundles"`
+		EnableMathPrefilter    *bool `json:"enable_math_prefilter"`
 	}
 	// 严格解析已完成。独立识别字段是否显式给出，保留相同数值时的部署语义。
 	if err := json.Unmarshal(data, &output); err != nil {
@@ -194,6 +213,9 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	config.maxTokensExplicit = output.MaxTokens != nil
 	config.caseConcurrencyExplicit = output.CaseModelConcurrency != nil
 	config.semanticBundlesExplicit = output.SemanticSectionBundles != nil
+	if output.EnableMathPrefilter != nil {
+		config.EnableMathPrefilter = *output.EnableMathPrefilter
+	}
 	if err := validateVisionRegions(config.VisionRegions); err != nil {
 		return config, err
 	}
@@ -222,6 +244,14 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 			return config, errors.New("DeepSeek 分阶段输出上限须为 2048–393216")
 		}
 	}
+	for _, stage := range []struct {
+		name  string
+		value *DeepSeekStageConfig
+	}{{"semantic_request", &config.SemanticRequest}, {"quality_request", &config.QualityRequest}} {
+		if err := stage.value.validate(); err != nil {
+			return config, errors.New("DeepSeek " + stage.name + ": " + err.Error())
+		}
+	}
 	if config.MaxBatchModelCalls < 0 || config.MaxBatchTokens < 0 {
 		return config, errors.New("DeepSeek 整案请求次数和 token 上限不能为负数")
 	}
@@ -244,6 +274,29 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 		config.CaseModelConcurrency, config.caseConcurrencyExplicit = *limit, true
 	}
 	return config, nil
+}
+
+// validate 用途 归一化并校验单阶段的 OpenAI 兼容请求选项。
+// 参数 无。
+// 返回值 非法档位、矛盾设定或不满足阶段预算的配置错误。
+func (stage *DeepSeekStageConfig) validate() error {
+	stage.Thinking = strings.ToLower(strings.TrimSpace(stage.Thinking))
+	stage.ReasoningEffort = strings.ToLower(strings.TrimSpace(stage.ReasoningEffort))
+	if stage.Thinking != "" && stage.Thinking != "enabled" && stage.Thinking != "disabled" {
+		return errors.New("thinking 只接受 enabled 或 disabled")
+	}
+	if stage.ReasoningEffort != "" && stage.ReasoningEffort != "medium" &&
+		!validReasoningEffort(stage.ReasoningEffort) {
+		return errors.New("reasoning_effort 只接受 none、low、medium、high 或 max")
+	}
+	if stage.Thinking == "enabled" && stage.ReasoningEffort == "none" ||
+		stage.Thinking == "disabled" && stage.ReasoningEffort != "" && stage.ReasoningEffort != "none" {
+		return errors.New("thinking 与 reasoning_effort 冲突")
+	}
+	if stage.MaxTokens != 0 && (stage.MaxTokens < stageMinOutputTokens || stage.MaxTokens > 393216) {
+		return errors.New("max_tokens 须为 4096–393216，省略时使用阶段默认值")
+	}
+	return nil
 }
 
 // independentReviewLimit 用途 读取单批独立审核可并行执行的模型请求数。
@@ -298,15 +351,23 @@ func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	config.GlobalModelConcurrency = 0
 	config.CaseModelConcurrency = 0
 	config.IndependentReviewConcurrency = 0
+	config.EnableMathPrefilter = false
 	// 引文回查仅标注终审输出，保留旧批次及模型检查点的档案指纹。
 	config.LocateEvidence = false
 	prompts := reviewPromptMaterial() + "\x00" + checkpointProtocol
 	if config.SemanticSectionBundles {
-		prompts += "\x00" + semanticBundlePrompt
+		prompts += "\x00" + semanticBundlePrompt + "\x00" + semanticDefaultReasoningEffort
 		if d.productionSemantic {
 			prompts += "\x00" + semanticCompactPrompt + "\x00" + string(embeddedAuditMatrix) + "\x00" +
 				d.config.BaseURL + "\x00" + d.config.VisionModel
 		}
+	}
+	if d.TargetVisionEnabled() {
+		// 目标图提示词参与指纹，旧版视觉缺口不能覆盖新契约的核验结果。
+		prompts += "\x00" + topologyVisionInstructions
+	}
+	if config.SemanticQuality {
+		prompts += "\x00" + qualityWindowPrompt + "\x00" + qualityDefaultReasoningEffort
 	}
 	raw, _ := json.Marshal(reviewProfileInput{Config: config, Rules: rules, Prompts: prompts})
 	if d.imageTextVersion != "" {
@@ -318,6 +379,9 @@ func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	digest := sha256.Sum256(raw)
 	return "deepseek-" + hex.EncodeToString(digest[:])
 }
+
+// MathPrefilterEnabled 用途 返回数学前置总开关，供预审服务在模型调用前接线。
+func (d *DeepSeek) MathPrefilterEnabled() bool { return d != nil && d.config.EnableMathPrefilter }
 
 // EvidenceLocationEnabled 用途 报告当前预审是否显式开启终审引文回查。
 // 参数 无。

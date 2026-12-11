@@ -13,6 +13,9 @@ import (
 type Image struct {
 	PDFAnchor             PDFEvidenceAnchor `json:"pdfAnchor,omitzero"`
 	PixelRedacted         bool              `json:"pixelRedacted,omitempty"`
+	Dynamic               bool              `json:"dynamic,omitempty"`
+	MaskedRegions         int               `json:"maskedRegions,omitempty"`
+	DynamicCrop           *VisionRect       `json:"dynamicCrop,omitempty"`
 	Approved              bool
 	Topology              bool   `json:",omitempty"`
 	CertificateTechnology string `json:",omitempty"`

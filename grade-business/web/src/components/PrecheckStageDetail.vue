@@ -170,7 +170,9 @@ onBeforeUnmount(() => {
   <section class="stage-detail" :aria-labelledby="titleId">
     <div class="stage-detail-heading">
       <h3 :id="titleId">{{ label }}明细</h3>
+      <!-- 暂时关闭下载节点明细
       <button v-if="detail" type="button" class="text-action" @click="downloadDetail">下载节点明细</button>
+      -->
     </div>
     <p v-if="failure" class="stage-notice" role="alert">
       {{ failure }}
@@ -194,6 +196,7 @@ onBeforeUnmount(() => {
               {{ [item.ruleId, item.field].filter(Boolean).join(' · ') }}
             </p>
             <p v-if="item.message">{{ item.message }}</p>
+            <!-- 暂时关闭下载节点逐条记录
             <div class="stage-item-actions">
               <button type="button" class="text-action" :disabled="itemDownloading === item.id"
                 @click="downloadItem(item)">
@@ -201,6 +204,7 @@ onBeforeUnmount(() => {
               </button>
               <span v-if="itemDownloadFailure" role="alert">{{ itemDownloadFailure }}</span>
             </div>
+            -->
             <p v-if="item.callIds?.length" class="stage-identifiers">
               请求编号
               <template v-for="id in item.callIds" :key="id">

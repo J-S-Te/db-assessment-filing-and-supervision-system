@@ -167,7 +167,7 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 			}
 		}()
 	}
-	if !slices.Contains([]string{"defect", "cross_defect", "pending", "compare", "checked"}, raw.Kind) {
+	if !slices.Contains([]string{"defect", "cross_defect", "pending", "compare", "checked", "advisory"}, raw.Kind) {
 		return reviewFinding{}, false
 	}
 	structuredText, structuredErr := normalizeStructuredFinding(&raw)
@@ -211,6 +211,12 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 	}
 	if rule == "classification_date" && !reportDateFindingInScope(finding.Field, index) {
 		return reviewFinding{}, false
+	}
+	if finding.Kind == "defect" && IsAdvisoryText(finding.Text) {
+		// 实际空栏（未填/未勾选）属于硬性缺失，不能因为措辞含“建议”而降级。
+		if !hasBlankEvidence(raw.Evidence) {
+			finding.Kind = "pending"
+		}
 	}
 	if finding.Code == "" {
 		finding.Code = issueCode.FindString(finding.Text)

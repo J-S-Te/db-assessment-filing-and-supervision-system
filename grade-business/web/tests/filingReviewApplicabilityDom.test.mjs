@@ -131,7 +131,7 @@ test('实际工作台优先展示缺陷和待核，折叠不适用规则但保�
   await router.isReady()
   app.mount(root)
   await setImmediate()
-  const [all] = hostFind(root, node => node.tag === 'button' && node.textContent === '全部审核项')
+  const [all] = hostFind(root, node => node.tag === 'button' && node.textContent.startsWith('全部审核项'))
   assert.ok(all)
   await all.props.onClick()
   await setImmediate()
@@ -145,6 +145,6 @@ test('实际工作台优先展示缺陷和待核，折叠不适用规则但保�
   assert.match(root.textContent, /已通过 \d+ 项/u)
   assert.ok(!root.textContent.includes('不适用项'))
 
-  assert.equal(hostFind(root, node => node.tag === 'button' && node.props.title === '下载当前范围的批注和已保存的意见').length, 0)
-
+  const [download] = hostFind(root, node => node.tag === 'button' && node.props.title === '下载当前范围的批注和已保存的意见')
+  assert.equal(download, undefined)
 })

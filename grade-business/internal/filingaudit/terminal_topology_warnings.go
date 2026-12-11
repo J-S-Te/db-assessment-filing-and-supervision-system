@@ -21,6 +21,14 @@ func settleTopologyVisualWarnings(check *Result, coverage *Coverage) {
 	if check.RuleID != "assets" {
 		return
 	}
+	// 待核卡片按原图归并，逐设备明细仍使用归并前的实际图文证据。
+	publishTopologyComparisons(check)
+	for i := range check.TopologyComparisons {
+		row := &check.TopologyComparisons[i]
+		if row.Status == "different" && row.Field != topologyAssetCountField {
+			row.Status = "pending"
+		}
+	}
 	warnings := make(map[topologyWarningKey]reviewFinding)
 	var order []topologyWarningKey
 	var discarded []string
@@ -64,7 +72,6 @@ func settleTopologyVisualWarnings(check *Result, coverage *Coverage) {
 	}) {
 		check.Status = "manual"
 	}
-	publishTopologyComparisons(check)
 }
 
 // topologyWarningOccurrence 用途 识别图像能够定位的设备名称或网络表述差异。

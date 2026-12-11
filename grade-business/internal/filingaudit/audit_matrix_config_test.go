@@ -25,3 +25,27 @@ func TestAuditMatrixLocalCheckpointUsesExistingExecutor(t *testing.T) {
 		t.Fatalf("地方子项应沿用语义执行器，实际为 %v", err)
 	}
 }
+
+// TestAuditMatrixRejectsRuleCycle 用途 验证 YAML 规则依赖环在启动解析阶段被拒绝。
+// 参数 t 为修改内置矩阵依赖的测试上下文。
+// 返回值 无。
+func TestAuditMatrixRejectsRuleCycle(t *testing.T) {
+	source := strings.Replace(string(embeddedAuditMatrix),
+		"- {id: object_number, group: identity, terminal: semantic, blocking: true}",
+		"- {id: object_number, group: identity, terminal: semantic, blocking: true, depends_on: [system_information]}", 1)
+	if _, err := parseAuditMatrix([]byte(source)); err == nil || !strings.Contains(err.Error(), "环") {
+		t.Fatalf("规则环必须在启动时拒绝，实际为 %v", err)
+	}
+}
+
+// TestAuditMatrixRejectsUnknownRuleDependency 用途 验证不存在的前置规则 ID 不会被静默忽略。
+// 参数 t 为修改内置矩阵依赖的测试上下文。
+// 返回值 无。
+func TestAuditMatrixRejectsUnknownRuleDependency(t *testing.T) {
+	source := strings.Replace(string(embeddedAuditMatrix),
+		"- {id: object_number, group: identity, terminal: semantic, blocking: true}",
+		"- {id: object_number, group: identity, terminal: semantic, blocking: true, depends_on: [missing_rule]}", 1)
+	if _, err := parseAuditMatrix([]byte(source)); err == nil || !strings.Contains(err.Error(), "不存在") {
+		t.Fatalf("未知前置规则必须在启动时拒绝，实际为 %v", err)
+	}
+}

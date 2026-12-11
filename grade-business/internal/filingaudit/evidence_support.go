@@ -255,7 +255,7 @@ func typedComparisonEvidence(kind, expected, actual string, refs []Evidence) boo
 }
 
 var causalSubjectText = regexp.MustCompile(`国家安全|社会秩序|公共利益|合法权益|公民|法人|其他组织`)
-var causalDegreeText = regexp.MustCompile(`(?:(?:特别)?严重|一般|轻微|重大)(?:的)?(?:损害|影响|后果)`)
+var causalDegreeText = regexp.MustCompile(`((?:特别)?严重|一般|轻微|重大)(?:的)?(?:损害|影响|后果)`)
 
 type causalEvidenceSlots struct {
 	Subject     aiCitation `json:"subject"`
@@ -302,6 +302,34 @@ func causalEvidenceFor(spec checkpointRegistration, job semanticJob, item aiItem
 		roles[0], roles[2] = roles[2], roles[0]
 	}
 	return roles, causalSubjectText.MatchString(roles[0].Quote) && concreteCausalQuote(roles[2].Quote)
+}
+
+// recoverLocalCausalReceipt 用途 用 Go 原文查验兼容错误形状的因果槽，不采用模型重述的事实。
+// 参数 spec、job、citations、index 为检查点、同对象材料、模型引文及本包真实来源。
+// 返回值 所有来引均合法且原件可独立证明三要素时，返回真实原文及坐标。
+func recoverLocalCausalReceipt(spec checkpointRegistration, job semanticJob, citations []aiCitation,
+	index map[string]preparedSource,
+) []Evidence {
+	var cited []Evidence
+	for _, citation := range citations {
+		ref, ok := semanticManualEvidence(spec, job, citation, index)
+		if !ok || ref.AttachmentID == "" || len(cited) != 0 && ref.materialKey() != cited[0].materialKey() {
+			return nil
+		}
+		cited = append(cited, ref)
+	}
+	for _, doc := range job.docs {
+		if doc.Kind != report || doc.materialKey() != cited[0].materialKey() {
+			continue
+		}
+		refs := localCausalEvidence(doc, spec)
+		if slices.ContainsFunc(refs, func(ref Evidence) bool {
+			return slices.ContainsFunc(cited, func(cite Evidence) bool { return sameCausalLocation(ref, cite) })
+		}) {
+			return refs
+		}
+	}
+	return nil
 }
 
 // concreteCausalQuote 用途 核对模型所引后果是否包含实际受损业务或服务表现。
@@ -379,16 +407,21 @@ func localCausalEvidence(doc Document, spec checkpointRegistration) []Evidence {
 			continue
 		}
 		if sections[i] == parent {
-			for _, next := range causalDegreeText.FindAllString(line.Text, -1) {
-				if degree != "" && comparable(degree) != comparable(next) {
+			for _, next := range causalDegreeText.FindAllStringSubmatch(line.Text, -1) {
+				if degree != "" && degree != next[1] {
 					return nil
 				}
-				degree, refs[1] = next, causalLineQuote(doc, line, next)
+				degree, refs[1] = next[1], causalLineQuote(doc, line, next[0])
 			}
 		}
-		if subject := causalReportedSubject.FindString(line.Text); refs[0].Location == "" &&
-			causalSubjectText.MatchString(subject) {
-			refs[0] = causalLineQuote(doc, line, subject)
+		if refs[0].Location == "" {
+			subject := causalReportedSubject.FindString(line.Text)
+			if excluded := protectionNegatedClaim.FindStringIndex(subject); excluded != nil {
+				subject = strings.TrimSpace(subject[:excluded[0]])
+			}
+			if causalSubjectText.MatchString(subject) {
+				refs[0] = causalLineQuote(doc, line, subject)
+			}
 		}
 		if effect := localCausalEffect(line.Text, matrixAgrees); refs[2].Location == "" && effect != "" {
 			refs[2] = causalLineQuote(doc, line, effect)

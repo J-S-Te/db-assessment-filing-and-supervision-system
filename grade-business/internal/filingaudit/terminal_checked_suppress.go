@@ -37,7 +37,8 @@ func suppressCheckedPendingIssues(issues []Issue, coverage *Coverage) []Issue {
 		return issues
 	}
 	return slices.DeleteFunc(issues, func(issue Issue) bool {
-		if issue.Status != "pending" || issue.Source == "human" {
+		// 明确缺陷和人工意见永远不能被“已检查”兜底回执吞掉。
+		if issue.Status != "pending" || issue.Source == "human" || issue.Kind == "defect" {
 			return false
 		}
 		topic := pendingIssueTopic(issue)
@@ -71,6 +72,8 @@ func checkedSubcheckTopic(subcheck AuditSubcheck) string {
 		return "form_dates"
 	case strings.Contains(title, "定级对象名称"):
 		return "object_name"
+	case strings.Contains(title, "表五") && (strings.Contains(title, "不适用") || strings.Contains(title, "适用性")):
+		return "table5_applicability"
 	}
 	return ""
 }
@@ -89,6 +92,8 @@ func pendingIssueTopic(issue Issue) string {
 		return "form_dates"
 	case objectNamePendingPattern.MatchString(message):
 		return "object_name"
+	case strings.Contains(message, "表五") && strings.Contains(message, "不适用"):
+		return "table5_applicability"
 	}
 	return ""
 }

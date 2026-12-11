@@ -35,6 +35,7 @@ func TestModelUsageSummarySeparatesUnknownTokens(t *testing.T) {
 	run.recordUsage(t.Context(), filingaudit.Usage{
 		Stage: filingaudit.ComparingMaterials, Reported: true, CacheReported: true, DurationMS: 150,
 		PromptTokens: 20, CompletionTokens: 10, ReasoningTokens: 4, CacheHitTokens: 6, CacheMissTokens: 14,
+		PrunedRulesCount: 2, SavedTokensEst: 120,
 		Trace: &filingaudit.ModelCallTrace{TextInputBytes: &fullText, EvidenceSourceCount: &fullSources,
 			ReasoningReported: true},
 	})
@@ -53,7 +54,7 @@ func TestModelUsageSummarySeparatesUnknownTokens(t *testing.T) {
 		Stage: "all", Calls: 3, UsageUnknownCalls: 1, ReasoningUnknownCalls: 2, CacheUnknownCalls: 2,
 		InputTokens: 50, CompletionTokens: 32, OutputTokens: 6, ReasoningTokens: 4, CacheHitTokens: 6, CacheMissTokens: 14,
 		TextInputBytes: 310, TextMeasuredCalls: 2, EvidenceSources: 2, EvidenceMeasuredCalls: 2,
-		RequestDurationMS: 210,
+		RequestDurationMS: 210, PrunedRulesCount: 2, SavedTokensEst: 120,
 	}
 	if totals[0] != all || totals[1].Stage != filingaudit.ComparingMaterials ||
 		totals[1].Calls != 2 || totals[1].OutputTokens != 6 || totals[1].ReasoningTokens != 4 ||

@@ -108,8 +108,22 @@ test('实际工作台组件按 CSV 渲染四类待核和缺陷，隐藏无事项
     },
     remove(node) { node.parent?.children.splice(node.parent.children.indexOf(node), 1) },
   })
+  const topologyComparisons = [
+    { subject: '访问网关', field: 'topology_asset_identity', status: 'matched', message: '名称一致', evidence: [
+      { attachmentId: form.id, fileName: form.fileName, kind: 'image',
+        location: '第 11 段 · 内嵌图像 image1.png', quote: '原图 访问网关' },
+      { attachmentId: form.id, fileName: form.fileName, location: '第 10 段', quote: 'R02 安全区部署访问网关' },
+    ] },
+    { subject: '协议转换器', field: 'topology_asset_identity', status: 'pending', message: '正文待核', evidence: [
+      { attachmentId: form.id, fileName: form.fileName, kind: 'image',
+        location: '第 11 段 · 内嵌图像 image1.png', quote: '原图 协议转换器' },
+    ] },
+  ]
   const props = { path: '/filings/synthetic', revision: '1', filingTitle: '合成备案', attachments: [form],
-    coverage, checks: [{ ruleId: 'responsible_person', status: 'manual', message: '' }], jobId: 'job' }
+    coverage, checks: [
+      { ruleId: 'responsible_person', status: 'manual', message: '' },
+      { ruleId: 'assets', status: 'manual', message: '', topologyComparisons },
+    ], jobId: 'job' }
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/', component: { render: () => h(Review, props) } },
   ] })
@@ -123,7 +137,7 @@ test('实际工作台组件按 CSV 渲染四类待核和缺陷，隐藏无事项
   await router.isReady()
   app.mount(root)
   await setImmediate()
-  const [all] = hostFind(root, node => node.tag === 'button' && node.textContent === '全部审核项')
+  const [all] = hostFind(root, node => node.tag === 'button' && node.textContent.startsWith('全部审核项'))
   assert.ok(all)
   await all.props.onClick()
   await setImmediate()
@@ -135,6 +149,12 @@ test('实际工作台组件按 CSV 渲染四类待核和缺陷，隐藏无事项
   }
   assert.match(root.textContent, /显示 \d+ 项结论/u)
   assert.match(root.textContent, /已通过 \d+ 项/u)
-  assert.equal(hostFind(root, node => node.tag === 'button' && node.props.title === '下载当前范围的批注和已保存的意见').length, 0)
-
+  const [inventory] = hostFind(root, node => node.tag === 'table' && node.props['aria-label'] === '拓扑资产与报告 R02 对照')
+  assert.ok(inventory, '统一结论面板应展示后端已发布的拓扑资产明细')
+  const [gateway] = hostFind(inventory, node => node.tag === 'tr' && node.textContent.includes('名称一致'))
+  const [adapter] = hostFind(inventory, node => node.tag === 'tr' && node.textContent.includes('协议转换器'))
+  assert.match(gateway.textContent, /原图 访问网关.*R02 安全区部署访问网关/u)
+  assert.match(adapter.textContent, /原图 协议转换器.*暂无对应引文/u)
+  const [download] = hostFind(root, node => node.tag === 'button' && node.props.title === '下载当前范围的批注和已保存的意见')
+  assert.equal(download, undefined)
 })

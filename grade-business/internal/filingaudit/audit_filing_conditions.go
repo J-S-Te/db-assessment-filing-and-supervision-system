@@ -40,7 +40,42 @@ func findFilingConditionCell(table filingSubcheckRows, labels ...string) (cell f
 			cell, found = filingConditionCell{entry, row.Cells[i+1]}, true
 		}
 	}
-	return cell, found
+	if found {
+		return cell, true
+	}
+	// 旧版转档或合并单元格可能把多个标签和值放在同一格。
+	return mergedFilingConditionCell(table, labels)
+}
+
+var mergedConditionLabels = []string{"源站ip地址范围", "源站ip范围", "域名", "源站域名", "主要协议端口",
+	"主要协议及端口", "协议及端口", "主要协议／端口", "主要协议/端口", "网络性质", "地理服务范围", "是否分系统",
+	"是否为分系统", "上级系统名称", "上级系统所属单位"}
+
+// mergedFilingConditionCell 用途 从合并单元格按标签切出当前条件字段的实际值。
+// 参数 table、labels 为表格和当前字段候选标签。
+// 返回值 保留原单元格物理位置的合成值格；不把整格文字误当作单一字段。
+func mergedFilingConditionCell(table filingSubcheckRows, labels []string) (filingConditionCell, bool) {
+	for _, row := range table.rows {
+		for _, entry := range row.Cells {
+			raw, lower := entry.Text, strings.ToLower(entry.Text)
+			for _, label := range labels {
+				index := strings.Index(lower, strings.ToLower(label))
+				if index < 0 {
+					continue
+				}
+				tail := raw[index+len(label):]
+				for _, boundary := range mergedConditionLabels {
+					if next := strings.Index(strings.ToLower(tail), strings.ToLower(boundary)); next >= 0 {
+						tail = tail[:next]
+					}
+				}
+				value := entry
+				value.Text = strings.Trim(tail, " ：:，,；;、\t\r\n")
+				return filingConditionCell{entry, value}, true
+			}
+		}
+	}
+	return filingConditionCell{}, false
 }
 
 // filingSelectionHeading 用途 规范化表内栏名以识别原模板的多选说明。
@@ -147,18 +182,21 @@ func checkConditionalFilingPresence(doc Document, table filingSubcheckRows, rule
 	return filingConditionReceipt(doc, table, rule, spec, cell, outcome)
 }
 
-// planNetworkFilingConditions 用途 核对表二的实际网络选型与分系统的条件必填字段。
+// planNetworkFilingConditions 用途 核对表二部署范围、实际网络选型与分系统条件。
 // 参数 doc、table 为原件和当前一张表二。
-// 返回值 只对已经触发的分支登记条件核验。
+// 返回值 当前表已证实的部署范围矛盾及触发的分支核验。
 func planNetworkFilingConditions(doc Document, table filingSubcheckRows) []AuditSubcheck {
 	checks := planFilingServiceQuantities(doc, table)
+	if conflict, found := filingNetworkScopeConflict(doc, table); found {
+		checks = append(checks, conflict)
+	}
 	if cell, found := findFilingConditionCell(table, "网络性质"); found &&
 		selectedFilingConditionOption(cell.value.Text, "互联网") != "" {
 		ref := filingCellEvidence(doc, cell.value)
 		for _, spec := range []filingConditionField{
 			{"internet_source_ip", "表二互联网源站 IP 范围", []string{"源站ip地址范围", "源站ip范围"}},
 			{"internet_domain", "表二互联网域名", []string{"域名", "源站域名"}},
-			{"internet_protocol_port", "表二互联网主要协议和端口", []string{"主要协议端口", "协议及端口", "主要协议及端口"}},
+			{"internet_protocol_port", "表二互联网主要协议和端口", []string{"主要协议端口", "主要协议/端口", "主要协议／端口", "主要协议、端口", "协议及端口", "主要协议及端口"}},
 		} {
 			checks = append(checks, checkConditionalFilingPresence(doc, table, "assets", spec, ref))
 		}

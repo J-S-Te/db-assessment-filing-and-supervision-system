@@ -44,7 +44,13 @@ func dateComparisonObject(formDoc, reportDoc Document) string {
 		}
 		if len(first) == 1 && len(second) == 1 {
 			if first[0] != second[0] {
-				return ""
+				// 单对象批次的跨地名排版差异由 semanticPairedReport 绑定；
+				// 名称差异只作为 system_information 缺陷，不阻断日期等跨材料核对。
+				if field.id != "system" || !semanticUnitsCompatible(formDoc, reportDoc) ||
+					internalNameQualifier(second[0]) ||
+					ObjectNameSimilarity(first[0], second[0]) < 0.65 {
+					return ""
+				}
 			}
 			if matched == "" {
 				matched = first[0]

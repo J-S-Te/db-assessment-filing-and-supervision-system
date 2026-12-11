@@ -124,6 +124,9 @@ type wordLocation struct {
 	Table         int               `json:"table,omitempty"`
 	Row           int               `json:"row,omitempty"`
 	Column        int               `json:"column,omitempty"`
+	TableIndex    int               `json:"tableIndex,omitempty"`
+	RawRow        int               `json:"rawRow,omitempty"`
+	RawCol        int               `json:"rawCol,omitempty"`
 	ColumnSpan    int               `json:"columnSpan,omitempty"`
 	VerticalMerge string            `json:"verticalMerge,omitempty"`
 	Fill          string            `json:"fill,omitempty"`
@@ -145,8 +148,9 @@ func attachWordStructure(lines []Line, tables []wordtext.Table, paragraphs map[i
 			headings[level] = findingText(lines[i].Text, 80)
 			section = headingPath(headings)
 		}
-		if section != "" || len(paragraph.Symbols) > 0 {
-			loc := &wordLocation{Section: section}
+		raw := paragraph.CellPosition
+		if section != "" || len(paragraph.Symbols) > 0 || raw.Table > 0 {
+			loc := &wordLocation{Section: section, TableIndex: raw.Table, RawRow: raw.Row, RawCol: raw.Column}
 			for _, symbol := range paragraph.Symbols {
 				loc.Symbols = append(loc.Symbols, wordtext.Symbol{
 					Font: maskPersonalData(symbol.Font), Code: maskPersonalData(symbol.Code),
@@ -160,6 +164,11 @@ func attachWordStructure(lines []Line, tables []wordtext.Table, paragraphs map[i
 			column := 1
 			for _, cell := range row {
 				attachTableCell(lines, cell, i+1, j+1, column)
+				if len(table.RepeatedHeaders) > 0 && table.RepeatedHeaders[j] {
+					for paragraph := cell.FirstParagraph; paragraph < min(cell.End, len(lines)); paragraph++ {
+						lines[paragraph].Text = ""
+					}
+				}
 				column += max(cell.ColumnSpan, 1)
 			}
 		}

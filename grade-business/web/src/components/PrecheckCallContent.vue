@@ -59,7 +59,9 @@ onBeforeUnmount(() => controller.abort())
     <template v-else>
       <div class="call-content-heading">
         <h5>调用正文</h5>
+        <!-- 暂时关闭下载调用正文
         <button type="button" class="text-action" @click="downloadContent">下载调用正文</button>
+        -->
       </div>
       <h5>发给 AI 的脱敏文本</h5>
       <div v-for="(message, index) in detail.content.request" :key="index">

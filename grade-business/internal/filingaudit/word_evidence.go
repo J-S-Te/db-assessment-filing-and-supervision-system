@@ -9,7 +9,12 @@ import (
 
 var originalWordParagraph = regexp.MustCompile(`^第\s*([1-9][0-9]*)\s*段$`)
 
-type wordEvidenceIndex map[materialKey]map[string]WordEvidenceAnchor
+type wordEvidenceIndex map[materialKey]map[string]wordEvidenceLocation
+
+type wordEvidenceLocation struct {
+	WordEvidenceAnchor
+	text string
+}
 
 // newWordEvidenceIndex 用途 为本批实际读取的 Word 原件登记段落及表格坐标。
 // 参数 docs 为原件快照，附件、归档成员和合订范围共同确定同一来源。
@@ -21,10 +26,10 @@ func newWordEvidenceIndex(docs []Document) wordEvidenceIndex {
 		if doc.AttachmentID == "" || !(strings.HasSuffix(name, ".docx") || strings.HasSuffix(name, ".doc")) {
 			continue
 		}
-		locations := make(map[string]WordEvidenceAnchor, len(doc.Lines))
+		locations := make(map[string]wordEvidenceLocation, len(doc.Lines))
 		for _, line := range doc.Lines {
-			if anchor := originalWordAnchor(line); anchor.Paragraph > 0 {
-				locations[line.Location] = anchor
+			if anchor := displayWordAnchor(line); anchor.Paragraph > 0 {
+				locations[line.Location] = wordEvidenceLocation{anchor, line.Text}
 			}
 		}
 		index[doc.materialKey()] = locations
@@ -51,6 +56,17 @@ func originalWordAnchor(line Line) WordEvidenceAnchor {
 	return anchor
 }
 
+// displayWordAnchor 用途 在发布用的 Word 逻辑位置上附加原始 DOM 格位。
+// 参数 line 为带原文段号和未展开 Word 结构的来源。
+// 返回值 新旧定位兼容的公开锚点。
+func displayWordAnchor(line Line) WordEvidenceAnchor {
+	anchor := originalWordAnchor(line)
+	if cell := line.Structure; anchor.Paragraph > 0 && cell != nil {
+		anchor.TableIndex, anchor.RawRow, anchor.RawCol = cell.TableIndex, cell.RawRow, cell.RawCol
+	}
+	return anchor
+}
+
 // anchor 用途 为发布的真实依据绑定结构坐标，保留原定位和裁切摘要。
 // 参数 refs 为已经过原件核验的公开依据。
 // 返回值 带有可核对坐标的引文副本，历史定位保持可用。
@@ -61,8 +77,12 @@ func (index wordEvidenceIndex) anchor(refs []Evidence) []Evidence {
 		if ref.Kind == "image" || ref.Kind == "image_location" {
 			location, _, _ = strings.Cut(location, " · ")
 		}
-		if anchor := index[ref.materialKey()][location]; anchor.Paragraph != 0 {
-			anchored[i].WordAnchor = anchor
+		line := index[ref.materialKey()][location]
+		if coordinate := line.WordEvidenceAnchor; coordinate.Paragraph != 0 {
+			anchored[i].WordAnchor = coordinate
+			if ref.HighlightSnippet == "" && ref.VerificationStatus != evidenceUnverifiable {
+				anchored[i].HighlightSnippet = wordHighlightSnippet(ref, []string{line.text})
+			}
 		}
 	}
 	return anchored
@@ -121,7 +141,8 @@ func (index pdfEvidenceIndex) anchor(refs []Evidence) []Evidence {
 // 返回值 无。模型请求、续审检查点和人工使用的问题身份不依赖展示坐标。
 func AttachWordEvidenceAnchors(docs []Document, checks []Result, coverage *Coverage, issues []Issue) {
 	word, pdf := newWordEvidenceIndex(docs), newPDFEvidenceIndex(docs)
-	anchor := func(refs []Evidence) []Evidence { return pdf.anchor(word.anchor(refs)) }
+	roles := newEvidenceMaterialKinds(docs)
+	anchor := func(refs []Evidence) []Evidence { return roles.markBilateral(pdf.anchor(word.anchor(refs))) }
 	AttachIssueReviewLocations(docs, issues, nil)
 	for i := range checks {
 		check := &checks[i]

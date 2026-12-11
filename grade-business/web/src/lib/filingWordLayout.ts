@@ -1,13 +1,15 @@
 import type { Options } from 'docx-preview'
 import { containsWordQuote, wordCitationPictureIndex, wordLayoutParagraphIndex } from './filingReviewEvidence.ts'
-import type { FilingTextDocument } from './filingReviewEvidence.ts'
+import type { FilingTextDocument, WordCell } from './filingReviewEvidence.ts'
 
 export type WordLayoutCitation = {
   document?: FilingTextDocument
   paragraph: number
   quote?: string
   pictureName?: string
-  wordCell?: { table: number; row: number; column: number }
+  wordCell?: WordCell
+  rawWordCell?: WordCell
+  highlightSnippet?: string
 }
 
 const symbolAttribute = 'data-word-layout-symbol'
@@ -101,9 +103,18 @@ export function wordLayoutGridCell<T extends { colSpan: number; rowSpan: number 
 export function markWordLayoutAnchors(page: HTMLElement, prefix: string) {
   if (/^filing_review_[a-f0-9]{16}_$/.test(prefix)) {
     for (const marker of page.querySelectorAll<HTMLElement>(`[id^="${prefix}"]`)) {
-      const paragraph = marker.closest('p')
-      const number = marker.id.slice(prefix.length)
-      if (paragraph && /^[1-9]\d*$/u.test(number)) paragraph.dataset.paragraphIndex = number
+      const name = marker.id.slice(prefix.length)
+      if (/^[1-9]\d*$/u.test(name)) {
+        const paragraph = marker.closest('p')
+        if (paragraph) paragraph.dataset.paragraphIndex = name
+      }
+      const coordinates = /^cell_([1-9]\d*)_([1-9]\d*)_([1-9]\d*)$/u.exec(name)
+      const cell = coordinates && marker.closest<HTMLElement>('td,th')
+      if (cell) {
+        cell.dataset.rawTable = coordinates[1]
+        cell.dataset.rawRow = coordinates[2]
+        cell.dataset.rawColumn = coordinates[3]
+      }
     }
   }
   const tables = page.querySelectorAll<HTMLTableElement>('section.docx > article > table')
@@ -126,11 +137,23 @@ export function markWordLayoutAnchors(page: HTMLElement, prefix: string) {
  * 返回值 已加红框的段落、单元格或图片。缺少可辨认的出处时为空。
  */
 export function revealWordLayoutCitation(content: Document, citation?: WordLayoutCitation, convertedLegacy = false) {
-  content.querySelector('[data-word-layout-citation]')?.removeAttribute('data-word-layout-citation')
+  const previous = content.querySelector('[data-word-layout-citation]')
+  previous?.removeAttribute('data-word-layout-citation')
+  previous?.removeAttribute('data-word-layout-precise')
+  content.querySelectorAll('mark[data-word-layout-snippet]').forEach(mark => mark.replaceWith(...mark.childNodes))
+  previous?.normalize?.()
   if (!citation) return
   const anchor = wordLayoutCitationElement(content, citation, convertedLegacy)
   if (!anchor?.getClientRects().length) return
   anchor.dataset.wordLayoutCitation = ''
+  if (citation.highlightSnippet) {
+    const paragraph = Number.isSafeInteger(citation.paragraph) && citation.paragraph > 0
+      ? anchor.querySelector<HTMLElement>(`[data-paragraph-index="${citation.paragraph}"]`) : undefined
+    if ((paragraph && highlightWordSnippet(content, paragraph, citation.highlightSnippet)) ||
+      highlightWordSnippet(content, anchor, citation.highlightSnippet)) {
+      anchor.dataset.wordLayoutPrecise = ''
+    }
+  }
   anchor.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
   return anchor
 }
@@ -153,7 +176,15 @@ function wordLayoutCitationElement(content: Document, citation: WordLayoutCitati
   }
 
   const cell = citation.wordCell
+  const raw = citation.rawWordCell
   const quote = citation.quote?.trim()
+  const snippet = citation.highlightSnippet
+  const rawCell = raw ? content.querySelector<HTMLTableCellElement>(
+    `[data-raw-table="${raw.table}"][data-raw-row="${raw.row}"][data-raw-column="${raw.column}"]`,
+  ) : undefined
+  const expectedText = snippet || quote
+  if (rawCell && rawCell.style.display !== 'none' &&
+    (!expectedText || containsWordQuote(wordLayoutParagraphText(rawCell), expectedText))) return rawCell
   const physicalCell = cell ? content.querySelector<HTMLTableCellElement>(
     `[data-table="${cell.table}"][data-row="${cell.row}"][data-column="${cell.column}"]`,
   ) : undefined
@@ -178,5 +209,55 @@ function wordLayoutCitationElement(content: Document, citation: WordLayoutCitati
       pages: paragraphs.map(paragraph => pages.get(paragraph.closest('section.docx'))),
     })
   const paragraph = index === undefined ? undefined : paragraphs[index]
-  return (cell && paragraph?.closest<HTMLElement>('td,th')) || paragraph
+  return ((cell || raw) && paragraph?.closest<HTMLElement>('td,th')) || paragraph
+}
+
+/**
+ * 用途 把证据短句标在实际文字节点上，保留各个 Word 样式片段。
+ * 参数 content、anchor、snippet 为预览文档、已定位的格或段和应高亮的原文。
+ * 返回值 短句在当前节点唯一出现并完成标黄时为真。
+ */
+function highlightWordSnippet(content: Document, anchor: HTMLElement, snippet: string) {
+  const wanted = normalizeHighlightText(snippet)
+  if (!wanted) return false
+
+  const walker = content.createTreeWalker(anchor, 4)
+  const positions: { node: Text; start: number; end: number }[] = []
+  let text = ''
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    let start = 0
+    for (const character of node.data) {
+      const normalized = normalizeHighlightText(character)
+      const end = start + character.length
+      text += normalized
+      for (let i = 0; i < normalized.length; i++) positions.push({ node, start, end })
+      start = end
+    }
+  }
+  const start = text.indexOf(wanted)
+  if (start < 0 || text.indexOf(wanted, start + 1) >= 0) return false
+
+  const matched = positions.slice(start, start + wanted.length)
+  for (let first = 0; first < matched.length;) {
+    const from = matched[first]!
+    let last = first
+    while (matched[last + 1]?.node === from.node) last++
+    const range = content.createRange()
+    range.setStart(from.node, from.start)
+    range.setEnd(from.node, matched[last]!.end)
+    const mark = content.createElement('mark')
+    mark.dataset.wordLayoutSnippet = ''
+    range.surroundContents(mark)
+    first = last + 1
+  }
+  return true
+}
+
+/**
+ * 用途 对齐版式文本和审核引文中的空白、复选框及全半角字符。
+ * 参数 text 为待比较的短句或渲染字符。
+ * 返回值 用于标黄匹配的文字，保留数字间的小数点和连接号。
+ */
+function normalizeHighlightText(text: string) {
+  return text.normalize('NFKC').replace(/[\s\u200b☑☒✓✔√□☐：:，,；;、（）()【】\[\]{}“”‘’"']/gu, '')
 }

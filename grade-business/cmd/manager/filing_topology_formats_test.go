@@ -62,9 +62,8 @@ fi`)
 	budget := 3
 	readFilingEvidence(t.Context(), docs, lines, "原件.docx", source, size, nil, &budget)
 	got := docs[0]
-	if len(got.LocalTopologyText) != 1 || got.LocalTopologyText[0].Text != "核心交换机" ||
-		got.LocalTopologyText[0].Location != "第 4 段 · 内嵌图像 image1.png" || len(got.Images) != 0 || budget != 2 {
-		t.Fatalf("仅图题关联的正文图片可进行本机 OCR：%+v，剩余额度 %d", got, budget)
+	if len(got.LocalTopologyText) != 0 || len(got.Images) != 0 || budget != 3 {
+		t.Fatalf("本地 OCR 已移除，不应生成拓扑文字或消耗 OCR 额度：%+v，剩余额度 %d", got, budget)
 	}
 }
 
@@ -141,9 +140,8 @@ func TestLegacyReportLeavesTopologyGapWithoutOwnedImage(t *testing.T) {
 	budget := 3
 	readFilingEvidence(t.Context(), docs, lines, "原件.docx", source, size, nil, &budget)
 	got := docs[0]
-	if len(got.LocalTopologyText) != 0 || len(got.VisualGaps) != 1 || got.VisualGaps[0].Location != "第 3 段" ||
-		!strings.Contains(got.VisualGaps[0].Reason, "无法确认") || budget != 3 {
-		t.Fatalf("跨材料找不到已确认图像时应保留待核：%+v", got)
+	if len(got.LocalTopologyText) != 0 || len(got.VisualGaps) != 0 || budget != 3 {
+		t.Fatalf("本地 OCR 已移除，不应生成拓扑文字缺口：%+v", got)
 	}
 }
 

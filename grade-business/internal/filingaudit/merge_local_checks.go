@@ -192,6 +192,10 @@ func appendUniqueTopologyEvidence(existing []Evidence, incoming ...Evidence) []E
 // 参数 first、second 为待合并的引用。
 // 返回值 引用相同时为真；已标注引文允许本轮新证据尚未补齐 Word 锚点。
 func sameEvidenceReference(first, second Evidence) bool {
+	first.HighlightSnippet, second.HighlightSnippet = "", ""
+	first.AnchorRole, second.AnchorRole = "", ""
+	first.WordAnchor.TableIndex, first.WordAnchor.RawRow, first.WordAnchor.RawCol = 0, 0, 0
+	second.WordAnchor.TableIndex, second.WordAnchor.RawRow, second.WordAnchor.RawCol = 0, 0, 0
 	if first.VerificationStatus == "" && second.VerificationStatus == "" {
 		return first == second
 	}

@@ -56,10 +56,10 @@ func TestDocConversionUsesTemporaryWordCopy(t *testing.T) {
 	}
 }
 
-// TestDocConversionSharesTwoProcessSlots 用途 用并发替身验证所有转换共用两个槽位。
+// TestDocConversionSharesThreeProcessSlots 用途 用并发替身验证所有转换共用三个槽位。
 // 参数 t 为使用同一转换程序的测试上下文。
 // 返回值 无。
-func TestDocConversionSharesTwoProcessSlots(t *testing.T) {
+func TestDocConversionSharesThreeProcessSlots(t *testing.T) {
 	_, source := wordConversionFixture(t, true)
 	var workers sync.WaitGroup
 	for range 6 {
@@ -150,6 +150,8 @@ if /bin/mkdir "${slot}1" 2>/dev/null; then
   held="${slot}1"
 elif /bin/mkdir "${slot}2" 2>/dev/null; then
   held="${slot}2"
+elif /bin/mkdir "${slot}3" 2>/dev/null; then
+  held="${slot}3"
 else
   exit 79
 fi

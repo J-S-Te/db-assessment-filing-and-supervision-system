@@ -14,8 +14,9 @@ type Coverage struct {
 	ContractGaps     []CoverageGap          `json:"contractGaps,omitempty"`
 	ReadGaps         []CoverageGap          `json:"readGaps,omitempty"`
 	ActualRead       []string               `json:"actualRead,omitempty"`
+	VisionSkipReason string                 `json:"visionSkipReason,omitempty"`
 	Quality          *QualityReview         `json:"quality,omitempty"`
-	Conclusions      []AuditConclusion      `json:"conclusions,omitempty"`
+	Conclusions      []AuditConclusion      `json:"conclusions"`
 	FixedConclusions []AuditConclusion      `json:"fixedConclusions,omitempty"`
 	ConclusionDiff   *ConclusionDiff        `json:"conclusionDiff,omitempty"`
 	WindowLedger     []WindowReviewCoverage `json:"windowLedger,omitempty"`
@@ -172,6 +173,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 	recordRequiredReadGaps(coverage, plan, batch.ActualRead)
 	if batch.Coverage != nil {
 		coverage.Status, coverage.Gaps = batch.Coverage.Status, slices.Clone(batch.Coverage.Gaps)
+		coverage.VisionSkipReason = batch.Coverage.VisionSkipReason
 		coverage.Subchecks = append(coverage.Subchecks, batch.Coverage.Subchecks...)
 	}
 	coverage.Subchecks = append(coverage.Subchecks, subsystemRowCoverage(docs, checks)...)
@@ -179,6 +181,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 	recordRuleContractGaps(coverage, plan, docs)
 	coalesceSemanticDateCoverage(coverage, docs)
 	recordRequiredFieldGaps(coverage)
+	removeSemanticPassedFieldPlaceholders(coverage)
 	removeSettledFieldPlaceholders(coverage)
 	recordWindowDutyGaps(coverage, coverage.WindowLedger)
 	if !finished {
@@ -331,8 +334,14 @@ func missingImageCoverageReason(doc Document, location, rule string) string {
 // 参数 doc、location 分别为原件和待核位置。
 // 返回值 该原图位置有当前批准拓扑区域时为真。
 func hasApprovedTopologyAt(doc Document, location string) bool {
-	return slices.ContainsFunc(doc.Images, func(image Image) bool {
+	if slices.ContainsFunc(doc.Images, func(image Image) bool {
 		return image.Approved && isReportTopology(doc, image) && visualLocationIncludes(location, image.Location)
+	}) {
+		return true
+	}
+	// 动态目标图是本次已授权并已脱敏的内嵌拓扑图，与静态批准区域同等有效。
+	return slices.ContainsFunc(doc.TargetImages, func(image Image) bool {
+		return image.Topology && visualLocationIncludes(location, image.Location)
 	})
 }
 

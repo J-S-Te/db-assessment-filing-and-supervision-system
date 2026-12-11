@@ -2,6 +2,7 @@ package wordtext
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/xml"
 	"image"
 	_ "image/gif"
@@ -125,7 +126,14 @@ func hasDOCXImageHeader(file *zip.File) bool {
 		return false
 	}
 	defer reader.Close()
-	config, _, err := image.DecodeConfig(io.LimitReader(reader, 256<<10))
+	data, err := io.ReadAll(io.LimitReader(reader, 256<<10))
+	if err != nil || len(data) == 0 {
+		return false
+	}
+	if IsVectorImageData(file.Name, data) {
+		return true
+	}
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
 	return err == nil && config.Width > 0 && config.Height > 0
 }
 

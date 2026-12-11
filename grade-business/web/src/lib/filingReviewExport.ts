@@ -18,6 +18,7 @@ type ExportContext = {
   legacyReview?: FilingRuleReview
   coverage?: FilingAuditCoverage
   compact?: boolean
+  conclusionReviews?: Record<string, ConclusionReviewExport>
 }
 
 const header = [
@@ -265,10 +266,11 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
   const ruleSource = context.source === 'deepseek' ? 'AI 规则级预审' : '规则预审'
   const model = filingReviewPublication(rows, unassigned, context.coverage, context.compact)
   const { compact, visibleIssues, titles, ruleTitle } = model
+  const unified = Array.isArray(context.coverage?.conclusions)
   for (const { item, check, citations } of rows) {
     const summary = model.summaries.get(item.ruleId)
     const saved = hasSavedFilingRuleReview(item.review) ? item.review : undefined
-    const showSummary = Boolean(check && summary?.show)
+    const showSummary = Boolean(check && summary?.show && (!unified || check.status === "not_applicable"))
     if (showSummary || saved) {
       records.push([
         item.title, '规则结论', showSummary && check ? filingRuleCheckLabels[check.status] : '',
@@ -277,7 +279,7 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
       ])
     }
   }
-  if (compact) {
+  if (compact || unified) {
     for (const group of model.passedGroups) {
       const notes = group.entries.map(entry => [entry.label, ...entry.details].join(' · '))
       const anchors = new Set(group.entries.flatMap(entry => entry.evidence.map(evidence => formatCitation({ evidence }))))
@@ -285,9 +287,26 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
         notes.join('\n'), [...anchors].filter(Boolean).join('\n'), '', '', '', ''])
     }
   }
-  for (const issue of visibleIssues) records.push(issueCells(ruleTitle(filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field)), issue))
+  if (unified) {
+    const findings = filingAuditConclusions(rows, unassigned, context.coverage, compact).conclusionList
+    for (const finding of findings) {
+      const review = context.conclusionReviews?.[finding.id]
+      const status = finding.conclusion === 'defect' ? '发现明确缺陷' : auditConclusionLabels[finding.conclusion]
+      records.push([
+        ruleTitle(filingReviewRuleId(finding.ruleIds[0], finding.checkKey)),
+        finding.quality ? '语义质量' : finding.conclusion === 'pending' ? '待核事项' : '逐条问题',
+        status, finding.sources.join(' / '), [finding.title, finding.reason, finding.conflict].filter(Boolean).join(' · '),
+        issueReviewCitations(finding).map(formatCitation).join('\n'),
+        review ? conclusionReviewExportLabels[review.decision] : '', review?.remark ?? '',
+        review?.reviewer ?? '', review?.reviewedAt ? formatTime(review.reviewedAt) : '',
+      ])
+    }
+  } else {
+    for (const issue of visibleIssues) records.push(issueCells(ruleTitle(filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field)), issue))
+  }
 
   for (const entry of model.attention) {
+    if (unified && entry.status !== 'not_applicable') continue
     const anchor = entry.evidence.map(evidence => formatCitation({ evidence })).join('\n')
     const note = [entry.label, entry.message].filter(Boolean).join(' · ')
     if (entry.kind === 'receipt') {
@@ -301,7 +320,7 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
     }
   }
   const qualitySources = [...model.visibleIssues, ...model.attention]
-  for (const finding of model.quality) {
+  for (const finding of unified ? [] : model.quality) {
     if (qualityFindingRepeatsAudit(finding, qualitySources)) continue
     const anchor = (finding.evidence ?? []).map(evidence => formatCitation({ evidence })).join('\n')
     records.push([
@@ -771,7 +790,7 @@ function savedRuleReview(review?: FilingRuleReview) {
  */
 function formatCitation({ evidence, label }: { evidence: FilingRuleEvidence; label?: string }) {
   return [label, evidence.fileName, evidence.scopeId && filingAuditScopeLabels[evidence.scopeId],
-    evidence.location, evidence.quote].filter(Boolean).join(' · ')
+    evidence.location, evidence.quote || (evidence.previewText ? "查阅摘录：" + evidence.previewText : "")].filter(Boolean).join(' · ')
 }
 
 /**
@@ -853,6 +872,7 @@ export interface AuditConclusion {
   change?: DesignationChange
   previousConclusion?: string
   evidence: FilingRuleEvidence[]
+  reviewLocations?: FilingAuditIssue["reviewLocations"]
   sources: string[]
   ruleIds: string[]
   quality: boolean
@@ -913,14 +933,25 @@ export function filingAuditConclusions<Row extends ExportRow>(rows: readonly Row
   coverage?: FilingAuditCoverage, compact = false,
 ) {
   const model = filingReviewPublication(rows, unassigned, coverage, compact)
-  if (coverage?.conclusions?.length) {
+  if (Array.isArray(coverage?.conclusions)) {
+    const issues = new Map([...unassigned, ...rows.flatMap(row => row.issues)]
+      .map(issue => ["issue:" + issue.issueId, issue]))
     return summarizeAuditConclusions(coverage.conclusions.map(item => ({
-      id: item.id, domain: item.domain, domainLabel: item.domainLabel, title: item.title,
-      conclusion: item.conclusion as AuditConclusionKind, reason: item.reason, conflict: item.conflict,
+      id: item.id, domain: item.domain, domainLabel: item.domainLabel,
+      title: item.carriedOver && item.title === '上次已确认缺陷待复查' ? '历史审核发现待复查' :
+        item.checkKey === 'topology_asset_count' && item.reason.startsWith('拓扑图与报告 R02 的图文表述需核对')
+          ? auditCheckpointLabel('topology_visual_wording') : auditCheckpointLabel(item.checkKey, item.title),
+      conclusion: item.conclusion as AuditConclusionKind,
+      reason: item.carriedOver ? item.reason.replace(/^上次已确认(?:的)?缺陷/u, '历史审核发现') : item.reason,
+      conflict: item.conflict,
       blocker: item.blocker, carriedOver: item.carriedOver, relatedCount: item.relatedCount,
       blockedChecks: item.blockedChecks, checkKey: item.checkKey, scopeKey: item.scopeKey, change: item.change,
-      previousConclusion: item.previousConclusion, evidence: item.evidence ?? [],
-      sources: item.sources ?? [], ruleIds: item.ruleIds ?? [], quality: Boolean(item.quality),
+      previousConclusion: item.previousConclusion,
+      evidence: (item.evidence ?? []).map(ref => item.sources?.includes('覆盖缺口') &&
+        ref.quote?.trim() === item.reason.trim() ? { ...ref, quote: '' } : ref),
+      reviewLocations: item.reviewLocations ?? issues.get(item.id)?.reviewLocations,
+      sources: item.sources?.map(source => item.carriedOver && source === '上次已确认' ? '历史审核' : source) ?? [],
+      ruleIds: item.ruleIds ?? [], quality: Boolean(item.quality),
     })), model.riskCounts.passed, coverage.conclusionDiff)
   }
   const conclusions: AuditConclusion[] = []
@@ -1016,6 +1047,14 @@ function conclusionDomain(ruleId: string) {
   return { domain, domainLabel: ({ unit: '单位信息', system: '系统信息与定级', business: '业务与数据', responsibility: '责任与签章', material: '备案材料', other: '其他事项' } as Record<string, string>)[domain] ?? '其他事项' }
 }
 
+type ConclusionReviewExport = {
+  decision: 'confirmed' | 'dismissed' | 'checked'
+  remark: string
+  reviewer: string
+  reviewedAt: string
+}
+const conclusionReviewExportLabels = { confirmed: '确认缺陷', dismissed: '不采纳', checked: '已核对' }
+
 /**
  * 用途 把统一审核结论导出为一行一个结论的 CSV，供业务复核使用。
  * 参数 result 为统一结论结果，context 提供备案对象、范围和版本。
@@ -1024,7 +1063,7 @@ function conclusionDomain(ruleId: string) {
 export function buildAuditConclusionDownload(
   result: ReturnType<typeof filingAuditConclusions>,
   context: { title: string; scope: string; revision: number },
-  reviews: Record<string, { decision: 'confirmed' | 'dismissed' | 'checked'; remark: string; reviewer: string; reviewedAt: string }> = {},
+  reviews: Record<string, ConclusionReviewExport> = {},
 ) {
   const columns = ['备案对象', '批注范围', '材料版本', '审核域', '审核项', '结论', '原因', '来源', '原件出处',
     '人工结论', '人工备注', '审核人', '审核时间']
@@ -1037,8 +1076,8 @@ export function buildAuditConclusionDownload(
     return [
       context.title, context.scope, String(context.revision), finding.domainLabel, finding.title,
       effectiveLabel, [finding.reason, finding.conflict].filter(Boolean).join('；'), [...new Set(finding.sources)].join(' / '),
-      finding.evidence.map(evidence => formatCitation({ evidence })).join('\n'),
-      review ? { confirmed: '确认缺陷', dismissed: '不采纳', checked: '已核对' }[review.decision] : '',
+      issueReviewCitations(finding).map(formatCitation).join('\n'),
+      review ? conclusionReviewExportLabels[review.decision] : '',
       review?.remark ?? '', review?.reviewer ?? '', review?.reviewedAt ? formatTime(review.reviewedAt) : '',
     ]
   })

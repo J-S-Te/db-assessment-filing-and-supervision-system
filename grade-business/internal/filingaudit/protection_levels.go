@@ -14,6 +14,7 @@ var protectionSubjects = [...]string{
 var protectionDegrees = [...]string{"一般损害", "严重损害", "特别严重损害"}
 var protectionMatrix = [3][3]int{{1, 2, 2}, {2, 3, 4}, {4, 5, 5}}
 
+var protectionNegatedClaim = regexp.MustCompile(`(?:^|[，,；;。]|但)(?:但|且|也|亦|并|既)?\s*(?:不|未|无)(?:会|再)?(?:侵害|损害|涉及|影响|危害|造成|构成|属于)[^，,；;。]*`)
 var degreePhrase = regexp.MustCompile(`特别严重损害|严重损害|一般损害`)
 var degreeDeclaration = regexp.MustCompile(`(?:造成|构成|属于|判定为|确定为|程度为|程度[：:])(?:特别严重损害|严重损害|一般损害)`)
 var nonActualProtectionText = regexp.MustCompile(`示例|样例|例如|填写说明|填表说明|模板|假设|如果|如有|若|[□☐]`)
@@ -440,6 +441,9 @@ func (n *protectionNarrative) readCriterion(text, section string, line int) {
 	if section == "" || strings.Contains(text, "填写说明") || strings.Contains(text, "参考示例") {
 		return
 	}
+	if section == "subject" {
+		text = protectionNegatedClaim.ReplaceAllString(text, "。")
+	}
 	for _, uncertain := range []string{"不涉及", "未选择", "不会", "未造成", "不造成", "不属于", "不构成", "待确定", "可能造成"} {
 		if strings.Contains(text, uncertain) {
 			return
@@ -460,7 +464,7 @@ func (n *protectionNarrative) readCriterion(text, section string, line int) {
 // 参数 text、line 为当前小节中的文字和原文行索引。
 // 返回值 对应客体及其原文位置。
 func matchProtectionSubjects(text string, line int) []levelCriterion {
-	normalized := normalizeProtectionSubject(text)
+	normalized := normalizeProtectionSubject(protectionNegatedClaim.ReplaceAllString(text, "。"))
 	var found []levelCriterion
 	for index, name := range protectionSubjects {
 		if strings.Contains(normalized, comparable(name)) {

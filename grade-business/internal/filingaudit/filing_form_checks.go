@@ -45,7 +45,7 @@ func scopedFilingFormRow(row *filingFormRow, locations map[string]int, lineCount
 }
 
 const filingDataCaptionField = "filing_data_caption"
-const filingDataCaptionRule = "表六按实际数据分类单元逐张编号，第一张（1/1）、第二张（2/1），以此类推。斜杠前是表六顺序号，斜杠后固定是 1，不表示总张数。不能从斜杠后的数字推断缺张。"
+const filingDataCaptionRule = "表六按实际数据分类单元逐张编号，第一张（1/1）、第二张（2/1），以此类推。斜杠前是表六顺序号，斜杠后固定是 1，不表示总张数。不能从斜杠后的数字推断缺张。仅一张表六且表内完整实填时，双侧均空的默认页码按（1/1）核对。"
 
 var selectedPersonalData = regexp.MustCompile(`[☑☒√✓✔]\s*[0-9０-９]*\s*涉及(?:敏感个人信息|未成年人的?个人信息|一般个人信息)`)
 var personalCountBlank = regexp.MustCompile(`[_＿]{2,}\s*万条`)
@@ -91,8 +91,9 @@ func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
 		if number == 0 {
 			continue
 		}
-		for _, row := range table.Rows {
-			if len(row) == 0 || row[0].FirstParagraph >= len(lines) {
+		for index, row := range table.Rows {
+			if len(table.RepeatedHeaders) > 0 && table.RepeatedHeaders[index] ||
+				len(row) == 0 || row[0].FirstParagraph >= len(lines) {
 				continue
 			}
 			fields := make([]filingFormCell, 0, len(row))
@@ -276,7 +277,7 @@ func inspectFilingDataTables(doc Document, out *evaluation) {
 	}
 }
 
-// checkFilingDataCaptions 用途 按实际表六顺序核对每张标题的编号，未填写号码单独待核。
+// checkFilingDataCaptions 用途 按实际表六顺序核对每张标题的编号，允许完整单表采用默认题签。
 // 参数 doc、out 为备案表完整原件和承载数据核对结果。
 // 返回值 检出的标题证据，表格与标题无法一一对应时为空。
 func checkFilingDataCaptions(doc Document, out *evaluation) []Evidence {
@@ -295,6 +296,17 @@ func checkFilingDataCaptions(doc Document, out *evaluation) []Evidence {
 	if len(pages) == 0 || len(captions) != len(pages) {
 		return nil
 	}
+	if len(captions) == 1 {
+		caption := captions[0]
+		match := filingCaptionPage.FindStringSubmatch(caption.text)
+		if len(match) == 3 && strings.TrimSpace(match[1]) == "" && strings.TrimSpace(match[2]) == "" &&
+			completeSingleFilingDataTable(doc) {
+			if ref := caption.pageEvidence(doc); ref.Location != "" {
+				out.Notes = append(out.Notes, "表六仅有一张且表内已实填，标题按 1/1 核对")
+				return []Evidence{ref}
+			}
+		}
+	}
 	var refs []Evidence
 	for index, caption := range captions {
 		if ref := checkFilingDataCaption(doc, caption, index+1, len(captions), out); ref.Location != "" {
@@ -302,6 +314,38 @@ func checkFilingDataCaptions(doc Document, out *evaluation) []Evidence {
 		}
 	}
 	return refs
+}
+
+// completeSingleFilingDataTable 用途 确认单张表六的必填栏均有内容，才能接受默认题签。
+// 参数 doc 为含逻辑表格和段落坐标的备案表。
+// 返回值 已确认只有一张表且完整实填时为真。
+func completeSingleFilingDataTable(doc Document) bool {
+	tables := filingSubcheckTables(doc, 6)
+	if len(tables) != 1 || doc.UnreadableReason != "" {
+		return false
+	}
+	table := tables[0]
+	for _, labels := range [][]string{
+		{"数据名称"}, {"拟定数据级别"}, {"数据类别"}, {"数据安全责任部门"}, {"数据安全负责人"},
+		{"个人信息涉及情况"}, {"数据总量"}, {"数据月增长量", "月增长量"},
+		{"数据来源"}, {"本单位内部数据流转", "单位间数据流转情况", "单位间数据流转"},
+		{"与其他数据处理者的交互情况", "与其他数据处理者交互情况"},
+		{"数据存储", "数据存储位置", "数据存储位置名称"},
+	} {
+		cell, ok := findFilingConditionCell(table, labels...)
+		text := fieldText(cell.value.Text)
+		if !ok || !filingConditionCellReadable(doc, cell.value) || !filled(text) ||
+			filingTemplateLabel(text) || filingUnwrittenValue.MatchString(text) ||
+			(strings.ContainsAny(text, "□☐") && !strings.ContainsAny(text, "☑☒✓✔√")) {
+			return false
+		}
+		if slices.Contains(labels, "数据总量") && !filingQuantityFilled(text, filingGrowthQuantity) {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(planDataFilingConditions(doc, table), func(check AuditSubcheck) bool {
+		return check.Status != "checked"
+	})
 }
 
 // checkFilingDataCaption 用途 核对一张表六已填的页码分量并分别记录空白项。

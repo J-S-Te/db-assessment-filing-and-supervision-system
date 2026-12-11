@@ -15,6 +15,8 @@ export interface FilingTextDocument {
   message?: string
 }
 
+export type WordCell = { table: number; row: number; column: number }
+
 export interface WordEvidenceTarget {
   attachment: Attachment
   member?: string
@@ -22,7 +24,9 @@ export interface WordEvidenceTarget {
   page?: number
   pdfBBox?: [number, number, number, number]
   pdfNormalizedBBox?: [number, number, number, number]
-  wordCell?: { table: number; row: number; column: number }
+  wordCell?: WordCell
+  rawWordCell?: WordCell
+  highlightSnippet?: string
   quote?: string
   pictureName?: string
   reviewRange?: boolean
@@ -104,8 +108,10 @@ export function scopedFilingReviewCoverage(coverage?: FilingAuditCoverage, attac
     item.evidence?.some(evidence => evidenceInReviewScope(evidence, attachment)) ||
     gaps?.some(gap => gap.subcheckRuleId === item.ruleId && gap.subcheckKey === item.key &&
       gap.subcheckScopeKey === item.scopeKey)),
-  conclusions: coverage.conclusions?.filter(item => !item.evidence?.length ||
-    item.evidence.some(evidence => evidenceInReviewScope(evidence, attachment))) }
+  conclusions: coverage.conclusions?.filter(item => {
+    const citations = issueReviewCitations(item)
+    return !citations.length || citations.some(({ evidence }) => evidenceInReviewScope(evidence, attachment))
+  }) }
 }
 
 /**
@@ -122,7 +128,7 @@ export function issueInReviewScope(issue: FilingAuditIssue, attachment?: Attachm
  * 参数 issue 为某项审核问题及可选导航位置。
  * 返回值 可独立点击的原件引用与人工复核范围。
  */
-export function issueReviewCitations(issue: FilingAuditIssue) {
+export function issueReviewCitations(issue: Pick<FilingAuditIssue, "evidence" | "reviewLocations">) {
   const proof: { evidence: FilingRuleEvidence; label?: string; reviewRange: boolean }[] =
     (issue.evidence ?? []).map(evidence => ({ evidence, reviewRange: false }))
   return proof.concat((issue.reviewLocations ?? []).map(evidence => ({
@@ -146,6 +152,22 @@ export function hasPhysicalFilingLocation(evidence: FilingRuleEvidence) {
 
 type IndexedCitation = { evidence: FilingRuleEvidence; index: number }
 type CitationGroup = { comparison?: FilingTopologyComparison; citations: IndexedCitation[] }
+
+/**
+ * 用途 把正式逐设备回执按来源分到拓扑原图和 R02 正文两列。
+ * 参数 comparisons 为已发布资产回执，attachment 为当前批注附件范围。
+ * 返回值 当前范围内的设备及两侧原件出处，缺少的一侧为空。
+ */
+export function filingTopologyInventory(comparisons: readonly FilingTopologyComparison[], attachment?: Attachment) {
+  return comparisons.flatMap((item, index) => {
+    if (!item.evidence.some(ref => evidenceInReviewScope(ref, attachment))) return []
+    return [{
+      ...item, index,
+      diagram: item.evidence.filter(ref => ref.kind === 'image' || ref.kind === 'image_location'),
+      report: item.evidence.filter(ref => !ref.kind || ref.kind === 'text'),
+    }]
+  })
+}
 
 /**
  * 用途 将同一设备的图像和正文出处放在一起，沿用原有的跳转索引。
@@ -208,6 +230,25 @@ export function sameFilingCitationPosition(first: FilingRuleEvidence, second: Fi
 }
 
 /**
+ * 用途 数据刷新后按真实出处恢复已选引文，允许引文排序改变。
+ * 参数 anchors 为该事项的现有引文，selected 为此前选中的引文。
+ * 返回值 当前引文索引，原出处已移除时为 -1。
+ */
+export function findFilingCitationIndex(anchors: readonly FilingRuleEvidence[], selected: FilingRuleEvidence) {
+  return anchors.findIndex(evidence => sameCitation(evidence, selected))
+}
+
+/**
+ * 用途 判断统一结论是否有可以交给预览器定位的原文依据。
+ * 参数 target 为权限及附件校验后的原文位置。
+ * 返回值 具备段、格、页、图片或原文摘录时为真。
+ */
+export function hasFilingEvidenceAnchor(target?: WordEvidenceTarget) {
+  return Boolean(target && (target.paragraph || target.page || target.wordCell || target.rawWordCell ||
+    target.pictureName || target.quote))
+}
+
+/**
  * 用途 判断所选材料是否支持现有 Word 文字预览。
  * 参数 attachment 为备案附件，member 为可选的备案包成员路径。
  * 返回值 可尝试解析时为真。
@@ -233,7 +274,10 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const imagePosition = /^第\s*([1-9]\d*)\s*段\s*[·・]\s*(?:内嵌图像\s*|旧版内嵌图像(?:$|\s*[·・]\s*))/u
   const explicitImageRegion = !evidence.kind && Boolean(evidence.visualRegionId) &&
     imagePosition.test(evidence.location) && /\s*[·・]\s*[a-z_]+\s+图像区域 \(\d+,\d+ [1-9]\d*×[1-9]\d*\)$/u.test(evidence.location)
-  const image = evidence.kind === 'image' || evidence.kind === 'image_location' || explicitImageRegion
+  const legacyEmbeddedImage = !evidence.kind &&
+    /^第\s*[1-9]\d*\s*段\s*[·・]\s*内嵌图像\s+[^\s·・]+$/u.test(evidence.location)
+  const image = evidence.kind === 'image' || evidence.kind === 'image_location' ||
+    explicitImageRegion || legacyEmbeddedImage
   const embeddedProof = evidence.kind === 'embedded_certificate_image_cloud' ||
     evidence.kind === 'embedded_certificate_image_bigdata'
   const position = image ? imagePosition : /^第\s*([1-9]\d*)\s*段$/u
@@ -241,7 +285,7 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const found = anchored !== undefined && Number.isSafeInteger(anchored) && anchored > 0
     ? anchored : Number(position.exec(evidence.location)?.[1])
   const word = (attachment.kind !== 'filing_package' || member) && canPreviewWord(attachment, member)
-  const paragraph = found > 0 && word && (!evidence.kind || image || embeddedProof) ? found : undefined
+  const paragraph = found > 0 && word && (!evidence.kind || evidence.kind === 'text' || image || embeddedProof) ? found : undefined
   const pictureName = image && word
     ? /^第\s*[1-9]\d*\s*段\s*[·・]\s*内嵌图像\s*(.+)$/u.exec(evidence.location)?.[1]
       ?.replace(/\s*[·・]\s*[a-z_]+\s+图像区域 \(\d+,\d+ \d+×\d+\)$/u, '') : undefined
@@ -259,16 +303,21 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const knownPage = anchor?.page && Number.isSafeInteger(anchor.page) && anchor.page > 0 ? anchor.page : undefined
   const page = hasNormalized ? normalized.page_num : knownPage ?? (
     pdf ? Number(/^第\s*([1-9]\d*)\s*页$/u.exec(evidence.location)?.[1]) : NaN)
-  const { table = 0, row = 0, column = 0 } = evidence.wordAnchor ?? {}
-  const wordCell = word && !image && !embeddedProof &&
-    [table, row, column].every(value => Number.isSafeInteger(value) && value > 0)
+  const { table = 0, row = 0, column = 0, tableIndex = 0, rawRow = 0, rawCol = 0 } = evidence.wordAnchor ?? {}
+  const wordText = word && !image && !embeddedProof
+  const wordCell = wordText && [table, row, column].every(value => Number.isSafeInteger(value) && value > 0)
     ? { table, row, column } : undefined
+  const rawWordCell = wordText && [tableIndex, rawRow, rawCol].every(value => Number.isSafeInteger(value) && value > 0)
+    ? { table: tableIndex, row: rawRow, column: rawCol } : undefined
+  const highlightSnippet = wordText && evidence.highlightSnippet?.trim()
   return {
     attachment, member, paragraph, quote: (word || pdf) && !image && !embeddedProof && evidence.quote?.trim() ? evidence.quote : undefined,
     ...(Number.isSafeInteger(page) && page > 0 ? { page } : {}),
     ...(hasBox ? { pdfBBox: box } : {}),
     ...(hasNormalized ? { pdfNormalizedBBox: ratios } : {}),
     ...(wordCell ? { wordCell } : {}),
+    ...(rawWordCell ? { rawWordCell } : {}),
+    ...(highlightSnippet ? { highlightSnippet } : {}),
     ...(pictureName ? { pictureName } : {}),
     ...(reviewRange ? { reviewRange: true } : {}),
   }

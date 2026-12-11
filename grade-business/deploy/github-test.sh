@@ -601,14 +601,35 @@ wait_for_application() {
   return 1
 }
 
-# 用途 核对候选应用已收到流水线注入的 DeepSeek 密钥。
+# 用途 核对候选应用已收到流水线注入的 DeepSeek 密钥及已配置的视觉型号。
 # 参数 release 为候选发布目录。
 # 返回值 候选容器已收到密钥时成功，且仅记录核验结果。
 verify_deepseek_key() {
   local release=$1
   [[ -n "${DEEPSEEK_API_KEY:-}" ]] || return 0
   compose_release "$release" exec -T app sh -c 'test -n "${DEEPSEEK_API_KEY:-}"' || return 1
+  if [[ -n "${DEEPSEEK_VISION_MODEL:-}" ]]; then
+    compose_release "$release" exec -T app sh -c 'test "${DEEPSEEK_VISION_MODEL:-}" = "$1"' \
+      _ "$DEEPSEEK_VISION_MODEL" || return 1
+    echo '已核对候选应用收到备案视觉模型配置。'
+  fi
   echo '已核对候选应用收到 DeepSeek 运行密钥。'
+}
+
+# 用途 在已部署的对应 test 应用容器中只运行一次合成拓扑视觉验收。
+# 参数 path、expected 为测试发布目录及授权验收的 GitHub 提交。
+# 返回值 运行版本一致且图文回执通过时成功，失败时不触发发布或重试。
+probe_filing_topology_vision() {
+  local path=$1 expected=$2 runtime recorded running reference release container image
+  [[ "$expected" =~ ^[0-9a-f]{40}$ ]] && valid_deploy_directory "$path" || return 1
+  unset GRADE_TEST_APP_IMAGE GRADE_TEST_DB_PASSWORD
+  runtime=$(current_runtime strict) || return 1
+  read -r recorded running reference release container image <<< "$runtime"
+  if [[ "$recorded" != "$expected" || "$running" != "$expected" || -z "$container" ]]; then
+    echo '测试服运行版本与验收请求不一致，未发起视觉调用。' >&2
+    return 1
+  fi
+  docker exec "$container" /usr/local/bin/grade-business filing-topology-vision-smoke
 }
 
 # 用途 将部署管理员安装的通用 Compose 覆盖项写入本次发布快照。
@@ -757,6 +778,8 @@ deploy_test() {
 
 if [[ ( $# == 2 || ( $# == 3 && "$3" == recover ) ) && "$1" == probe-current ]]; then
   probe_current_runtime "$2" "${3:-strict}"
+elif [[ $# == 3 && "$1" == probe-filing-topology-vision ]]; then
+  probe_filing_topology_vision "$2" "$3"
 else
   deploy_test "$@"
 fi

@@ -13,6 +13,7 @@ type paragraphAnchor struct {
 	offset    int
 	paragraph int
 	namespace string
+	cell      CellPosition
 }
 
 // AnchoredDOCX 用途为在临时版式副本中为原文段落生成书签，保持原件不变。
@@ -69,9 +70,13 @@ func rewriteDOCX(source io.ReaderAt, size int64, rewrite func([]byte) (string, [
 func anchorParagraphs(part []byte) (string, []byte, error) {
 	digest := sha256.Sum256(part)
 	prefix := fmt.Sprintf("filing_review_%x_", digest[:8])
+	part, err := unwrapWordPreview(part)
+	if err != nil {
+		return "", nil, err
+	}
 	var anchors []paragraphAnchor
 	used := make(map[string]bool)
-	_, err := readParagraphs(part, nil, func(token xml.Token, state *paragraphReader, start, end int) {
+	_, err = readParagraphs(part, nil, func(token xml.Token, state *paragraphReader, start, end int) {
 		switch node := token.(type) {
 		case xml.StartElement:
 			if isWordName(node.Name) && (node.Name.Local == "bookmarkStart" || node.Name.Local == "bookmarkEnd") {
@@ -83,7 +88,7 @@ func anchorParagraphs(part []byte) (string, []byte, error) {
 			}
 		case xml.EndElement:
 			if state.paragraph != 0 && len(state.stack) == state.paragraph && end > start {
-				anchors = append(anchors, paragraphAnchor{start, len(state.paragraphs) + 1, node.Name.Space})
+				anchors = append(anchors, paragraphAnchor{start, len(state.paragraphs) + 1, node.Name.Space, state.cellPosition()})
 			}
 		}
 	})
@@ -99,14 +104,28 @@ func anchorParagraphs(part []byte) (string, []byte, error) {
 func writeParagraphAnchors(part []byte, prefix string, anchors []paragraphAnchor, used map[string]bool) []byte {
 	var output bytes.Buffer
 	previous, id := 0, 0
+	markedCells := make(map[CellPosition]bool)
 	for _, anchor := range anchors {
 		output.Write(part[previous:anchor.offset])
-		for id++; used[fmt.Sprint(id)]; id++ {
+		id = writeWordBookmark(&output, used, id, anchor.namespace, fmt.Sprint(prefix, anchor.paragraph))
+		if cell := anchor.cell; cell.Table > 0 && !markedCells[cell] {
+			name := fmt.Sprintf("%scell_%d_%d_%d", prefix, cell.Table, cell.Row, cell.Column)
+			id = writeWordBookmark(&output, used, id, anchor.namespace, name)
+			markedCells[cell] = true
 		}
-		fmt.Fprintf(&output, `<fr:bookmarkStart xmlns:fr="%s" fr:id="%d" fr:name="%s%d"/><fr:bookmarkEnd xmlns:fr="%s" fr:id="%d"/>`,
-			anchor.namespace, id, prefix, anchor.paragraph, anchor.namespace, id)
 		previous = anchor.offset
 	}
 	output.Write(part[previous:])
 	return output.Bytes()
+}
+
+// writeWordBookmark 用途 写入唯一标识的版式定位书签。
+// 参数 output、used、id 为输出缓冲、已有标识和前一标识，namespace、name 为 Word 命名空间和书签名。
+// 返回值 已写入的新书签标识。
+func writeWordBookmark(output *bytes.Buffer, used map[string]bool, id int, namespace, name string) int {
+	for id++; used[fmt.Sprint(id)]; id++ {
+	}
+	fmt.Fprintf(output, `<fr:bookmarkStart xmlns:fr="%s" fr:id="%d" fr:name="%s"/><fr:bookmarkEnd xmlns:fr="%s" fr:id="%d"/>`,
+		namespace, id, name, namespace, id)
+	return id
 }

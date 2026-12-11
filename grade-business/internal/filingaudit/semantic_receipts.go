@@ -4,10 +4,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 )
+
+var semanticMonthOnlyDate = regexp.MustCompile(`(?:19|20)\d{2}\s*[年./-]\s*\d{1,2}\s*月?`)
+
+func semanticDateCheckpoint(checkpoint string) bool {
+	return checkpoint == "report_classification_date" || checkpoint == "report_commission_date"
+}
 
 // semanticFact 仅传递模型读出的原件事实，最终判定由本机生成。
 type semanticFact struct {
@@ -165,6 +172,7 @@ func (item *semanticModelItem) UnmarshalJSON(raw []byte) error {
 		Status   json.RawMessage `json:"status"`
 		Evidence json.RawMessage `json:"evidence"`
 		Findings json.RawMessage `json:"findings"`
+		Causal   json.RawMessage `json:"causal"`
 	}{aiItem: &item.aiItem}
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return err
@@ -172,6 +180,10 @@ func (item *semanticModelItem) UnmarshalJSON(raw []byte) error {
 	var status string
 	_ = json.Unmarshal(fields.Status, &status)
 	item.Status = status
+	var causal *causalEvidenceSlots
+	if json.Unmarshal(fields.Causal, &causal) == nil {
+		item.Causal = causal
+	}
 	item.Evidence = semanticReplyList[semanticQuote](fields.Evidence)
 	item.Findings = semanticReplyList[semanticModelFinding](fields.Findings)
 	return nil
@@ -299,6 +311,12 @@ func readSemanticFact(raw json.RawMessage, spec checkpointRegistration, job sema
 	}
 	ref := src.Ref
 	ref.Quote = evidenceQuote(quote)
+	// 月精度日期是有效的“填写不完整”事实，先保留给跨表裁决器输出明确说明，
+	// 不能因 typedEvidenceValue 无法归一成完整日期而退化为“未返回字段对应关系”。
+	if semanticDateCheckpoint(spec.CheckpointID) && dateValue(fact.Value) == "" &&
+		semanticMonthOnlyDate.MatchString(fact.Value) {
+		return value{fact.Value, ref}, true
+	}
 	if !semanticFactRole(spec.CheckpointID, fact.Value, ref, src, job.compact) {
 		return value{}, false
 	}
@@ -337,6 +355,10 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 	switch field {
 	case "report_direct_supervisor":
 		candidates, normalize = reportSupervisorNames(doc), responsibilityNameKey
+		if src.Prompt.Metadata.SectionCode == "R05" && hasPhysicalReviewLocation(ref) &&
+			reportSupervisorQuoteMatches(raw, ref.Quote, src.Prompt.Text) {
+			return true
+		}
 	case "report_classification_date", "report_commission_date":
 		candidates, normalize = crossMaterialDateFields(doc)[strings.TrimPrefix(field, "report_")], crossComparableDate
 		if field == "report_classification_date" && useSignature && len(candidates) == 0 {
@@ -354,6 +376,8 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 			key, normalize = "object", objectNumberValue
 		}
 		candidates = reportedLevelFields(doc)[key]
+	case "report_data_responsibility":
+		return reportDataRoleQuoted(raw, ref.Quote)
 	case "report_data_storage_location":
 		if src.Prompt.Metadata.SectionCode == "R02" {
 			return containsOne(raw, []string{"平台", "云", "机房", "中心", "园区", "机柜", "服务器区"})
@@ -371,9 +395,30 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 	}
 	normalized := normalize(raw)
 	return normalized != "" && slices.ContainsFunc(candidates, func(candidate value) bool {
-		return candidate.source.materialKey() == ref.materialKey() && candidate.source.Location == ref.Location &&
+		return candidate.source.materialKey() == ref.materialKey() &&
+			(candidate.source.Location == ref.Location || strings.Contains(comparable(ref.Quote), comparable(candidate.text))) &&
 			normalize(candidate.text) == normalized
 	})
+}
+
+// reportDataRoleQuoted 用途 确认被提取主体和数据责任出现在同一真实分句。
+// 参数 name、quote 为实填部门和经回查的模型引文。
+// 返回值 主体具备明确数据职责时为真。
+func reportDataRoleQuoted(name, quote string) bool {
+	name = comparable(name)
+	if name == "" {
+		return false
+	}
+	for _, clause := range strings.FieldsFunc(quote, func(r rune) bool {
+		return strings.ContainsRune("，,；;。\n", r)
+	}) {
+		if strings.Contains(comparable(clause), name) &&
+			containsOne(clause, []string{"数据安全", "数据管理", "数据保护", "数据处理"}) &&
+			containsOne(clause, []string{"负责", "职责", "承担", "责任部门", "主管"}) {
+			return true
+		}
+	}
+	return false
 }
 
 // semanticFactReceipt 用途 对模型事实逐条取证，证据不足时保留待核且不构造单边冲突。
@@ -405,6 +450,15 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 			result.Message = "已定位原件候选位置，但模型未返回可核验的字段对应关系，请核对：" + ref.Location
 		}
 		return semanticReceipt{spec, result, false}, nil
+	}
+	for _, fact := range facts {
+		if semanticDateCheckpoint(spec.CheckpointID) && dateValue(fact.text) == "" &&
+			semanticMonthOnlyDate.MatchString(fact.text) {
+			result.Status = "manual"
+			result.Message = "日期填写不完整（仅填至年月，缺少具体日）：" + strings.TrimSpace(fact.text)
+			result.Evidence = []Evidence{fact.source}
+			return semanticReceipt{spec, result, false}, facts
+		}
 	}
 	if refs := conflictingSemanticFacts(spec.CheckpointID, facts); len(refs) != 0 {
 		result.Message = contradictoryEvidenceMessage
@@ -466,6 +520,16 @@ func semanticSubsystemReceipt(spec checkpointRegistration, result Result, facts 
 // 参数 spec、result、facts、left、right 为检查点、当前结论、报告实填回执和安全配对原件。
 // 返回值 具备双方证据的核对，单边或歧义时只保留待核。
 func compareSemanticFact(spec checkpointRegistration, result Result, facts []value, left, right Document) Result {
+	if spec.CheckpointID == "report_classification_date" || spec.CheckpointID == "report_commission_date" {
+		for _, fact := range facts {
+			if dateValue(fact.text) == "" && semanticMonthOnlyDate.MatchString(fact.text) {
+				result.Status = "manual"
+				result.Message = "日期填写不完整，缺少具体日：" + strings.TrimSpace(fact.text)
+				result.Evidence = []Evidence{fact.source}
+				return result
+			}
+		}
+	}
 	switch spec.CheckpointID {
 	case "report_classification_date", "report_commission_date":
 		for _, resolved := range localDateResolutions(left, right) {
@@ -487,7 +551,7 @@ func compareSemanticFact(spec checkpointRegistration, result Result, facts []val
 		if spec.CheckpointID == "report_actual_final_grade" {
 			local, ok = plannedFinalProtectionLevel(left, right, dateComparisonObject(left, right))
 		} else {
-			local, ok = plannedPersonnelContact(left, right)
+			local, ok = plannedPersonnelContact(left, right, facts...)
 		}
 		if ok && !local.partial && semanticHasFact(facts, local.Evidence) &&
 			(local.Status == "checked" || local.Status == "issue_found") &&
@@ -514,8 +578,8 @@ func compareSemanticFact(spec checkpointRegistration, result Result, facts []val
 func semanticHasFact(facts []value, refs []Evidence) bool {
 	return slices.ContainsFunc(facts, func(fact value) bool {
 		return slices.ContainsFunc(refs, func(ref Evidence) bool {
-			return fact.source.materialKey() == ref.materialKey() && fact.source.Location == ref.Location &&
-				strings.Contains(comparable(ref.Quote), comparable(fact.text))
+			return fact.source.materialKey() == ref.materialKey() &&
+				(strings.Contains(comparable(ref.Quote), comparable(fact.text)) || fact.source.Location == ref.Location)
 		})
 	})
 }
@@ -566,6 +630,12 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 	}
 	causalPass := job.compact && item.Status == "pass" && checkpointEvidenceKinds[spec.CheckpointID] == "causal"
 	if causalPass {
+		if item.Causal == nil && len(item.Evidence) > 0 {
+			if evidence := recoverLocalCausalReceipt(spec, job, item.Evidence, index); len(evidence) != 0 {
+				return Result{RuleID: spec.RuleID, CheckKeys: []string{spec.CheckpointID},
+					Status: "pass", Message: "已核对报告原文所载侵害客体、程度和具体后果", Evidence: evidence}
+			}
+		}
 		roles, valid := causalEvidenceFor(spec, job, item, index)
 		if !valid {
 			return manual

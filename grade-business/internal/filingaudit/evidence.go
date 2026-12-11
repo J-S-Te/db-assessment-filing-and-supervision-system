@@ -83,14 +83,20 @@ type Evidence struct {
 	WordAnchor         WordEvidenceAnchor `json:"wordAnchor,omitzero"`
 	PDFAnchor          PDFEvidenceAnchor  `json:"pdfAnchor,omitzero"`
 	VerificationStatus string             `json:"verificationStatus,omitempty"`
+	HighlightSnippet   string             `json:"highlightSnippet,omitempty"`
+	PreviewText        string             `json:"previewText,omitempty"`
+	AnchorRole         string             `json:"anchorRole,omitempty"`
 }
 
-// WordEvidenceAnchor 标记 Word 原件段落及可用的物理单元格坐标。
+// WordEvidenceAnchor 保留 Word 原件段落、展开后的业务格位和未展开的原始单元格。
 type WordEvidenceAnchor struct {
-	Paragraph int `json:"paragraph"`
-	Table     int `json:"table,omitempty"`
-	Row       int `json:"row,omitempty"`
-	Column    int `json:"column,omitempty"`
+	Paragraph  int `json:"paragraph"`
+	Table      int `json:"table,omitempty"`
+	Row        int `json:"row,omitempty"`
+	Column     int `json:"column,omitempty"`
+	TableIndex int `json:"tableIndex,omitempty"`
+	RawRow     int `json:"rawRow,omitempty"`
+	RawCol     int `json:"rawCol,omitempty"`
 }
 
 // PDFEvidenceAnchor 是同版本原件的物理页和 PDF 用户坐标矩形。
@@ -151,6 +157,8 @@ func redactEvidence(ref Evidence) Evidence {
 	ref.FileName = maskPersonalData(ref.FileName)
 	ref.Location = maskPersonalData(ref.Location)
 	ref.Quote = maskPersonalData(ref.Quote)
+	ref.HighlightSnippet = maskPersonalData(ref.HighlightSnippet)
+	ref.PreviewText = maskPersonalData(ref.PreviewText)
 	return ref
 }
 
@@ -176,6 +184,7 @@ type Result struct {
 
 // TopologyComparison 保存同一设备的一项图文比对与独立可定位的引文。
 type TopologyComparison struct {
+	Field    string     `json:"field,omitempty"`
 	Subject  string     `json:"subject"`
 	Status   string     `json:"status"`
 	Message  string     `json:"message"`
@@ -262,6 +271,9 @@ func collect(docs []Document) entries {
 			group["system"] = append(group["system"], reportConclusionNames(doc)...)
 		}
 		for i, line := range doc.Lines {
+			if doc.Kind == form && templateInstructionText(fieldText(line.Text)) {
+				continue
+			}
 			lookahead := 1
 			if doc.Kind == form {
 				// 旧版 Word 备案表的标签与取值分段，允许跳过空行与版式标记。

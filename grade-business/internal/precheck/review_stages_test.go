@@ -18,6 +18,10 @@ func TestReviewStagesKeepSkippedVision(t *testing.T) {
 	if nodes[3].Reason != "视觉核验未开启" {
 		t.Fatalf("未开启视觉要有独立原因：%+v", nodes[3])
 	}
+	nodes = reviewStages(job, true, 0, 0, "当前未配置支持图像识别的视觉模型（DEEPSEEK_VISION_MODEL 未设置）")
+	if nodes[3].Reason != "当前未配置支持图像识别的视觉模型（DEEPSEEK_VISION_MODEL 未设置）" {
+		t.Fatalf("视觉模型缺失原因未传递：%+v", nodes[3])
+	}
 	nodes = reviewStages(job, true, 1, 80)
 	if nodes[3].Status != "completed" || nodes[3].ImageCount != 1 || *nodes[3].DurationMS != 80 {
 		t.Fatalf("图片实际核验量及耗时未登记：%+v", nodes[3])

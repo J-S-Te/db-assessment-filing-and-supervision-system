@@ -142,3 +142,30 @@ func TestBatchCrossRulesKeepProvenRegionWhenAnotherTableIsMissing(t *testing.T) 
 		t.Fatalf("first complete object should retain its anonymous Table IV: %+v", tech)
 	}
 }
+
+// TestBatchCrossHiddenTechnologyMention 用途 验证报告出现 AI 关键词而表四全部填否时只形成待核冲突。
+// 参数 t 为合成表四和报告正文测试环境。
+// 返回值 无。
+func TestBatchCrossHiddenTechnologyMention(t *testing.T) {
+	tables := batchCrossFixtureTables()[:5]
+	docs := []Document{inventoryWordFixture(t, "", tables), batchCrossFixtureReport("report-a", "合成甲系统", "260001",
+		"本系统部署人工智能智能助手。", "", "数据类别：用户信息。", "")}
+	plan := PlanAuditSubchecks(docs, Unit{})
+	check := batchCrossFixtureCheck(t, plan, "CROSS_NEW_TECH_CONFLICT", "合成甲系统")
+	if check.Status != "insufficient_evidence" || !strings.Contains(check.Message, "人工智能") || len(check.Evidence) < 2 {
+		t.Fatalf("AI 关键词与表四填否应形成带两侧证据的待核：%+v", check)
+	}
+}
+
+// TestBatchCrossNamedDataFlowConflict 用途 验证具名系统数据交互与表六 10/11 均填无时直接形成缺陷。
+// 参数 t 为合成报告和表六测试环境。
+// 返回值 无。
+func TestBatchCrossNamedDataFlowConflict(t *testing.T) {
+	tables := batchCrossFixtureTables()[:5]
+	docs := []Document{inventoryWordFixture(t, "", tables), batchCrossFixtureReport("report-a", "合成甲系统", "260001",
+		"", "本系统与融合门户存在数据交互。", "", "")}
+	check := batchCrossFixtureCheck(t, PlanAuditSubchecks(docs, Unit{}), "CROSS_DATA_FLOW_CONFLICT", "合成甲系统")
+	if check.Status != "issue_found" || !strings.Contains(check.Message, "数据交换") || len(check.Evidence) < 3 {
+		t.Fatalf("具名系统数据交互应形成三处原文缺陷：%+v", check)
+	}
+}

@@ -6,39 +6,80 @@ import (
 	"strings"
 )
 
-var (
-	reportAccountableUnit  = regexp.MustCompile(`^([^，。；]{2,56}?)(?:为|是)(?:该|本)?(?:定级对象的)?定级责任单位`)
-	reportDutyBearer       = regexp.MustCompile(`网络安全保护义务由([^，。；]{2,56}?)(?:负责)?履行`)
-	reportInternalService  = regexp.MustCompile(`(?:面向|供|为)(?:本单位|本机构|档案室)?内部[^，。；]{0,15}(?:人员|员工|用户)(?:使用|提供|办理)`)
-	reportSupportStatement = regexp.MustCompile(`(?:本系统|本平台|本定级对象)(?:为|作为)[^。；\n，,]{0,50}(?:提供基础支撑|提供平台服务|提供基础设施服务)|向(?:其他|其它)定级对象提供(?:技术|基础)?支撑`)
+const (
+	supportInfrastructureType = `(?:云计算平台|云服务平台|政务云平台|大数据平台|基础网络设施|网络基础设施|基础网络平台)`
+	reportSupportSubject      = `(?:本系统|本平台|本定级对象)`
+	otherClassifiedSystems    = `(?:其他|其它|多个|多套)(?:独立)?(?:定级系统|定级对象)`
 )
 
-// independentSupportExemption 用途 由备案表独立系统选项或报告明确的内部业务服务判定 R10-03 适用性。
+var (
+	reportAccountableUnit    = regexp.MustCompile(`^([^，。；]{2,56}?)(?:为|是)(?:该|本)?(?:定级对象的)?定级责任单位`)
+	reportDutyBearer         = regexp.MustCompile(`网络安全保护义务由([^，。；]{2,56}?)(?:负责)?履行`)
+	reportInfrastructureName = regexp.MustCompile(supportInfrastructureType + `$`)
+	reportInfrastructureRole = regexp.MustCompile(
+		`^` + reportSupportSubject + `(?:本身|自身)?(?:为|是|属于|作为)(?:一个|一套)?` +
+			supportInfrastructureType + `(?:$|[，,。；、]|(?:主要)?(?:提供|承载|具备|用于))`)
+	reportSupportStatement = regexp.MustCompile(
+		`^(?:` + reportSupportSubject + `(?:本身|自身)?(?:实际|主要)?(?:为|是|属于|作为)?(?:一个|一套)?` +
+			`(?:承载|托管|支撑)` + otherClassifiedSystems + `|` +
+			`(?:` + reportSupportSubject + `(?:主要|统一|负责)?)?(?:向|为)` + otherClassifiedSystems +
+			`[^。；\n，,]{0,35}提供(?:统一|公共)?(?:技术|平台|基础设施|基础)?支撑)`)
+	reportBusinessService = regexp.MustCompile(
+		`(?:提供|办理|处理|支持|实现|开展|服务于|用于|具有|功能包括|服务包括|供)[^。；\n，,]{2,}`)
+)
+
+// localSupportSystemCheck 用途 结清普通业务系统的适用性，明确成立的基础支撑类系统继续取证。
 // 参数 object、spec 为已识别的定级对象和支撑系统检查点。
-// 返回值 原件明确属于独立业务服务且无同报告支撑声明时的不适用回执。
-func independentSupportExemption(object semanticObject, spec checkpointRegistration) (AuditSubcheck, bool) {
-	if object.unresolved || len(object.documents) == 0 {
-		return AuditSubcheck{}, false
-	}
+// 返回值 不适用或适用性不明的本地回执，确认应提取支撑对象等级时返回假。
+func localSupportSystemCheck(object semanticObject, spec checkpointRegistration) (AuditSubcheck, bool) {
 	reportDoc := object.documents[len(object.documents)-1]
-	if reportDoc.Kind != report || slices.ContainsFunc(reportDoc.Lines, func(line Line) bool {
-		return reportSupportStatement.MatchString(line.Text)
-	}) {
+	if !object.unresolved && reportDoc.UnreadableReason == "" && actualReportSupportRole(reportDoc) {
 		return AuditSubcheck{}, false
 	}
-	ref, message := independentSupportEvidence(object.documents[0], reportDoc)
-	if ref.Location == "" {
-		return AuditSubcheck{}, false
-	}
+
 	check := AuditSubcheck{RuleID: spec.RuleID, Key: spec.CheckpointID, Title: "R10-03 支撑系统的等级",
-		Status: "not_applicable", Message: message, Evidence: []Evidence{ref}}
+		Status: "insufficient_evidence", Message: "未能从实际业务或系统服务说明确认支撑系统等级是否适用。"}
 	setFieldOccurrence(&check, reportDoc, "")
+	if !object.unresolved && reportDoc.UnreadableReason == "" {
+		if ref, message := independentSupportEvidence(object.documents[0], reportDoc); ref.Location != "" {
+			check.Status, check.Message, check.Evidence = "not_applicable", message, []Evidence{ref}
+		}
+	}
 	return check, true
 }
 
-// independentSupportEvidence 用途 查找与外部平台支撑无关的明确业务服务原文。
-// 参数 filing、reportDoc 为备案表候选和当前对象的定级报告。
-// 返回值 同对象独立选项或内部服务说明及对应理由，无实际依据时返回空值。
+// actualReportSupportRole 用途 判断被定级的系统本身是否属于基础设施或承载其他独立定级对象。
+// 参数 doc 为当前定级对象的报告。
+// 返回值 实填名称明确属于受检平台类型，或报告正文有当前对象的支撑声明时为真。
+func actualReportSupportRole(doc Document) bool {
+	for _, name := range coreObjectNames(doc) {
+		if reportInfrastructureName.MatchString(dateObjectName(name.text)) {
+			return true
+		}
+	}
+	for i, line := range actualProtectionLines(doc.Lines) {
+		if doc.Lines[i].Structure != nil && doc.Lines[i].Structure.Table != 0 {
+			continue
+		}
+		if supportRoleClaim(line.Text) {
+			return true
+		}
+	}
+	return false
+}
+
+// supportRoleClaim 用途 识别当前对象承载其他独立系统或自身属于基础设施的明确陈述。
+// 参数 text 为已提取的当前定级报告正文。
+// 返回值 存在肯定的支撑角色表述时为真。
+func supportRoleClaim(text string) bool {
+	return slices.ContainsFunc(auditFactClauses(text), func(clause string) bool {
+		return reportInfrastructureRole.MatchString(clause) || reportSupportStatement.MatchString(clause)
+	})
+}
+
+// independentSupportEvidence 用途 定位独立业务系统的勾选项或实际服务正文。
+// 参数 filing、reportDoc 为同对象备案表候选和定级报告。
+// 返回值 能说明不适用的原文和原因，缺乏可定位的实填时返回空值。
 func independentSupportEvidence(filing, reportDoc Document) (Evidence, string) {
 	if groups := filingSubcheckTables(filing, 2); filing.Kind == form && len(groups) == 1 {
 		claims, _ := formInterconnectionClaims(filing, groups[0])
@@ -51,15 +92,17 @@ func independentSupportEvidence(filing, reportDoc Document) (Evidence, string) {
 			}
 		}
 	}
-	if !completeWordAuditReport(reportDoc) {
-		return Evidence{}, ""
-	}
-	for i, section := range semanticSectionCodes(reportDoc) {
-		line := reportDoc.Lines[i]
-		if section == "R10" && reportInternalService.MatchString(line.Text) {
-			if ref, ok := semanticOriginalAnchor(reportDoc, reportDoc.evidenceAt(line.Location,
-				evidenceQuote(maskPersonalData(line.Text)))); ok {
-				return ref, "报告 R10 记载系统为内部人员提供业务功能，未说明为其他定级对象提供平台支撑。"
+	sections := semanticSectionCodes(reportDoc)
+	for i, line := range actualProtectionLines(reportDoc.Lines) {
+		if sections[i] != "R10" && sections[i] != "R03" {
+			continue
+		}
+		for _, clause := range auditFactClauses(line.Text) {
+			if reportBusinessService.MatchString(clause) {
+				ref := reportDoc.evidenceAt(line.Location, evidenceQuote(maskPersonalData(clause)))
+				if anchored, ok := semanticOriginalAnchor(reportDoc, ref); ok {
+					return anchored, "报告记载本系统提供业务应用服务，支撑系统等级不适用。"
+				}
 			}
 		}
 	}

@@ -92,14 +92,16 @@ func readMain(entries []*zip.File) ([]byte, error) {
 }
 
 type paragraphReader struct {
-	stack      []xml.Name
-	body       int
-	paragraph  int
-	text       int
-	buffer     strings.Builder
-	paragraphs []string
-	gotBody    bool
-	checkboxes docxCheckboxReader
+	stack          []xml.Name
+	body           int
+	paragraph      int
+	text           int
+	buffer         strings.Builder
+	paragraphs     []string
+	gotBody        bool
+	checkboxes     docxCheckboxReader
+	tableCount     int
+	tablePositions []wordTablePosition
 }
 
 type paragraphObserver func(xml.Token, *paragraphReader, int, int)
@@ -121,9 +123,17 @@ func readParagraphs(source []byte, tables *tableReader, observe paragraphObserve
 		}
 		switch node := token.(type) {
 		case xml.StartElement:
+			if isWordName(node.Name) && (node.Name.Local == "del" || node.Name.Local == "delText" ||
+				node.Name.Local == "moveFrom" || node.Name.Local == "sdtPr" && state.paragraph == 0) {
+				if decoder.Skip() != nil {
+					return nil, ErrInvalid
+				}
+				continue
+			}
 			if !state.start(node) {
 				return nil, ErrInvalid
 			}
+			state.startTablePosition(node.Name)
 			if observe != nil {
 				observe(node, &state, before, int(decoder.InputOffset()))
 			}
@@ -144,6 +154,7 @@ func readParagraphs(source []byte, tables *tableReader, observe paragraphObserve
 			if tables != nil {
 				tables.end(node.Name, &state)
 			}
+			state.endTablePosition(len(state.stack) + 1)
 		case xml.CharData:
 			if state.text > 0 {
 				state.buffer.Write(node)

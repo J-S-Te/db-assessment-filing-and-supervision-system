@@ -26,7 +26,7 @@ func RenderWordPDF(ctx context.Context, source io.ReaderAt, size int64) (*os.Fil
 	if err != nil {
 		return nil, nil, ErrDOCConverterUnavailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	select {
 	case docConversionSlots <- struct{}{}:
