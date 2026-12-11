@@ -1,5 +1,4 @@
-// 正式 M8 页面复用监管平台的会话和真实只读接口，批注示例独立显示。
-import { mountEvidenceWorkspace, readRun as parseRun, reportPDFs } from './review-evidence.mjs';
+// 审核工作台复用监管平台的会话，报告原件和审核结果在智能对照审阅页展示。
 
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
 const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -139,7 +138,7 @@ export function routeHref(name, reportID = '') {
   if (reportID) casePath(reportID);
   return '#' + name + (reportID ? '?report=' + encodeURIComponent(reportID) : '');
 }
-// 用途 将报告详情的审阅入口指向同一报告的「问题与证据」。
+// 用途 打开同一份报告的智能对照审阅页。
 // 参数 reportID 为当前已授权报告的 UUID。
 // 返回值 带报告上下文的站内链接 HTML。
 export function evidenceEntry(reportID) {
@@ -238,10 +237,9 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     localStorage.setItem(railKey, next ? '1' : '0');
   }
   const compactReports = window.matchMedia('(max-width:1050px)');
-  const state = { actor: null, reports: null, report: null, files: null, events: null, knowledge: null, entry: null, run: null, runNotice: '', errors: {}, loading: true, cursor: '', previous: [], next: '', filters: { keyword: '', status: '' }, kbCursor: '', kbPrevious: [], kbNext: '', kbFilters: { keyword: '', category: '' }, entryID: '', detailTab: 'overview', resultTab: 'ai', route: { name: 'dashboard', reportID: '' } };
+  const state = { actor: null, reports: null, report: null, files: null, events: null, knowledge: null, entry: null, errors: {}, loading: true, cursor: '', previous: [], next: '', filters: { keyword: '', status: '' }, kbCursor: '', kbPrevious: [], kbNext: '', kbFilters: { keyword: '', category: '' }, entryID: '', detailTab: 'overview', resultTab: 'ai', route: { name: 'dashboard', reportID: '' } };
   let generation = 0, controller, timer, checked = '', active = false;
   let reportListScroll = 0, compactListScroll = 0, reportFocus = null;
-  let evidenceView;
   const selectedID = () => state.route.reportID;
   const href = name => routeHref(name, selectedID());
   // 用途 绘制各业务页面的统一标题和现有操作区。
@@ -493,16 +491,12 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       return `<section class="panel">${tabs}</section>`;
     });
   }
-  // 用途 在现有「问题与证据」内提供报告原件和批注工作台。
-  // 参数 无，报告和附件读取状态来自当前授权页面。
-  // 返回值 工作台挂载点或明确的材料加载及失败状态。
+  // 用途 从「问题与证据」进入所选报告的智能对照审阅页。
+  // 参数 无，报告上下文来自当前导航。
+  // 返回值 报告选择提示或正式审阅入口。
   function issues() {
-    const back = readySelection() ? link('返回报告详情', href('reports')) : '';
-    return workflowPage('问题与证据', '对照报告原件、审核批注和证据页。', () => {
-      if (state.errors.files) return errorBox('files');
-      if (state.files === null) return empty('正在读取报告材料', '正在核对当前报告的正文附件…');
-      return '<div id="m8-evidence-workspace"></div>';
-    }, back);
+    return workflowPage('问题与证据', '选择报告后可对照原件和审核发现。', () =>
+      panel('问题与证据', evidenceEntry(selectedID())));
   }
   // 用途 展示报告的人工办理入口、已保存意见和机器发现状态。
   // 参数 无，读取当前报告、材料和办理记录。
@@ -549,73 +543,6 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       `<div class="two-column">${panel('当前登录身份', `<dl class="m8-definition"><div><dt>用户</dt><dd>${value(actor.name)}</dd></div><div><dt>平台角色</dt><dd>${value(roleLabels[actor.roleCode] || '平台账号')}</dd></div><div><dt>数据范围</dt><dd>${escapeHTML(area)}</dd></div><div><dt>登录来源</dt><dd>监管平台原会话</dd></div></dl>${link('返回原平台', actor.home === '/filings' ? '/filings' : '/')}`)}${panel('访问边界', `<ul class="m8-boundaries"><li>报告、材料与办理记录由服务端按现有范围校验。</li><li>当前报告可见范围：${escapeHTML(area)}。</li><li>首次改密、会话过期及账号停用沿用原平台规则。</li></ul>`)}</div><div class="section-gap">${panel('会话已授予的功能标识', permissions.length ? `<div class="m8-permission-tags">${permissions.map(item => `<code>${escapeHTML(item)}</code>`).join('')}</div><p class="muted section-gap">功能标识用于解释当前平台会话，实际操作仍由服务端及具体报告状态决定。</p>` : empty('未返回功能标识', '请刷新重新验证当前平台会话。', '', 'shield'))}</div>`;
   }
   const screens = { dashboard, reports, upload, execution, results, issues, review, rules, history, permissions };
-  // 用途 在同一授权报告重新渲染时保留预览，切换报告或失去授权时释放资源。
-  // 参数 无，使用当前会话、报告、附件和已更新的挂载点。
-  // 返回值 无。
-  function syncEvidenceView() {
-    const reportID = selectedID();
-    const actor = state.actor;
-    const actorKey = actor ? JSON.stringify([actor.id, actor.roleCode, actor.name, actor.areaCode]) : null;
-    const unavailable = state.errors.report || state.errors.files || (!state.loading && !readySelection());
-    if (evidenceView && (state.route.name !== 'issues' || reportID !== evidenceView.reportID ||
-      unavailable || (actor && actorKey !== evidenceView.actorKey))) {
-      evidenceView.dispose();
-      evidenceView = undefined;
-    }
-    const target = el('m8-evidence-workspace');
-    if (!target || !actor || !readySelection() || state.files === null) return;
-
-    // 首次进入先等审核批次与材料一起读完，避免先挂空态再重建导致原件加载两次。
-    if (!evidenceView && state.loading) return;
-    const files = reportPDFs(state.files);
-    const attachmentKey = JSON.stringify(files.map(({ id, fileName }) => [id, fileName]));
-    // 刷新期间沿用已挂载视图的批次标识；批次或判定变化后整体重建，以服务端结果为准。
-    const runKey = state.loading && evidenceView ? evidenceView.runKey
-      : JSON.stringify([state.run?.runId ?? '', state.run?.items.map(item => item.decision?.decidedAt ?? '') ?? [], state.errors.run || state.runNotice]);
-    if (evidenceView?.attachmentKey === attachmentKey && evidenceView.runKey === runKey) {
-      target.replaceWith(evidenceView.root);
-      return;
-    }
-    evidenceView?.dispose();
-    const dispose = mountEvidenceWorkspace(target, {
-      files,
-      run: state.run,
-      runNotice: state.errors.run || state.runNotice,
-      reportTitle: state.report.systemName,
-      urlFor: id => '/api/v1' + attachmentPath(reportID, id),
-      onAuthError: status => fatal(Object.assign(new Error('当前会话无权读取报告原件。'), { status })),
-      decide: (runID, itemID, decision) => saveDecision(reportID, runID, itemID, decision),
-    });
-    evidenceView = { root: target, reportID, actorKey, attachmentKey, runKey, dispose };
-  }
-
-  // 用途 保存一条人工判定；网关对未登记路径统一回 403，与权限不足无法区分，由工作台按"未接入"提示。
-  // 参数 reportID、runID、itemID 为当前报告、批次与条目，decision 为判定编码。
-  // 返回值 与服务端一致的判定记录。
-  async function saveDecision(reportID, runID, itemID, decision) {
-    await request(casePath(reportID) + '/ai-review/runs/' + encodeURIComponent(runID) + '/decisions', undefined,
-      { method: 'POST', body: { item_id: itemID, decision, comment: '' } });
-    return { decision, comment: '', decidedBy: '', decidedAt: new Date().toISOString() };
-  }
-  // 用途 读取所选报告最近一次审核批次；接口未接入或尚未运行时给出说明而不是报错。
-  // 参数 signal 为本轮请求的取消信号，own 为本轮代次。
-  // 返回值 读取任务。
-  async function readLatestRun(signal, own) {
-    try {
-      const result = await request(casePath(selectedID()) + '/ai-review/runs/latest', signal);
-      if (own !== generation) return;
-      state.run = parseRun(result);
-      state.runNotice = '';
-    } catch (error) {
-      if (own !== generation || error.name === 'AbortError') return;
-      if (error.status === 401) { fatal(error); return; }
-      if (error.status === 403 || error.status === 404) {
-        state.run = null;
-        state.runNotice = '该报告尚未运行智能审核，或审核接口尚未接入本环境。';
-      } else state.errors.run = error.message;
-    }
-    if (own === generation) render();
-  }
   // 用途 重新渲染当前页，并在更新 DOM 后恢复目录滚动和可用控件的焦点。
   // 参数 无，当前路由和读取状态来自页面状态。
   // 返回值 无。
@@ -637,11 +564,9 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     el('content').setAttribute('aria-busy', String(state.loading));
     if (!state.actor) {
       el('content').innerHTML = empty(state.loading ? '正在进入审核工作空间' : '暂不可访问审核工作空间', state.loading ? '校验平台账号与报告范围…' : '请刷新重试，或返回原平台核对账号权限。', state.loading ? '' : '<button type="button" class="button" data-refresh>重新校验</button>', 'shield');
-      syncEvidenceView();
       return;
     }
     el('content').innerHTML = screens[route.name]();
-    syncEvidenceView();
     if (route.name === 'reports') restoreReportView();
     if (focus && ['report-keyword', 'report-status', 'knowledge-keyword', 'knowledge-category'].includes(focus)) {
       const field = el(focus);
@@ -676,8 +601,6 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   }
   function clearData() {
     state.reports = state.report = state.files = state.events = state.knowledge = state.entry = null;
-    state.run = null;
-    state.runNotice = '';
     state.next = state.kbNext = '';
     if (el('m8-dialog').open) el('m8-dialog').close();
     el('m8-dialog-content').replaceChildren();
@@ -754,7 +677,6 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
         tasks.push(read('files', casePath(id) + '/attachments', result => { state.files = readAttachments(result); }));
         tasks.push(read('events', casePath(id) + '/review-history', result => { state.events = readHistory(result); }));
       }
-      if (selectedID() && state.route.name === 'issues') tasks.push(readLatestRun(signal, own));
       if (state.route.name === 'rules' && actor.pages.includes('/knowledge')) {
         tasks.push(read('knowledge', knowledgeQuery({ ...state.kbFilters, cursor: state.kbCursor }), result => {
           const page = readPage(result);
