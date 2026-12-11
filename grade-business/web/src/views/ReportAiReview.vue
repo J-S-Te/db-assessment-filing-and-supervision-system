@@ -8,7 +8,7 @@ import { api, ApiError, errorText, isAbort } from '../lib/api'
 import type { Attachment, CaseAttachmentPage, CaseDetail } from '../lib/domain'
 import { session } from '../lib/session'
 import {
-  adjacentIssuePage, canCancelJob, decisionLabels, formatBatchLabel, isActiveJobStatus, issuePages, issueTargetPage,
+  adjacentIssuePage, canCancelJob, decisionLabels, isActiveJobStatus, issuePages, issueTargetPage,
   matchesRun, readReviewRun, reviewModeLabels, reviewStartInput, runLabels,
   type Decision, type HumanDecision, type Issue, type ReviewRun, type ReviewJob, type ReviewJobPage,
   type ReviewMode, type RunCapabilities,
@@ -28,9 +28,8 @@ const capabilities = ref<RunCapabilities | null>(null)
 const materialRevision = ref<number>()
 const reviewPages = ref('')
 const mode = ref<ReviewMode>('AI')
-const jobs = ref<ReviewJob[]>([])
 const currentJob = ref<ReviewJob | null>(null)
-const selectedJob = computed(() => jobs.value.find(job => job.id === run.value?.run_id) ?? currentJob.value)
+const selectedJob = computed(() => run.value && currentJob.value?.id === run.value.run_id ? currentJob.value : null)
 const canStart = computed(() => Boolean(capabilities.value?.enabled && capabilities.value.profile &&
   capabilities.value.modes.length && materialRevision.value !== undefined))
 const runResolved = ref(false)
@@ -99,7 +98,6 @@ let pageRequest: AbortController | undefined
 let checksumRequest: AbortController | undefined
 let actionRequest: AbortController | undefined
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
-let focusedJob = ''
 let statusAttempt = 0
 let manualOriginalChoice = false
 let startRetry: { signature: string; key: string } | undefined
@@ -117,14 +115,15 @@ async function readLatest(signal: AbortSignal) {
   const own = ++statusAttempt
   issueNotice.value = ''
   try {
-    const suffix = focusedJob ? '/' + encodeURIComponent(focusedJob) + '/page-view' : '/latest'
-    const value = await api<unknown>(runsPath.value + suffix, { signal })
+    const value = await api<unknown>(runsPath.value + '/latest', { signal })
     if (signal.aborted || own !== statusAttempt) return
     progressRetrying.value = false
-    const wasActive = activeRun(run.value)
+    const previous = run.value
     const nextRun = value === undefined || value === null ? null : readReviewRun(value)
+    const changedBatch = previous && previous.run_id !== nextRun?.run_id
+    if (changedBatch) manualOriginalChoice = false
     const switchedOrCompleted = nextRun && isComplete(nextRun) &&
-      (run.value?.run_id !== nextRun.run_id || !isComplete(run.value))
+      (previous?.run_id !== nextRun.run_id || !isComplete(previous))
     run.value = nextRun
     runResolved.value = true
     if (nextRun && switchedOrCompleted && !manualOriginalChoice) {
@@ -133,7 +132,7 @@ async function readLatest(signal: AbortSignal) {
     } else if (!isComplete(nextRun) && viewingArchive.value) {
       attachment.value = files.value[0]?.id ?? ''
     }
-    if (wasActive && !activeRun(nextRun) && pageRequest) {
+    if ((changedBatch || (activeRun(previous) && !activeRun(nextRun))) && pageRequest) {
       void readConfiguration(pageRequest.signal)
     }
   } catch (error) {
@@ -163,7 +162,6 @@ async function readConfiguration(signal: AbortSignal) {
         !Number.isSafeInteger(jobPage.materialRevision)) throw new Error('任务配置回执不完整。')
     capabilities.value = settings
     materialRevision.value = jobPage.materialRevision
-    jobs.value = jobPage.items
     currentJob.value = jobPage.items[0] ?? null
     if (!settings.modes.includes(mode.value)) {
       mode.value = settings.modes.includes('AI') ? 'AI' : settings.modes.includes('SEMANTIC') ? 'SEMANTIC' : 'DETERMINISTIC'
@@ -189,9 +187,7 @@ async function load() {
   files.value = []
   capabilities.value = null
   materialRevision.value = undefined
-  jobs.value = []
   currentJob.value = null
-  focusedJob = ''
   manualOriginalChoice = false
   startRetry = undefined
   reviewPages.value = ''
@@ -281,16 +277,6 @@ function refreshReview() {
   void readConfiguration(pageRequest.signal)
 }
 
-/** 切换到当前报告的指定历史审核批次，并自动对齐其原件与页级结果。 */
-function switchBatch(runID: string) {
-  if (!runID || runID === run.value?.run_id || !pageRequest) return
-  focusedJob = runID
-  manualOriginalChoice = false
-  active.value = ''
-  actionNotice.value = actionError.value = ''
-  void readLatest(pageRequest.signal)
-}
-
 /** 取消正在排队或执行中的审核任务（仅发起人或系统管理员可用）。 */
 async function cancelRun() {
   const target = selectedJob.value
@@ -304,7 +290,6 @@ async function cancelRun() {
       method: 'POST', body: {}, signal: next.signal,
     })
     if (next.signal.aborted) return
-    jobs.value = jobs.value.map(item => item.id === updated.id ? updated : item)
     if (currentJob.value?.id === updated.id) currentJob.value = updated
     actionNotice.value = updated.status === 'CANCELLED' ? '已取消审核任务。' : '已提交取消请求，正在停止当前任务…'
     if (pageRequest) await readLatest(pageRequest.signal)
@@ -370,9 +355,8 @@ async function start() {
     if (!job || job.reportId !== props.id || job.attachmentId !== input.attachmentId || !job.id) {
       throw new Error('服务端任务回执与所选报告或原件不一致。')
     }
-    focusedJob = job.id
     currentJob.value = job
-    jobs.value = [job, ...jobs.value.filter(item => item.id !== job.id)]
+    manualOriginalChoice = false
     run.value = ['COMPLETED', 'COMPLETED_WITH_GAPS'].includes(job.status) ? null : readReviewRun({
       run_id: job.id, attachment_id: job.attachmentId, report_sha256: job.sourceSha256,
       status: job.status, items: [], limitations: [], failure_code: job.failureCode,
@@ -457,11 +441,6 @@ function resizeByKey(event: KeyboardEvent) {
         </div>
       </div>
       <div v-if="report" class="review-actions">
-        <select v-if="jobs.length > 1" class="review-control batch-select" :value="run?.run_id || jobs[0]?.id"
-          aria-label="切换审核批次" :disabled="loading || Boolean(deciding)"
-          @change="switchBatch(($event.target as HTMLSelectElement).value)">
-          <option v-for="job in jobs" :key="job.id" :value="job.id">{{ formatBatchLabel(job) }}</option>
-        </select>
         <span v-if="run" class="review-status" :data-status="run.status">
           {{ cancelPending ? '取消中' : runLabels[run.status] }}
         </span>
@@ -678,7 +657,6 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .review-control:enabled:hover { border-color: #9eb6cd; background: #f1f6fb; }
 .review-control:disabled { opacity: .55; cursor: default; }
-.batch-select { max-width: 260px; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .review-cancel { border-color: #e4b4b0; color: #9a2825; background: #fff6f5; }
 .review-cancel:enabled:hover { border-color: #d08882; background: #fdeae8; }
 .review-cancel svg { color: currentColor; }

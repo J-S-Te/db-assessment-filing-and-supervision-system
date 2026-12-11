@@ -463,7 +463,9 @@ func TestReportAIReviewLifecycle(t *testing.T) {
 	for _, target := range []string{path + "/latest", path + "/" + job.ID + "/page-view"} {
 		view := hit(area, "GET", target, nil, 200).Body.String()
 		if !strings.Contains(view, `"primary_page":1`) || !strings.Contains(view, "合成问题") ||
-			!strings.Contains(view, job.ID) || !strings.Contains(view, digest) {
+			!strings.Contains(view, job.ID) || !strings.Contains(view, digest) ||
+			!strings.Contains(view, `"markdown_available":true`) ||
+			strings.Contains(view, "仅合成接口测试") {
 			t.Fatal("缺少同原件的页级结果", view)
 		}
 		var payload struct {
@@ -486,6 +488,17 @@ func TestReportAIReviewLifecycle(t *testing.T) {
 			t.Fatal("页级结果缺少真实阶段进度", payload.Progress)
 		}
 	}
+	markdownPath := path + "/" + job.ID + "/markdown"
+	download := hit(area, "GET", markdownPath, nil, 200)
+	if download.Header().Get("Content-Type") != "text/markdown; charset=utf-8" ||
+		!strings.Contains(download.Body.String(), "合成问题") ||
+		!strings.Contains(download.Body.String(), "第 1 页原文** 合成原文") ||
+		strings.Contains(download.Body.String(), "仅合成接口测试") {
+		t.Fatalf("下载缺少正式问题证据或含有内部限制：%s", download.Body.String())
+	}
+	hit(nil, "GET", markdownPath, nil, 401)
+	hit(institution, "GET", markdownPath, nil, 403)
+	hit(area, "GET", "/api/v1/reports/"+other+"/ai-review/runs/"+job.ID+"/markdown", nil, 404)
 	stages := hit(area, "GET", path+"/"+job.ID+"/events", nil, 200).Body.String()
 	if !strings.Contains(stages, "COMPLETED_WITH_GAPS") || !strings.Contains(stages, "VALIDATING") {
 		t.Fatal("缺少持久化终态事件", stages)
@@ -544,6 +557,24 @@ func TestReportAIReviewLifecycle(t *testing.T) {
 	}
 	wait(second.ID, "PARSING")
 	waitForCalls(2)
+	list := hit(area, "GET", path, nil, 200).Body.String()
+	if !strings.Contains(list, second.ID) || strings.Contains(list, job.ID) {
+		t.Fatal("任务列表应只返回当前批次", list)
+	}
+	latest := hit(area, "GET", path+"/latest", nil, 200).Body.String()
+	if !strings.Contains(latest, second.ID) || !strings.Contains(latest, `"status":"PARSING"`) ||
+		strings.Contains(latest, "合成问题") || strings.Contains(latest, `"markdown_available"`) {
+		t.Fatal("当前批次执行期间应显示进度", latest)
+	}
+	hit(area, "GET", path+"/"+job.ID+"/page-view", nil, 404)
+	hit(area, "GET", markdownPath, nil, 404)
+	hit(area, "GET", path+"/"+second.ID+"/markdown", nil, 409)
+	var archiveRetained bool
+	if err := db.QueryRow(t.Context(), `SELECT result->'findings' @> '[{"finding_id":"f-1"}]'
+		AND result->'checks' @> '[{"instance_id":"i-1"}]' FROM report_ai_review_runs WHERE id=$1`,
+		job.ID).Scan(&archiveRetained); err != nil || !archiveRetained {
+		t.Fatalf("历史批次仍须保留原始问题和台账：%v %v", archiveRetained, err)
+	}
 	hit(area, "POST", path+"/"+second.ID+"/cancel", map[string]any{}, 200)
 	wait(second.ID, "CANCELLED")
 	hit(area, "GET", path+"/"+second.ID+"/result", nil, 409)
@@ -553,6 +584,11 @@ func TestReportAIReviewLifecycle(t *testing.T) {
 	j := wait(bad.ID, "FAILED")
 	if j.FailureCode != "RESULT_IDENTITY_INVALID" {
 		t.Fatal("坏结果未按身份错误拒收")
+	}
+	latest = hit(area, "GET", path+"/latest", nil, 200).Body.String()
+	if !strings.Contains(latest, bad.ID) || !strings.Contains(latest, `"status":"FAILED"`) ||
+		strings.Contains(latest, "合成问题") {
+		t.Fatal("当前批次失败后应显示该批次状态", latest)
 	}
 	hit(area, "GET", path+"/"+bad.ID+"/findings", nil, 409)
 	engine.bad.Store(false)

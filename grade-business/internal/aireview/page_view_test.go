@@ -10,6 +10,21 @@ import (
 	"testing"
 )
 
+func TestPageMarkdownWithoutFormalFindings(t *testing.T) {
+	raw := []byte(`{
+		"contract":"dbdr-review-v2",
+		"review_queue":[{"item_id":"rq-only","title":"待确认的线索"}],
+		"gaps":[{"gap_id":"gap-only","reason":"未完成的核查"}]
+	}`)
+	var view pageView
+	if err := projectPageItems(raw, Job{Pages: "1"}, &view, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := renderPageMarkdown(view.Items); got != "# 审核问题清单\n\n本次审核未发现正式问题。\n" {
+		t.Fatalf("空问题清单内容错误：%q", got)
+	}
+}
+
 func TestPageItemsUseChineseReviewExplanations(t *testing.T) {
 	pack := filepath.Join(t.TempDir(), "rules.json")
 	if err := os.WriteFile(pack, []byte(`{"rules":[{"id":"LP-XREF-006.01","title":"附录标记核查"}]}`), 0600); err != nil {
