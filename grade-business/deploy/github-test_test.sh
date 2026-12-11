@@ -29,6 +29,7 @@ fi
 exec "$RELEASE_FIXTURE_STAT" "$@"
 BASH
 printf '#!/usr/bin/env bash\nexit 0\n' > "$scratch/bin/curl"
+printf '#!/usr/bin/env bash\n/bin/sleep 0.1\n' > "$scratch/bin/sleep"
 cat > "$scratch/bin/docker" <<'BASH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -118,6 +119,7 @@ case "$command" in
         echo "$phase-app" ;;
       'exec -T postgres pg_dump '*) printf 'fixture-database-archive' ;;
       'up '*" app")
+        [[ -e "${TRACE%/trace}/review-gate-held" ]] || exit 17
         if [[ "$phase:$FAIL_GATE" == previous:public ]]; then
           [[ "${GRADE_TEST_APP_IMAGE:-}" == "$PREVIOUS_REF" ]] || exit 17
         fi
@@ -136,7 +138,9 @@ case "$command" in
         fi
         printf '%s\n' "start-$phase" >> "$TRACE" ;;
       'up '*" postgres") echo 'start-db' >> "$TRACE" ;;
-      'stop app') echo 'stop-candidate' >> "$TRACE" ;;
+      'stop app')
+        [[ -e "${TRACE%/trace}/review-gate-held" ]] || exit 17
+        echo 'stop-candidate' >> "$TRACE" ;;
     esac ;;
   inspect)
     if [[ "$2" == *'com.docker.compose.project.config_files'* ]]; then
@@ -295,6 +299,47 @@ case "$command" in
   exec)
     case " $* " in
       *' pg_restore '*) cat >/dev/null; echo restore-db >> "$TRACE" ;;
+      *' database psql -XqAtw '*)
+        marker="${TRACE%/trace}/review-gate-held"
+        trap 'rm -f -- "$marker"' EXIT
+        reads=0
+        while IFS= read -r sql; do
+          case "$sql" in
+            "SELECT count(*) FROM report_ai_review_runs WHERE status IN ('QUEUED','PARSING','REVIEWING','VALIDATING');")
+              reads=$((reads + 1))
+              case "$FAIL_GATE:$reads" in
+                review_query_error:*) printf '查询失败\n'; exit 17 ;;
+                review_timeout:*) echo 1 ;;
+                review_drain:1)
+                  [[ ! -e "$marker" && -e "${TRACE%/trace}/current" ]]
+                  echo review-running >> "$TRACE"
+                  echo 1 ;;
+                review_drain:3)
+                  [[ -e "$marker" ]]
+                  echo review-admitted-before-lock >> "$TRACE"
+                  echo 1 ;;
+                *) echo 0 ;;
+              esac ;;
+            'SELECT pg_try_advisory_lock(271123889);')
+              [[ ! -e "$marker" ]]
+              touch "$marker"
+              [[ "$FAIL_GATE" != review_drain ]] || echo review-gate-lock >> "$TRACE"
+              echo t ;;
+            'SELECT pg_advisory_unlock(271123889);')
+              [[ -e "$marker" ]]
+              rm -- "$marker"
+              echo review-gate-unlock >> "$TRACE"
+              echo t ;;
+            'SELECT 1;')
+              [[ -e "$marker" ]]
+              if [[ "$FAIL_GATE" == review_gate_lost ]] && grep -qx start-candidate "$TRACE"; then
+                echo disconnected
+                exit 17
+              fi
+              echo 1 ;;
+            *) exit 17 ;;
+          esac
+        done ;;
       *' psql '*) echo 1 ;;
     esac ;;
   run)
@@ -322,6 +367,7 @@ case "$command" in
           [[ " $* " == *' --network host '* && "$GRADE_SMOKE_BASE_URL" == 'https://test.invalid' ]]
           echo smoke-public >> "$TRACE"
           [[ "$FAIL_GATE" != public && "$FAIL_GATE" != first_public &&
+            "$FAIL_GATE" != review_gate_lost &&
             "$FAIL_GATE" != verified_drift_rollback && "$FAIL_GATE" != mutable_previous_rollback &&
             "$FAIL_GATE" != tag_digest_rollback && "$FAIL_GATE" != legacy_unknown_rollback &&
             "$FAIL_GATE" != legacy_unknown_cache_rollback &&
@@ -436,6 +482,10 @@ YAML
     esac
   fi
   sed "s|^deploy_dir=.*|deploy_dir='$deploy_dir'|" "$script_dir/github-test.sh" > "$deploy_dir/script"
+  if [[ "$scenario" == review_timeout ]]; then
+    sed 's/wait_for_review_drain 18000/wait_for_review_drain 1/' "$deploy_dir/script" > "$deploy_dir/timeout-script"
+    mv -- "$deploy_dir/timeout-script" "$deploy_dir/script"
+  fi
   export TRACE="$deploy_dir/trace" FAIL_GATE="$scenario"
   export ACTIVE_RELEASE_CONFIG=''
   case "$scenario" in
@@ -525,6 +575,10 @@ YAML
   [[ -z "$cache_reference" ]] || args+=("$cache_reference")
   bash -s -- "${args[@]}" < "$deploy_dir/script" > "$deploy_dir/output" 2>&1 || status=$?
   current=$(readlink "$deploy_dir/current" || true)
+  if [[ -e "$deploy_dir/review-gate-held" ]]; then
+    printf 'scenario %s left the review gate open\n' "$scenario" >&2
+    return 1
+  fi
   local before_public first_public expected_current previous_problem=''
   before_public=$'smoke-config\nrestore-db\nmigrate-clone\nserve-previous\nsmoke-previous'
   before_public+=$'\ncleanup-previous-container\ncleanup-scratch-db'
@@ -551,6 +605,19 @@ YAML
       previous_problem='备份后实际运行版本或当前容器已变化'
       ;;
     migrate) expected="$before_public"$'\nmigrate-live' ;;
+    review_query_error|review_timeout)
+      expected="$before_public"
+      previous_problem='未能确认审核队列清空，应用切换已中止'
+      ;;
+    review_drain)
+      publishes=true
+      expected="$before_public"$'\nreview-running\nreview-gate-lock\nreview-admitted-before-lock'
+      expected+=$'\nreview-gate-unlock\nreview-gate-lock\nmigrate-live\nstart-candidate\nsmoke-public'
+      ;;
+    review_gate_lost)
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
+      previous_problem='审核准入会话已断开，已暂停自动回退'
+      ;;
     public) expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nstart-previous' ;;
     no_previous_app)
       expected=''
@@ -726,7 +793,7 @@ for scenario in previous_alias no_previous_app two_previous_apps previous_stoppe
   legacy_unknown_snapshot_wrong_revision \
   legacy_unknown_snapshot_save_failed legacy_unknown_snapshot_wrong_archive \
   stale wrong_image review_missing owner_override override_changes_image \
-  config previous cleanup migrate public success first first_public; do
+  config previous cleanup migrate review_query_error review_timeout review_drain review_gate_lost public success first first_public; do
   run_scenario "$scenario"
 done
 printf '发布门禁顺序、失败中止与应用回滚测试通过。\n'

@@ -340,6 +340,7 @@ func (s *Service) Start(ctx context.Context, reportID string, in StartInput) (Jo
 		return Job{}, err
 	}
 	defer tx.Rollback(ctx)
+	// 平台发布复用这把锁，保证队列清空后到容器切换前不接入新任务。
 	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(271123889)"); err != nil {
 		return Job{}, err
 	}

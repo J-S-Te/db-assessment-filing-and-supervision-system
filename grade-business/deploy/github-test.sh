@@ -577,7 +577,10 @@ apply_live_migration() (
   password=$(sed -n 's/^GRADE_TEST_DB_PASSWORD=//p' "$deploy_dir/.env") || return 1
   [[ "$password" =~ ^[a-f0-9]{64}$ ]] || return 1
   export GRADE_BUSINESS_DSN="postgres://grade_business:$password@127.0.0.1:15446/grade_business?sslmode=disable"
-  run_release_tool --network host -e GRADE_BUSINESS_DSN "$image" migrate
+  if ! run_release_tool --network host -e GRADE_BUSINESS_DSN "$image" migrate; then
+    echo '测试环境数据库迁移失败，应用切换已中止。' >&2
+    return 1
+  fi
 )
 
 # 用途 核对预期镜像的容器和应用本地健康响应。
@@ -668,11 +671,56 @@ restore_application() {
     GRADE_TEST_APP_IMAGE="$previous_image" wait_for_application "$previous" "$previous_image"
 }
 
+# 用途 等待已受理的审核任务结束并锁住审核提交入口。
+# 参数 wait_seconds 为最长等待时间，标准输入和标准输出分别连接同一个 psql 会话的响应与请求。
+# 返回值 持有准入锁且队列为空时成功，查询异常或超时时失败。
+wait_for_review_drain() {
+  local wait_seconds=$1 deadline=$((SECONDS + $1)) next_notice=$SECONDS
+  local count locked=f unlocked
+  local query="SELECT count(*) FROM report_ai_review_runs WHERE status IN ('QUEUED','PARSING','REVIEWING','VALIDATING');"
+  while ((SECONDS < deadline)); do
+    printf '%s\n' "$query" || return 1
+    IFS= read -r -t 10 count && [[ "$count" =~ ^[0-9]+$ ]] || return 1
+    if [[ "$count" == 0 ]]; then
+      if [[ "$locked" == t ]]; then
+        echo '审核队列已清空，持有准入锁，开始切换应用。' >&2
+        return 0
+      fi
+      # 与审核任务创建事务使用同一把锁。拿到锁后用下一条查询取得新快照。
+      printf '%s\n' 'SELECT pg_try_advisory_lock(271123889);' || return 1
+      IFS= read -r -t 10 locked && [[ "$locked" == t || "$locked" == f ]] || return 1
+      if [[ "$locked" == t ]]; then
+        continue
+      fi
+    elif [[ "$locked" == t ]]; then
+      printf '%s\n' 'SELECT pg_advisory_unlock(271123889);' || return 1
+      IFS= read -r -t 10 unlocked && [[ "$unlocked" == t ]] || return 1
+      locked=f
+    fi
+    if ((SECONDS >= next_notice)); then
+      printf '等待审核队列清空，当前有 %s 个未结束任务。\n' "$count" >&2
+      next_notice=$((SECONDS + 60))
+    fi
+    sleep 5
+  done
+  printf '等待审核队列清空超过 %s 秒，取消本次发布。\n' "$wait_seconds" >&2
+  return 1
+}
+
+# 用途 确认持有审核准入锁的数据库会话仍然可用。
+# 参数 标准输入和标准输出连接原 psql 会话。
+# 返回值 会话能响应时成功，会话中断或超时时失败。
+check_review_gate() {
+  local response
+  printf 'SELECT 1;\n' &&
+    IFS= read -r -t 10 response && [[ "$response" == 1 ]]
+}
+
 # 用途 备份并演练升级后迁移数据库，通过内外探针后切换当前发布记录。
 # 参数 依次为部署目录、ACR 摘要、Compose 配置、候选提交和已核验的线上快照。
 # 参数 可选第六项为匹配的回滚 ACR 摘要，或手动批准本机快照的运行修订。
 # 返回值 发布实际健康时成功，失败时返回非零。
-deploy_test() {
+deploy_test() (
   if [[ $# != 5 && $# != 6 ]] || ! valid_deploy_directory "$1"; then
     echo '需要管理员预先创建由部署账号拥有的独立 /opt 目录。' >&2
     return 1
@@ -752,9 +800,41 @@ deploy_test() {
     echo '备份后实际运行版本或当前容器已变化，发布已中止。' >&2
     return 1
   fi
-  if ! apply_live_migration "$image"; then
-    echo '测试环境数据库迁移失败，应用切换已中止。' >&2
+  if [[ -z "$previous" ]]; then
+    # 初次部署先建表，此时没有正在提供审核服务的旧应用。
+    apply_live_migration "$image" || return 1
+  fi
+
+  local database gate_dir gate_pid
+  database=$(compose_release "$database_release" ps -q postgres) || return 1
+  [[ -n "$database" ]] || return 1
+  gate_dir=$(mktemp -d "$candidate/.review-gate.XXXXXXXX") || return 1
+  gate_pid=''
+  trap 'exec 7>&- 8<&-; [[ -z "$gate_pid" ]] || wait "$gate_pid" 2>/dev/null || true
+    rm -f -- "$gate_dir/query" "$gate_dir/result"; rmdir -- "$gate_dir"' EXIT
+  trap 'exit 1' HUP INT TERM
+  mkfifo "$gate_dir/query" "$gate_dir/result" || return 1
+  # 父进程先打开管道两端，避免 psql 启动失败时阻塞于打开管道。
+  exec 7<>"$gate_dir/query" 8<>"$gate_dir/result"
+  docker exec -i -e PGOPTIONS='-c statement_timeout=5000' "$database" \
+    psql -XqAtw -v ON_ERROR_STOP=1 -U grade_business -d grade_business \
+    <"$gate_dir/query" >"$gate_dir/result" 7>&- 8<&- 9>&- &
+  gate_pid=$!
+  if ! wait_for_review_drain 18000 <&8 >&7; then
+    echo '未能确认审核队列清空，应用切换已中止。' >&2
     return 1
+  fi
+  if [[ "$(current_runtime "$runtime_mode")" != "$snapshot" ]] ||
+    ! check_review_gate <&8 >&7; then
+    echo '等待期间实际运行版本或审核准入会话已变化，应用切换已中止。' >&2
+    return 1
+  fi
+  if [[ -n "$previous" ]]; then
+    apply_live_migration "$image" || return 1
+    if ! check_review_gate <&8 >&7; then
+      echo '数据库迁移后审核准入会话已断开，应用切换已中止。' >&2
+      return 1
+    fi
   fi
 
   if compose_release "$candidate" up --detach --no-deps --pull never app &&
@@ -770,11 +850,15 @@ deploy_test() {
   fi
 
   echo '候选应用切换未通过，尝试恢复应用，保留数据库与备份。' >&2
+  if ! check_review_gate <&8 >&7; then
+    echo '审核准入会话已断开，已暂停自动回退，需核查审核队列。' >&2
+    return 1
+  fi
   if ! restore_application "$candidate" "${rollback_release:-$previous}" "$running_reference" "$rollback_archive"; then
     echo '应用恢复失败，需人工核查应用和数据库状态。' >&2
   fi
   return 1
-}
+)
 
 if [[ ( $# == 2 || ( $# == 3 && "$3" == recover ) ) && "$1" == probe-current ]]; then
   probe_current_runtime "$2" "${3:-strict}"
