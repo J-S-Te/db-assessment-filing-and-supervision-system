@@ -64,6 +64,7 @@ jobs:
           go test -race ./cmd/report-review-edge ./internal/aireview -count=1
           go test -race ./cmd/manager -run 'TestIndependentReportReviewRoutes|TestAIReviewOnIsolatedDB|TestStandaloneReportUpload|TestReportAIReviewLifecycle' -count=1
           bash -n deploy/report-review-test.sh
+          bash deploy/report-review-test_test.sh
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
           node-version: '24.18.0'
@@ -75,6 +76,23 @@ jobs:
           corepack pnpm typecheck
           corepack pnpm test
           corepack pnpm exec vite build --mode report-review --base=/review-app/
+
+  image-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: grade-business
+          file: grade-business/Dockerfile.report-review
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha,scope=report-review-test
 
   image:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.action == 'publish'
