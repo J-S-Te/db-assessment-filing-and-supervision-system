@@ -52,6 +52,10 @@ jobs:
         with:
           go-version-file: grade-business/go.mod
           cache-dependency-path: grade-business/go.sum
+      - name: 安装 PDF 工具
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends poppler-utils poppler-data
       - name: 核验独立容器路由、现有会话及任务生命周期
         working-directory: grade-business
         env:

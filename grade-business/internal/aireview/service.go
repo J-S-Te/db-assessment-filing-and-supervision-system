@@ -156,6 +156,7 @@ func VerifySchema(ctx context.Context, db *pgxpool.Pool) error {
 	required := []string{
 		"109_report_ai_review.sql", "112_report_ai_review_semantic_mode.sql",
 		"116_report_ai_review_uploads.sql", "117_report_ai_review_decisions.sql",
+		"136_report_ai_review_source_gate.sql",
 	}
 	var ready int
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE name=ANY($1)`, required).Scan(&ready); err != nil {
@@ -380,7 +381,7 @@ func (s *Service) Start(ctx context.Context, reportID string, in StartInput) (Jo
 	}
 	var revision int64
 	if uploaded == nil {
-		err = tx.QueryRow(ctx, "SELECT material_revision FROM business_cases WHERE id=$1 AND kind='report' AND discarded_at IS NULL FOR SHARE", reportID).Scan(&revision)
+		err = tx.QueryRow(ctx, "SELECT revision FROM lock_report_ai_review_source($1) AS revision", reportID).Scan(&revision)
 	} else {
 		err = tx.QueryRow(ctx, "SELECT 0::bigint FROM report_ai_review_uploads WHERE id=$1 AND owner_id=$2 FOR SHARE", reportID, actor.ID).Scan(&revision)
 	}
