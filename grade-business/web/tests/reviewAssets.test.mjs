@@ -11,6 +11,7 @@ test('主仓库随平台构建仅提供精简后的正式审核静态资源', as
   const entries = await readdir(reviewDirectory, { recursive: true })
   assert.deepEqual(entries.map(entry => entry.split(sep).join('/')).sort(), [
     'integrated.html',
+    'review-evidence.mjs',
     'review-platform.mjs',
     'styles.css',
   ])
@@ -23,4 +24,9 @@ test('主仓库随平台构建仅提供精简后的正式审核静态资源', as
   const css = await readFile(new URL('styles.css', reviewDirectory), 'utf8')
   assert.doesNotMatch(css, /url\('\/review\/assets\//)
   assert.doesNotMatch(css, /url\('\/assets\//)
+
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  const evidence = await readFile(new URL('review-evidence.mjs', reviewDirectory), 'utf8')
+  assert.ok(evidence.includes(`'/assets/review-pdf-${manifest.dependencies['pdfjs-dist']}/'`),
+    '审阅工作台与构建必须使用同一版本的 PDF.js 资源地址')
 })
