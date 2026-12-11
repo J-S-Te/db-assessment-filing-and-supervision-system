@@ -1,0 +1,34 @@
+FROM node:24.18.0-bookworm-slim AS web-build
+WORKDIR /src/web
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN corepack pnpm install --frozen-lockfile
+COPY web/ ./
+RUN corepack pnpm exec vite build --mode report-review --base=/review-app/
+
+FROM golang:1.26.4-bookworm AS go-build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+COPY migrations/ ./migrations/
+RUN CGO_ENABLED=0 go build -trimpath -o /out/grade-business ./cmd/manager
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates fonts-noto-cjk poppler-utils poppler-data python3 python3-venv tzdata \
+    && python3 -m venv /opt/pymupdf-venv \
+    && /opt/pymupdf-venv/bin/pip install --no-cache-dir pymupdf==1.26.5 \
+    && groupadd --system --gid 10001 report-review \
+    && useradd --system --uid 10001 --gid 10001 --home-dir /app --no-create-home report-review
+WORKDIR /app
+COPY --from=go-build /out/grade-business /usr/local/bin/grade-business
+COPY --from=web-build /src/web/dist/ /app/web/
+ENV GRADE_BUSINESS_WEB_DIR=/app/web \
+    GRADE_BUSINESS_ADDR=127.0.0.1:18461 \
+    GRADE_BUSINESS_RUN_MIGRATIONS=false \
+    GRADE_BUSINESS_COOKIE_SECURE=true
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/grade-business"]
+CMD ["report-review-serve"]

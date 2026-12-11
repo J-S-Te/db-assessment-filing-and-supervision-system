@@ -348,8 +348,8 @@ onBeforeUnmount(() => {
             <p>{{ numberLabel }} <span class="code">{{ record.number || numberPlaceholder }}</span></p>
           </div>
           <div v-if="canEditCase || canReviewCase" class="page-actions">
-            <RouterLink v-if="kind === 'reports' && canReviewCase && hasReviewPDF" class="button neutral"
-              :to="path + '/ai-review'">智能对照审阅</RouterLink>
+            <a v-if="kind === 'reports' && canReviewCase && hasReviewPDF" class="button neutral"
+              :href="path + '/ai-review'">智能对照审阅</a>
             <template v-if="canEditCase">
             <BusinessReceiptDialog v-if="kind === 'filings'" resource="filings" :record-id="record.id" />
             <RouterLink v-if="kind === 'reports' && record.status === 'approved'" class="button neutral"

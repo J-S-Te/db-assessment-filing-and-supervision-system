@@ -31,15 +31,22 @@ func New(pool *pgxpool.Pool) *Service {
 // 参数 mux 为应用私有路由表。
 // 返回值 无。
 func (s *Service) Register(mux *http.ServeMux) {
-	mux.HandleFunc("GET "+collectionPath, s.list)
+	s.RegisterReportReviewReads(mux)
 	mux.HandleFunc("POST "+collectionPath, s.create)
-	mux.HandleFunc("GET "+collectionPath+"/{id}", s.detail)
 	mux.HandleFunc("PATCH "+collectionPath+"/{id}", s.update)
 	mux.HandleFunc("PATCH "+collectionPath+"/{id}/tags", s.updateTags)
 	mux.HandleFunc("PATCH "+collectionPath+"/{id}/status", s.setStatus)
 	mux.HandleFunc("GET "+collectionPath+"/{id}/versions", s.versions)
 	mux.HandleFunc("GET "+collectionPath+"/{id}/versions/{version}", s.versionDetail)
 	s.registerImport(mux)
+}
+
+// RegisterReportReviewReads 用途：为审核工作台登记知识库列表与详情读取。
+// 参数：mux 为由平台会话保护的只读路由。
+// 返回值：无。
+func (s *Service) RegisterReportReviewReads(mux *http.ServeMux) {
+	mux.HandleFunc("GET "+collectionPath, s.list)
+	mux.HandleFunc("GET "+collectionPath+"/{id}", s.detail)
 }
 
 // list 按分类与字面关键词读取知识库摘要。

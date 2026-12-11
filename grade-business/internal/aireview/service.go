@@ -149,6 +149,24 @@ func New(db *pgxpool.Pool, records *cases.Service, engine Engine, root string) (
 	return &Service{db: db, records: records, accounts: access.New(db), engine: engine, root: root}, nil
 }
 
+// VerifySchema 用途：检查独立审核服务所需的已应用迁移。
+// 参数：ctx 控制查询期限，db 为共享业务库。
+// 返回值：审核迁移不齐全或数据库无法访问时返回错误。
+func VerifySchema(ctx context.Context, db *pgxpool.Pool) error {
+	required := []string{
+		"109_report_ai_review.sql", "112_report_ai_review_semantic_mode.sql",
+		"116_report_ai_review_uploads.sql", "117_report_ai_review_decisions.sql",
+	}
+	var ready int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE name=ANY($1)`, required).Scan(&ready); err != nil {
+		return errors.New("审核服务无法核对数据库迁移")
+	}
+	if ready != len(required) {
+		return errors.New("审核服务所需的数据库迁移未完成")
+	}
+	return nil
+}
+
 func validID(id string) bool {
 	var out pgtype.UUID
 	return len(id) == 36 && out.Scan(id) == nil && out.Valid && strings.EqualFold(id, out.String())

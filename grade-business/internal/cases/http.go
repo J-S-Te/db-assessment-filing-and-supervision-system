@@ -17,6 +17,20 @@ type endpoint struct {
 	kind    string
 }
 
+// RegisterReportReviewReads 用途：向独立审核服务提供固定的报告只读接口。
+// 参数：mux 为仍由 access 网关保护的内部路由。
+// 返回值：无；沿用报告及附件的逐对象权限核验。
+func (s *Service) RegisterReportReviewReads(mux *http.ServeMux) {
+	const path = "GET /api/v1/reports"
+	h := endpoint{service: s, kind: report}
+	mux.HandleFunc(path, h.list)
+	mux.HandleFunc(path+"/{id}", h.detail)
+	mux.HandleFunc(path+"/{id}/attachments", h.listAttachments)
+	mux.HandleFunc(path+"/{id}/attachments/{attachmentId}", h.download)
+	mux.HandleFunc(path+"/{id}/attachments/{attachmentId}/pdf-stream", h.reportPDFStream)
+	mux.HandleFunc(path+"/{id}/review-history", h.history)
+}
+
 // Register 用途为挂载备案、测评、机构批量导入和其他业务路由。
 // 参数 mux 为管理端使用的 HTTP 路由器。
 // 返回值 无。

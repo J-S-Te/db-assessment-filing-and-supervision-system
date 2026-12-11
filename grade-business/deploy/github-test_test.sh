@@ -98,6 +98,12 @@ case "$command" in
     fi
     case "$*" in
       'ps -q postgres') echo database ;;
+      'config --format json')
+        [[ "$FAIL_GATE" == independent_review || "$FAIL_GATE" == independent_review_unsafe ]]
+        mode=false
+        if [[ "$FAIL_GATE" == independent_review ]]; then mode=true; fi
+        printf '{"services":{"app":{"environment":{"GRADE_BUSINESS_REPORT_REVIEW_EXTERNAL":"%s"}}}}\n' "$mode"
+        ;;
       'config --images app')
         if [[ "$phase:$FAIL_GATE" == candidate:override_changes_image ]]; then
           printf '%s\n' "$WRONG_PREVIOUS_REF"
@@ -119,7 +125,11 @@ case "$command" in
         echo "$phase-app" ;;
       'exec -T postgres pg_dump '*) printf 'fixture-database-archive' ;;
       'up '*" app")
-        [[ -e "${TRACE%/trace}/review-gate-held" ]] || exit 17
+        if [[ "$FAIL_GATE" == independent_review ]]; then
+          [[ ! -e "${TRACE%/trace}/review-gate-held" ]] || exit 17
+        else
+          [[ -e "${TRACE%/trace}/review-gate-held" ]] || exit 17
+        fi
         if [[ "$phase:$FAIL_GATE" == previous:public ]]; then
           [[ "${GRADE_TEST_APP_IMAGE:-}" == "$PREVIOUS_REF" ]] || exit 17
         fi
@@ -149,6 +159,10 @@ case "$command" in
         exit 0
       fi
       printf '%s\n' "$ACTIVE_RELEASE_CONFIG"
+      exit 0
+    fi
+    if [[ "$2" == *'GRADE_BUSINESS_REPORT_REVIEW_EXTERNAL=true'* ]]; then
+      if [[ "$FAIL_GATE" == independent_review || "$FAIL_GATE" == independent_review_unsafe ]]; then echo true; fi
       exit 0
     fi
     if [[ "$2" == *'.Config.Env'* && "$FAIL_GATE" == review_missing ]]; then
@@ -587,6 +601,14 @@ YAML
   expected_current="$deploy_dir/releases/previous"
   case "$scenario" in
     stale|runtime_changed|wrong_image) expected='' ;;
+    independent_review)
+      publishes=true
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
+      ;;
+    independent_review_unsafe)
+      expected="$before_public"
+      previous_problem='候选平台配置会恢复内置审核服务'
+      ;;
     review_missing)
       publishes=true
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public' ;;
@@ -792,7 +814,7 @@ for scenario in previous_alias no_previous_app two_previous_apps previous_stoppe
   legacy_unknown_snapshot_success legacy_unknown_snapshot_rollback legacy_unknown_snapshot_candidate_mismatch \
   legacy_unknown_snapshot_wrong_revision \
   legacy_unknown_snapshot_save_failed legacy_unknown_snapshot_wrong_archive \
-  stale wrong_image review_missing owner_override override_changes_image \
+  stale wrong_image review_missing independent_review independent_review_unsafe owner_override override_changes_image \
   config previous cleanup migrate review_query_error review_timeout review_drain review_gate_lost public success first first_public; do
   run_scenario "$scenario"
 done

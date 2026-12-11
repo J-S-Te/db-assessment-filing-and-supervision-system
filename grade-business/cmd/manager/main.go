@@ -58,7 +58,7 @@ type settings struct {
 	lan                                         netip.Prefix
 	filingAI                                    *filingaudit.DeepSeek
 	accessOptions                               access.Options
-	skipMigrations                              bool
+	skipMigrations, externalReportReview        bool
 	reportAI                                    *aireview.CLIEngine
 	reviewRoot                                  string
 }
@@ -97,6 +97,12 @@ func runManager(ctx context.Context, args []string) error {
 		return errors.New("管理端只接受一个子命令")
 	}
 	switch args[0] {
+	case "report-review-serve":
+		cfg, err := loadServiceSettings(true)
+		if err != nil {
+			return err
+		}
+		return serveReportReview(ctx, cfg)
 	case "migrate":
 		return migrateDatabase(ctx)
 	case "report-review-config":
@@ -195,6 +201,13 @@ func migrateDatabase(ctx context.Context) error {
 // 参数 无。
 // 返回值 已校验的配置或缺少必要地址的提示。
 func loadSettings() (settings, error) {
+	return loadServiceSettings(false)
+}
+
+// loadServiceSettings 用途：读取平台或独立审核进程的配置。
+// 参数：reviewOnly 指示进程只提供报告审核相关路由及后台任务。
+// 返回值：模式对应的最小配置，参数或依赖无效时返回错误。
+func loadServiceSettings(reviewOnly bool) (settings, error) {
 	cfg := settings{address: env("GRADE_BUSINESS_ADDR", "127.0.0.1:18444"), dsn: os.Getenv("GRADE_BUSINESS_DSN"),
 		assets: env("GRADE_BUSINESS_WEB_DIR", "./web/dist"), attachments: env("GRADE_BUSINESS_ATTACHMENT_DIR", "./data/attachments"),
 		operator: env("GRADE_BUSINESS_OPERATOR", "本地业务测试")}
@@ -241,22 +254,36 @@ func loadSettings() (settings, error) {
 		return settings{}, errors.New("GRADE_BUSINESS_SESSION_IDLE_MINUTES 需为 1 至 720 之间的整数")
 	}
 	cfg.accessOptions.IdleTimeout = time.Duration(idleMinutes) * time.Minute
-	cfg.reviewWindows, err = loadReviewWindows()
+	cfg.externalReportReview, err = strconv.ParseBool(env("GRADE_BUSINESS_REPORT_REVIEW_EXTERNAL", "false"))
 	if err != nil {
-		return settings{}, err
+		return settings{}, errors.New("GRADE_BUSINESS_REPORT_REVIEW_EXTERNAL 必须是布尔值")
 	}
-	cfg.filingAI, err = filingaudit.LoadDeepSeek(os.Getenv("GRADE_BUSINESS_FILING_AI_CONFIG"),
-		os.Getenv("DEEPSEEK_API_KEY"))
-	if err != nil {
-		return cfg, err
+	if reviewOnly && (cfg.lan.IsValid() || !cfg.skipMigrations || cfg.externalReportReview) {
+		return settings{}, errors.New("独立审核服务必须仅监听回环、关闭平台迁移并独立加载审核配置")
 	}
-	// 兼容通道默认两路。严格通道采用生产语义包的独立名额和单请求期限。
-	cfg.filingAI = cfg.filingAI.WithDefaultCaseConcurrency(2).WithDefaultSemanticBundles().
-		WithImageRedaction(reportextract.RedactFilingImage)
-	cfg.reviewRoot = env("GRADE_BUSINESS_AI_REVIEW_DIR", filepath.Join(cfg.attachments, ".ai-review"))
-	cfg.reportAI, err = aireview.LoadEngine(os.Getenv("GRADE_BUSINESS_AI_REVIEW_CONFIG"))
-	if err != nil {
-		slog.Warn("报告审核运行器不可用，平台保留历史审核查询", "reason", err)
+	if !reviewOnly {
+		cfg.reviewWindows, err = loadReviewWindows()
+		if err != nil {
+			return settings{}, err
+		}
+		cfg.filingAI, err = filingaudit.LoadDeepSeek(os.Getenv("GRADE_BUSINESS_FILING_AI_CONFIG"),
+			os.Getenv("DEEPSEEK_API_KEY"))
+		if err != nil {
+			return cfg, err
+		}
+		// 兼容通道默认两路。严格通道采用生产语义包的独立名额和单请求期限。
+		cfg.filingAI = cfg.filingAI.WithDefaultCaseConcurrency(2).WithDefaultSemanticBundles().
+			WithImageRedaction(reportextract.RedactFilingImage)
+	}
+	if !cfg.externalReportReview {
+		cfg.reviewRoot = env("GRADE_BUSINESS_AI_REVIEW_DIR", filepath.Join(cfg.attachments, ".ai-review"))
+		cfg.reportAI, err = aireview.LoadEngine(os.Getenv("GRADE_BUSINESS_AI_REVIEW_CONFIG"))
+		if reviewOnly && (err != nil || cfg.reportAI == nil) {
+			return settings{}, errors.New("独立审核服务的运行器配置不可用")
+		}
+		if err != nil {
+			slog.Warn("报告审核运行器不可用，平台保留历史审核查询", "reason", err)
+		}
 	}
 	return cfg, nil
 }
@@ -358,9 +385,12 @@ func serve(ctx context.Context, cfg settings) error {
 	if cfg.reportAI != nil {
 		reportEngine = cfg.reportAI
 	}
-	reportReview, err := newPlatformReportReview(pool, records, reportEngine, cfg.reviewRoot)
-	if err != nil {
-		return errors.New("报告审核存储初始化失败")
+	var reportReview *aireview.Service
+	if !cfg.externalReportReview {
+		reportReview, err = newPlatformReportReview(pool, records, reportEngine, cfg.reviewRoot)
+		if err != nil {
+			return errors.New("报告审核存储初始化失败")
+		}
 	}
 	pages, err := app.Frontend(os.DirFS(cfg.assets))
 	if err != nil {
@@ -395,7 +425,9 @@ func serve(ctx context.Context, cfg settings) error {
 	}
 	workers.Go(func() { records.RunFilingWordCacheCleanup(worker) })
 	workers.Go(func() { runtime.extractor.Run(worker) })
-	workers.Go(func() { reportReview.Run(worker) })
+	if reportReview != nil {
+		workers.Go(func() { reportReview.Run(worker) })
+	}
 	workers.Go(func() { runtime.observer.Run(worker, pool) })
 	localAlerts := alerts.NewWithRuleWindows(pool, "本地预警任务", alerts.RuleWindows{
 		InitialDays: cfg.reviewWindows.FilingDays, FinalDays: cfg.reviewWindows.FilingFinalDays,
@@ -535,11 +567,13 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	ledger.RegisterWorkbench(mux)
 	ledger.RegisterOperator(mux)
 	ledger.RegisterInstitution(mux)
-	reportReview := runtime.reportReview
-	if reportReview == nil {
-		reportReview, _ = aireview.New(pool, records, nil, "")
+	if !cfg.externalReportReview {
+		reportReview := runtime.reportReview
+		if reportReview == nil {
+			reportReview, _ = aireview.New(pool, records, nil, "")
+		}
+		reportReview.Register(mux)
 	}
-	reportReview.Register(mux)
 	runtime.extractor.Register(mux)
 	reporthistory.NewWithAttachments(pool, records, cfg.operator).Register(mux)
 	compliance.New(pool, cfg.operator).Register(mux)
@@ -563,7 +597,9 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	app.RegisterWorkbenchOverview(mux, pool, cfg.reviewWindows)
 	app.RegisterWorkdayCalendar(mux, pool, cfg.operator)
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) { ready(w, r, pool) })
-	app.RegisterAIReview(mux, os.DirFS(filepath.Join(cfg.assets, "review")))
+	if !cfg.externalReportReview {
+		app.RegisterAIReview(mux, os.DirFS(filepath.Join(cfg.assets, "review")))
+	}
 	mux.Handle("/", pages)
 	handler := app.LocalBoundary(cfg.address, cfg.lan, access.New(pool, cfg.accessOptions).Protect(mux))
 	if runtime.protector != nil {

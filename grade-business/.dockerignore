@@ -8,4 +8,5 @@ deploy
 coverage.out
 web/node_modules
 web/dist
+web/dist-report-review
 web/test-results

@@ -41,6 +41,18 @@ func (s *Service) Protect(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(passwordPattern, s.changePassword)
 	mux.HandleFunc(institutionAccountPattern, s.createInstitutionAccount)
 	s.registerOperatorRegistration(mux)
+	return s.protect(mux)
+}
+
+// ProtectReportReview 用途：保护独立审核服务与其只读平台资料路由。
+// 参数：mux 为只注册审核或审核只读资料的路由。
+// 返回值：复用平台会话和权限校验的处理器。
+func (s *Service) ProtectReportReview(mux *http.ServeMux) http.Handler {
+	mux.HandleFunc(aiReviewContextPattern, s.current)
+	return s.protect(mux)
+}
+
+func (s *Service) protect(mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, pattern := mux.Handler(r)
 		switch pattern {

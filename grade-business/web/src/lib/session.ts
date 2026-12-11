@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import { api, ApiError } from './api'
+import { api, ApiError, standaloneReportReview } from './api'
 
 export interface DashboardArea {
   name: string
@@ -52,7 +52,7 @@ export function reviewLoginDestination(
  */
 export async function refreshSession() {
   try {
-    session.value = await api<Session>('/auth/session')
+    session.value = await api<Session>(standaloneReportReview ? '/ai-review/context' : '/auth/session')
   } catch (error) {
     if (!(error instanceof ApiError && error.status === 401)) throw error
     session.value = null
