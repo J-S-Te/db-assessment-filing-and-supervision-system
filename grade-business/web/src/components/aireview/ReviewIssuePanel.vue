@@ -22,7 +22,6 @@ const emit = defineEmits<{
 }>()
 
 const keyword = ref('')
-const category = ref('')
 const priority = ref('')
 const domain = ref('')
 const verdictFilter = ref<'' | ReviewVerdict>('')
@@ -57,25 +56,19 @@ const counts = computed(() => {
   let p0 = 0
   let p1 = 0
   let p2 = 0
-  let queue = 0
-  let issues = 0
   let unlocated = 0
   for (const item of items.value) {
-    if (item.category === 'REVIEW_QUEUE') queue++
-    else issues++
     if (item.priority === 'P0') p0++
     else if (item.priority === 'P1') p1++
     else if (item.priority === 'P2') p2++
     if (!item.pages.length) unlocated++
   }
-  return { p0, p1, p2, queue, issues, unlocated }
+  return { p0, p1, p2, unlocated }
 })
 
 const visible = computed(() => {
   const q = keyword.value.trim().toLowerCase()
   return items.value.filter(item => {
-    if (category.value === 'REVIEW_QUEUE' && item.category !== 'REVIEW_QUEUE') return false
-    if (category.value === 'ISSUE' && item.category === 'REVIEW_QUEUE') return false
     if (priority.value && item.priority !== priority.value) return false
     if (domain.value && item.domain !== domain.value) return false
     if (verdictFilter.value && reviewVerdict(item) !== verdictFilter.value) return false
@@ -120,9 +113,9 @@ const visibleCards = computed(() => visible.value.slice(0, limit.value).map(item
 }))
 
 const hasActiveFilter = computed(() =>
-  Boolean(keyword.value.trim() || category.value || priority.value || domain.value || verdictFilter.value || location.value))
+  Boolean(keyword.value.trim() || priority.value || domain.value || verdictFilter.value || location.value))
 
-watch([keyword, category, priority, domain, verdictFilter, location], () => { limit.value = 40 })
+watch([keyword, priority, domain, verdictFilter, location], () => { limit.value = 40 })
 watch(() => props.run?.run_id, () => {
   notes.value = Object.create(null)
   selected.value = new Set()
@@ -162,7 +155,6 @@ function toggleAllConfirmed() {
 
 function resetFilters() {
   keyword.value = ''
-  category.value = ''
   priority.value = ''
   domain.value = ''
   verdictFilter.value = ''
@@ -186,7 +178,7 @@ async function copyDraft() {
       <h2 id="review-issues-heading"><ListChecks :size="17" aria-hidden="true" />审核发现</h2>
       <div class="head-right">
         <a v-if="run?.markdown_available && markdownUrl" :href="markdownUrl" class="export-md-link" download>
-          <Download :size="14" aria-hidden="true" />导出审读件
+          <Download :size="14" aria-hidden="true" />导出问题清单
         </a>
         <span v-if="run" class="issue-total">
           {{ hasActiveFilter ? `${visible.length} / ${items.length} 项` : `${items.length} 项` }}
@@ -198,7 +190,7 @@ async function copyDraft() {
       <div class="issue-progress-text">
         <strong>已复核 {{ summary.reviewed }} / {{ summary.total }}</strong>
         <span class="issue-progress-counts">
-          <span data-tone="pending">待复核 {{ summary.pending }}</span>
+          <span data-tone="pending">{{ verdictLabels.PENDING }} {{ summary.pending }}</span>
           <span data-tone="confirmed">不通过 {{ summary.confirmed }}</span>
           <span data-tone="dismissed">通过 {{ summary.dismissed }}</span>
         </span>
@@ -218,10 +210,6 @@ async function copyDraft() {
       <button v-if="counts.p2 > 0" type="button" class="metric-pill p2" :aria-pressed="priority === 'P2'" @click="priority = priority === 'P2' ? '' : 'P2'">
         <span>建议</span><strong>{{ counts.p2 }}</strong>
       </button>
-      <button v-if="counts.queue > 0" type="button" class="metric-pill queue" :aria-pressed="category === 'REVIEW_QUEUE'"
-        @click="category = category === 'REVIEW_QUEUE' ? '' : 'REVIEW_QUEUE'">
-        <span>待人工核实</span><strong>{{ counts.queue }}</strong>
-      </button>
     </div>
 
     <div v-if="run" class="issue-filters">
@@ -231,13 +219,6 @@ async function copyDraft() {
         <button v-if="hasActiveFilter" type="button" class="clear-filters" @click="resetFilters">重置</button>
       </div>
       <div class="issue-selects">
-        <label v-if="counts.queue > 0">分类
-          <select v-model="category" aria-label="分类">
-            <option value="">全部</option>
-            <option value="ISSUE">正式问题 · {{ counts.issues }}</option>
-            <option value="REVIEW_QUEUE">待核实 · {{ counts.queue }}</option>
-          </select>
-        </label>
         <label>级别
           <select v-model="priority" aria-label="级别">
             <option value="">全部</option>
@@ -255,7 +236,7 @@ async function copyDraft() {
         <label>复核状态
           <select v-model="verdictFilter" aria-label="复核状态">
             <option value="">全部</option>
-            <option value="PENDING">待复核 · {{ summary.pending }}</option>
+            <option value="PENDING">{{ verdictLabels.PENDING }} · {{ summary.pending }}</option>
             <option value="CONFIRMED">不通过 · {{ summary.confirmed }}</option>
             <option value="DISMISSED">通过 · {{ summary.dismissed }}</option>
           </select>
@@ -273,7 +254,7 @@ async function copyDraft() {
     <div class="issue-content">
       <p v-if="!run" class="issue-empty">审核完成后在这里查看问题、原件依据和复算对照。</p>
       <p v-else-if="!visible.length" class="issue-empty">
-        {{ items.length ? '没有符合当前筛选条件的条目。' : '本次审核未发现需要处理的问题。' }}
+        {{ items.length ? '没有符合当前筛选条件的条目。' : '本次审核未发现正式问题。' }}
       </p>
       <ol v-else class="issue-list">
         <li v-for="{ item, observation, recordQuotePages, otherQuotes } in visibleCards" :key="item.item_id" class="issue-card"
@@ -292,11 +273,10 @@ async function copyDraft() {
                 {{ verdictLabels[reviewVerdict(item)] }}
               </span>
             </div>
-            <div v-if="item.priority || item.category === 'REVIEW_QUEUE' || item.source || item.domain" class="card-meta">
+            <div v-if="item.priority || item.source || item.domain" class="card-meta">
               <span v-if="item.priority" class="badge" :class="'badge-' + item.priority.toLowerCase()">
                 {{ priorityLabels[item.priority] }}
               </span>
-              <span v-if="item.category === 'REVIEW_QUEUE'" class="badge badge-queue">待核实</span>
               <span v-if="item.source && sourceLabels[item.source]">{{ sourceLabels[item.source] }}</span>
               <span v-if="item.domain">{{ formatDomain(item.domain) }}</span>
             </div>
@@ -510,7 +490,6 @@ async function copyDraft() {
 .metric-pill.p0 { border-color: #f0b8b5; background: #fff5f5; color: #9a2825; }
 .metric-pill.p1 { border-color: #f2cf9e; background: #fff9f0; color: #9a5410; }
 .metric-pill.p2 { border-color: #bfd7f2; background: #f2f8ff; color: #19548f; }
-.metric-pill.queue { border-color: #e6d59c; background: #fffdf0; color: #7a5d07; }
 .metric-pill[aria-pressed="true"] { box-shadow: 0 0 0 2px currentColor; font-weight: 700; }
 
 .issue-filters { display: grid; gap: 8px; padding: 10px 14px; border-bottom: 1px solid #e9eef4; }
@@ -596,7 +575,6 @@ async function copyDraft() {
 .badge-p0 { background: #fdecec; color: #a12622; }
 .badge-p1 { background: #fff4e5; color: #9c520d; }
 .badge-p2 { background: #eaf3fd; color: #19548f; }
-.badge-queue { background: #fff9db; color: #7c5c00; border: 1px solid #edd98a; }
 .issue-verdict-tag { flex: none; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; }
 .issue-verdict-tag[data-verdict="PENDING"] { background: #fff4df; color: #875511; }
 .issue-verdict-tag[data-verdict="CONFIRMED"] { background: #fbe9e8; color: #9a2825; }

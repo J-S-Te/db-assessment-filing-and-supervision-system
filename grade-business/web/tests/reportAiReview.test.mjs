@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  adjacentIssuePage, canCancelJob, correctionText, decisionLabels, displayedDecision, formatBatchLabel,
+  adjacentIssuePage, canCancelJob, correctionText, decisionLabels, displayedDecision,
   formatDomain, issuePages, issueTargetPage, matchesRun, readReviewRun, reviewStages, reviewState,
   reportObservation, reviewSummary, reviewVerdict, runLabels, verdictLabels,
 } from '../src/lib/reportAiReview.ts'
@@ -61,10 +61,10 @@ test('历史带缺口批次显示审核完成，缺口不进入问题和原件�
   assert.deepEqual(issuePages(run.items, 100), [12, 88])
 })
 
-test('人工复核区分待复核、不通过与通过三态，并保留原件定位', () => {
+test('人工复核区分待判定、不通过与通过三态，并保留原件定位', () => {
   const item = { ...readReviewRun(data).items[0], human_decision: null }
   assert.equal(reviewVerdict(item), 'PENDING')
-  assert.equal(verdictLabels[reviewVerdict(item)], '待复核')
+  assert.equal(verdictLabels[reviewVerdict(item)], '待判定')
   const passed = readReviewRun({ ...data, items: [{ ...item,
     human_decision: { decision: 'DISMISSED', comment: '', decided_by: 'reviewer', decided_at: '2026-12-02T02:00:00Z' },
   }] }).items[0]
@@ -79,15 +79,13 @@ test('人工复核区分待复核、不通过与通过三态，并保留原件�
   })
 })
 
-test('取消任务仅对发起人或系统管理员的活动批次开放，且格式化批次标签', () => {
-  const active = { status: 'REVIEWING', requestedBy: 'u1', cancelRequested: false, mode: 'AI', createdAt: '2026-12-03T06:20:00Z' }
+test('取消任务仅对发起人或系统管理员的活动批次开放', () => {
+  const active = { status: 'REVIEWING', requestedBy: 'u1', cancelRequested: false }
   assert.equal(canCancelJob(active, { id: 'u1', roleCode: 'ROLE_REGULATOR' }), true)
   assert.equal(canCancelJob(active, { id: 'u2', roleCode: 'ROLE_REGULATOR' }), false)
   assert.equal(canCancelJob(active, { id: 'u2', roleCode: 'ROLE_SYS_ADMIN' }), true)
   assert.equal(canCancelJob({ ...active, cancelRequested: true }, { id: 'u1', roleCode: 'ROLE_SYS_ADMIN' }), false)
   assert.equal(canCancelJob({ ...active, status: 'COMPLETED' }, { id: 'u1', roleCode: 'ROLE_SYS_ADMIN' }), false)
-  assert.match(formatBatchLabel(active), /12\/03 14:20 · 全阶段审核 · 审核中/)
-  assert.match(formatBatchLabel({ ...active, cancelRequested: true }), /取消中/)
 })
 
 test('主跳页只能取已验物理页，跨页去重，整报级条目保留空页', () => {
@@ -145,7 +143,7 @@ test('开始审核固定所选附件、版本、执行配置和幂等键', async
     /核对当前原件和审核配置/)
 })
 
-test('支持 v2 结构化字段、三态复核状态与细粒度阶段说明', () => {
+test('v2 页面保留正式问题的核对字段和判定，过滤待核实项与缺口', () => {
   const v2Run = readReviewRun({
     run_id: 'v2-run', attachment_id: 'att-1', report_sha256: digest, status: 'COMPLETED',
     markdown_available: true,
@@ -158,9 +156,17 @@ test('支持 v2 结构化字段、三态复核状态与细粒度阶段说明', (
         page_quotes: [{ page_no: 42, quote: '合计 100 项' }],
       },
       {
-        item_id: 'review:RQ-1', item_type: 'FINDING', category: 'REVIEW_QUEUE', domain: 'APPENDIX_D',
-        title: '高风险判定待核实', priority: 'P1', primary_page: 88, pages: [88], page_quotes: [],
+        item_id: 'issue:ISS-2', item_type: 'FINDING', category: 'ISSUE', domain: 'APPENDIX_D',
+        title: '已判定的正式问题', priority: 'P1', primary_page: 88, pages: [88], page_quotes: [],
         human_decision: { decision: 'DISMISSED', comment: '已确认无误', decided_by: 'u1', decided_at: '2026-12-10T04:01:00Z' },
+      },
+      {
+        item_id: 'review:RQ-1', item_type: 'FINDING', category: 'REVIEW_QUEUE',
+        title: '待人工核实项', primary_page: 90, pages: [90], page_quotes: [],
+      },
+      {
+        item_id: 'gap:GAP-1', item_type: 'GAP',
+        title: '审核缺口', primary_page: 91, pages: [91], page_quotes: [],
       },
     ],
   })
@@ -172,4 +178,6 @@ test('支持 v2 结构化字段、三态复核状态与细粒度阶段说明', (
   assert.equal(formatDomain(v2Run.items[1].domain), '附录D')
   assert.equal(reviewState(v2Run.items[0]), 'UNREVIEWED')
   assert.equal(reviewState(v2Run.items[1]), 'DISMISSED')
+  assert.deepEqual(v2Run.items.map(item => item.item_id), ['issue:ISS-1', 'issue:ISS-2'])
+  assert.deepEqual(issuePages(v2Run.items, 100), [42, 88])
 })

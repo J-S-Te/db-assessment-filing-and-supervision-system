@@ -60,6 +60,7 @@ func isAIReviewPattern(pattern string) bool {
 		"GET /api/v1/reports/{id}/ai-review/runs/{runId}/gaps",
 		"GET /api/v1/reports/{id}/ai-review/runs/{runId}/evidence/{sourceId}",
 		"GET /api/v1/reports/{id}/ai-review/runs/{runId}/original",
+		"GET /api/v1/reports/{id}/ai-review/runs/{runId}/markdown",
 		"GET /api/v1/reports/{id}/ai-review/runs/{runId}/events":
 		return true
 	default:

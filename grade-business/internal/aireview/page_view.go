@@ -1,13 +1,14 @@
 package aireview
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 type pageQuote struct {
@@ -44,25 +45,10 @@ type pageItem struct {
 	Decision           *humanDecision  `json:"human_decision,omitempty"`
 }
 
-type pageGap struct {
-	GapID  string `json:"gap_id"`
-	Kind   string `json:"kind"`
-	Domain string `json:"domain,omitempty"`
-	Code   string `json:"code,omitempty"`
-	Pages  []int  `json:"pages,omitempty"`
-	Reason string `json:"reason"`
-}
-
 type pageSummary struct {
-	SubstantiveErrors   int `json:"substantive_errors"`
-	QualityDefects      int `json:"quality_defects"`
-	Advisories          int `json:"advisories"`
-	ReviewQueueItems    int `json:"review_queue_items"`
-	ParserGaps          int `json:"parser_gaps"`
-	ParserNotRun        int `json:"parser_not_run"`
-	ExternalContextGaps int `json:"external_context_gaps"`
-	ExecutionSkipped    int `json:"execution_skipped"`
-	LedgerUnits         int `json:"ledger_units"`
+	SubstantiveErrors int `json:"substantive_errors"`
+	QualityDefects    int `json:"quality_defects"`
+	Advisories        int `json:"advisories"`
 }
 
 type pageView struct {
@@ -73,7 +59,6 @@ type pageView struct {
 	FailureCode       string          `json:"failure_code,omitempty"`
 	Items             []pageItem      `json:"items"`
 	Limitations       []string        `json:"limitations"`
-	Gaps              []pageGap       `json:"gaps,omitempty"`
 	Summary           *pageSummary    `json:"summary,omitempty"`
 	MarkdownAvailable bool            `json:"markdown_available,omitempty"`
 	Progress          *reviewProgress `json:"progress,omitempty"`
@@ -93,34 +78,23 @@ type sourceRefs struct {
 	Counter []string `json:"counter_evidence_refs"`
 }
 
-// pageViewHTTP 读取指定任务或最新任务的公开执行状态与页级结果。
-// 参数 w、r 为已鉴权响应与请求，报告和任务均取自路由。
-// 返回值 无，仅为通过正式校验的完成任务投影机器结果。
+// pageViewHTTP 用途：读取当前任务的执行状态与页级问题。
+// 参数：w、r 为已鉴权的响应和请求，报告和任务均取自路由。
+// 返回值：无。仅为通过正式校验的完成任务投影问题。
 func (s *Service) pageViewHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawQuery != "" {
 		reply(w, 0, nil, ErrInput)
 		return
 	}
 	reportID, runID := r.PathValue("id"), r.PathValue("runId")
-	var job Job
-	if runID == "" {
-		page, err := s.List(r.Context(), reportID, "")
-		if err != nil {
-			reply(w, 0, nil, err)
-			return
-		}
-		if len(page.Items) == 0 {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		job = page.Items[0]
-	} else {
-		var err error
-		job, err = s.Get(r.Context(), reportID, runID)
-		if err != nil {
-			reply(w, 0, nil, err)
-			return
-		}
+	job, err := s.currentReview(r.Context(), reportID, runID)
+	if err != nil {
+		reply(w, 0, nil, err)
+		return
+	}
+	if job.ID == "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
 	view := pageView{RunID: job.ID, AttachmentID: job.AttachmentID, ReportSHA256: job.SourceSHA256,
 		Status: job.Status, FailureCode: job.FailureCode, Items: []pageItem{}, Limitations: []string{}}
@@ -135,30 +109,86 @@ func (s *Service) pageViewHTTP(w http.ResponseWriter, r *http.Request) {
 			reply(w, 0, nil, ErrConflict)
 			return
 		}
-		var raw []byte
-		err := s.db.QueryRow(r.Context(), `SELECT result
-			FROM report_ai_review_runs WHERE id=$1 AND COALESCE(report_id,upload_id)=$2 AND result IS NOT NULL`, job.ID, job.ReportID).Scan(&raw)
-		if err == nil {
-			var titles map[string]string
-			if engine, ok := s.engine.(*CLIEngine); ok {
-				titles = engine.ruleTitles
-			}
-			err = projectPageItems(raw, job, &view, titles)
-		}
-		if err == nil {
-			err = s.readDecisions(r.Context(), &view)
-		}
-		if err == nil && s.root != "" && validID(job.ID) {
-			if info, statErr := os.Stat(filepath.Join(s.directory(job.ID), "result", "review-zh.md")); statErr == nil && info.Mode().IsRegular() {
-				view.MarkdownAvailable = true
-			}
-		}
-		if err != nil {
+		if err := s.readPageItems(r.Context(), job, &view); err != nil {
 			reply(w, 0, nil, sourceError(err))
 			return
 		}
+		if err := s.readDecisions(r.Context(), &view); err != nil {
+			reply(w, 0, nil, sourceError(err))
+			return
+		}
+		view.MarkdownAvailable = true
 	}
 	reply(w, 200, view, nil)
+}
+
+// readPageItems 用途：读取已鉴权批次的结果，生成页面和导出共用的问题清单。
+// 参数：ctx 控制查询，job 提供批次和冻结原件身份，view 接收问题与摘要。
+// 返回值：结果读取或投影失败时返回错误。
+func (s *Service) readPageItems(ctx context.Context, job Job, view *pageView) error {
+	var raw []byte
+	err := s.db.QueryRow(ctx, `SELECT result FROM report_ai_review_runs
+        WHERE id=$1 AND COALESCE(report_id,upload_id)=$2 AND result IS NOT NULL`, job.ID, job.ReportID).Scan(&raw)
+	if err != nil {
+		return err
+	}
+	var titles map[string]string
+	if engine, ok := s.engine.(*CLIEngine); ok {
+		titles = engine.ruleTitles
+	}
+	return projectPageItems(raw, job, view, titles)
+}
+
+// renderPageMarkdown 用途：以线上问题清单生成可下载的 Markdown。
+// 参数：items 为已完成展示过滤的问题及其页级证据。
+// 返回值：含问题、依据和物理页定位的 Markdown，空清单返回对应说明。
+func renderPageMarkdown(items []pageItem) string {
+	var out strings.Builder
+	out.WriteString("# 审核问题清单\n\n")
+	if len(items) == 0 {
+		out.WriteString("本次审核未发现正式问题。\n")
+		return out.String()
+	}
+	fmt.Fprintf(&out, "正式问题共 %d 条。\n", len(items))
+	inline := strings.NewReplacer(
+		"\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "#", "\\#", "[", "\\[", "]", "\\]",
+		"&", "&amp;", "<", "&lt;", ">", "&gt;", "\r\n", " ", "\r", " ", "\n", " ",
+	)
+	type detail struct{ label, text string }
+	for i, item := range items {
+		fmt.Fprintf(&out, "\n## %d. %s\n\n", i+1, inline.Replace(item.Title))
+		details := []detail{
+			{"级别", item.Priority},
+			{"章节", item.Domain},
+			{"规则", item.Code},
+			{"来源", item.Source},
+			{"问题说明", item.Reason},
+			{"报告记录", item.Observed},
+			{"核对预期", item.Expected},
+			{"核证说明", item.VerificationNote},
+			{"整改建议", item.Action},
+		}
+		if n := item.NumericSummary; n != nil {
+			details = append(details, detail{"报告值", n.PrintedTotal}, detail{"复算值", n.Computed},
+				detail{"差额", n.Difference}, detail{"复算公式", n.Formula})
+		}
+		for _, field := range details {
+			if field.text != "" {
+				fmt.Fprintf(&out, "- **%s** %s\n", field.label, inline.Replace(field.text))
+			}
+		}
+		if len(item.Pages) > 0 {
+			pages := make([]string, len(item.Pages))
+			for j, page := range item.Pages {
+				pages[j] = strconv.Itoa(page)
+			}
+			fmt.Fprintf(&out, "- **PDF 物理页** %s\n", strings.Join(pages, "、"))
+		}
+		for _, quote := range item.Quotes {
+			fmt.Fprintf(&out, "- **第 %d 页原文** %s\n", quote.Page, inline.Replace(quote.Quote))
+		}
+	}
+	return out.String()
 }
 
 // projectPageItems 用途：筛选可展示的审核发现，并绑定原件证据。
@@ -205,7 +235,6 @@ func projectPageItems(raw []byte, job Job, view *pageView, titles map[string]str
 			} `json:"planning"`
 			Relation json.RawMessage `json:"relation_evidence"`
 		} `json:"checks"`
-		Limitations []string `json:"limitations"`
 	}
 	if len(raw) > maxResultBytes || json.Unmarshal(raw, &result) != nil {
 		return ErrConflict
@@ -315,6 +344,5 @@ func projectPageItems(raw []byte, job Job, view *pageView, titles map[string]str
 		add(pageItem{ID: "finding:" + finding.ID, Type: "FINDING", Title: title,
 			Priority: priority, Reason: cause, Action: finding.Action}, refs)
 	}
-	view.Limitations = result.Limitations
 	return nil
 }

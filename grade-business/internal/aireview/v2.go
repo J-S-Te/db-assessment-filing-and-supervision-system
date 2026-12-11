@@ -710,34 +710,7 @@ func collectV2PagesAndQuotes(evs []v2EvidenceRef, selected map[int]bool) (*int, 
 	return primary, pages, quotes
 }
 
-func formatV2GapLimitation(g v2Gap) string {
-	label := "审核缺口"
-	switch g.Kind {
-	case "PARSER_GAP":
-		label = "解析缺口"
-	case "PARSER_NOT_RUN":
-		label = "解析未执行"
-	case "NEEDS_EXTERNAL_CONTEXT":
-		label = "缺少外部依据"
-	case "EXECUTION_SKIPPED":
-		label = "规则未执行"
-	}
-	loc := ""
-	if len(g.Pages) > 0 {
-		nums := make([]string, len(g.Pages))
-		for i, p := range g.Pages {
-			nums[i] = strconv.Itoa(p)
-		}
-		loc = "第 " + strings.Join(nums, "、") + " 页："
-	}
-	reason := strings.TrimSpace(g.Reason)
-	if reason == "" {
-		reason = g.Code
-	}
-	return fmt.Sprintf("[%s] %s%s", label, loc, reason)
-}
-
-// projectV2PageItems 用途：将 v2 审核结果投影为工作台视图，单独保留问题摘要和核对信息。
+// projectV2PageItems 用途：从 v2 正式问题生成页面与导出的摘要和核对信息。
 // 参数：raw 为审核结果；job 提供审核页范围；view 接收投影结果。
 // 返回值：结果契约或页范围无效时返回错误。
 func projectV2PageItems(raw []byte, job Job, view *pageView) error {
@@ -753,10 +726,7 @@ func projectV2PageItems(raw []byte, job Job, view *pageView) error {
 	for _, p := range pages {
 		selected[p] = true
 	}
-	if doc.Summary != nil {
-		summaryCopy := *doc.Summary
-		view.Summary = &summaryCopy
-	}
+	view.Summary = doc.Summary
 	for _, issue := range doc.Issues {
 		if issue.IssueID == "" {
 			continue
@@ -798,58 +768,6 @@ func projectV2PageItems(raw []byte, job Job, view *pageView) error {
 			Pages:              itemPages,
 			Quotes:             quotes,
 		})
-	}
-	for _, item := range doc.ReviewQueue {
-		if item.ItemID == "" {
-			continue
-		}
-		primary, itemPages, quotes := collectV2PagesAndQuotes(item.Evidences, selected)
-		title := strings.TrimSpace(item.Title)
-		if title == "" {
-			title = item.Code
-		}
-		view.Items = append(view.Items, pageItem{
-			ID:                 "review:" + item.ItemID,
-			Type:               "FINDING",
-			Category:           "REVIEW_QUEUE",
-			Domain:             strings.TrimSpace(item.Domain),
-			Code:               strings.TrimSpace(item.Code),
-			Title:              title,
-			Priority:           v2Priority(item.OriginalSeverity),
-			Reason:             strings.TrimSpace(item.Summary),
-			Observed:           strings.TrimSpace(item.Observed),
-			Expected:           strings.TrimSpace(item.Expected),
-			VerificationStatus: strings.TrimSpace(item.VerificationStatus),
-			VerificationNote:   strings.TrimSpace(item.VerificationNote),
-			Primary:            primary,
-			Pages:              itemPages,
-			Quotes:             quotes,
-		})
-	}
-	if len(doc.Gaps) > 0 {
-		seen := map[string]bool{}
-		for _, g := range doc.Gaps {
-			validPages := make([]int, 0, len(g.Pages))
-			for _, p := range g.Pages {
-				if selected[p] && !slices.Contains(validPages, p) {
-					validPages = append(validPages, p)
-				}
-			}
-			slices.Sort(validPages)
-			view.Gaps = append(view.Gaps, pageGap{
-				GapID:  g.GapID,
-				Kind:   g.Kind,
-				Domain: strings.TrimSpace(g.Domain),
-				Code:   strings.TrimSpace(g.Code),
-				Pages:  validPages,
-				Reason: strings.TrimSpace(g.Reason),
-			})
-			line := formatV2GapLimitation(g)
-			if !seen[line] {
-				seen[line] = true
-				view.Limitations = append(view.Limitations, line)
-			}
-		}
 	}
 	return nil
 }

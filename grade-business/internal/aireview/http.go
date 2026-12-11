@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -84,12 +83,11 @@ func reply(w http.ResponseWriter, status int, value any, err error) {
 }
 
 func (s *Service) listHTTP(w http.ResponseWriter, r *http.Request) {
-	values, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(values) > 1 || (len(values) == 1 && (len(values["before"]) != 1 || !validID(values.Get("before")))) {
+	if r.URL.RawQuery != "" {
 		reply(w, 0, nil, ErrInput)
 		return
 	}
-	page, err := s.List(r.Context(), r.PathValue("id"), values.Get("before"))
+	page, err := s.List(r.Context(), r.PathValue("id"))
 	reply(w, 200, page, err)
 }
 
@@ -341,24 +339,25 @@ func (s *Service) originalHTTP(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "report.pdf", j.CreatedAt, file)
 }
 
-// markdownHTTP 用途：下载 v2 审核器产出的中文 Markdown 审读件（review-zh.md）。
+// markdownHTTP 用途：下载当前审核的正式问题清单。
+// 参数：w、r 为已鉴权的响应和请求，报告和批次由路由提供。
+// 返回值：无。完成批次投影失败时返回错误。
 func (s *Service) markdownHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawQuery != "" {
 		reply(w, 0, nil, ErrInput)
 		return
 	}
-	j, err := s.resultReady(r.Context(), r.PathValue("id"), r.PathValue("runId"))
+	j, err := s.currentReview(r.Context(), r.PathValue("id"), r.PathValue("runId"))
 	if err != nil {
 		reply(w, 0, nil, err)
 		return
 	}
-	if s.root == "" || !validID(j.ID) {
-		reply(w, 0, nil, ErrNotFound)
+	if (j.Status != "COMPLETED" && j.Status != "COMPLETED_WITH_GAPS") || !j.hasResult {
+		reply(w, 0, nil, ErrConflict)
 		return
 	}
-	mdPath := filepath.Join(s.directory(j.ID), "result", "review-zh.md")
-	data, err := readLimited(mdPath, 16<<20)
-	if err != nil {
+	var view pageView
+	if err := s.readPageItems(r.Context(), j, &view); err != nil {
 		reply(w, 0, nil, sourceError(err))
 		return
 	}
@@ -367,7 +366,7 @@ func (s *Service) markdownHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	_, _ = fmt.Fprint(w, renderPageMarkdown(view.Items))
 }
 
 // eventsHTTP 用途：返回指定任务已持久化的阶段事件。

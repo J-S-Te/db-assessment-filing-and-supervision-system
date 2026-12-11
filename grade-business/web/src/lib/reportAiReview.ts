@@ -2,7 +2,6 @@ export type ReviewPriority = 'P0' | 'P1' | 'P2'
 export type Decision = 'CONFIRMED' | 'DISMISSED' | 'NEEDS_CHECK'
 export type ReviewState = 'UNREVIEWED' | 'CONFIRMED' | 'DISMISSED'
 export type ReviewVerdict = 'PENDING' | 'CONFIRMED' | 'DISMISSED'
-export type IssueCategory = 'ISSUE' | 'REVIEW_QUEUE'
 export interface HumanDecision {
   decision: Decision
   comment: string
@@ -18,7 +17,7 @@ export interface NumericSummary {
 export interface Issue {
   item_id: string
   item_type: 'FINDING'
-  category?: IssueCategory
+  category?: 'ISSUE'
   source?: string
   domain?: string
   code?: string
@@ -68,7 +67,7 @@ export const reviewStateLabels: Record<ReviewState, string> = {
 }
 
 export const verdictLabels: Record<ReviewVerdict, string> = {
-  PENDING: '待复核',
+  PENDING: '待判定',
   CONFIRMED: '不通过',
   DISMISSED: '通过',
 }
@@ -174,11 +173,11 @@ const digestPattern = /^[a-f0-9]{64}$/i
 const pageNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
 
-/** 校验批次身份，仅让审核发现及其有效物理页进入页面和跳转。 */
+/** 校验批次身份，只让正式问题及其有效物理页进入页面和跳转。 */
 export function readReviewRun(value: unknown): ReviewRun {
   if (!value || typeof value !== 'object') throw new Error('审核结果格式不正确。')
   const run = value as Omit<ReviewRun, 'items'> & {
-    items?: (Omit<Issue, 'item_type'> & { item_type: 'FINDING' | 'GAP' })[]
+    items?: (Omit<Issue, 'item_type' | 'category'> & { item_type: 'FINDING' | 'GAP'; category?: unknown })[]
   }
   if (typeof run.run_id !== 'string' || !run.run_id ||
       typeof run.attachment_id !== 'string' || !run.attachment_id ||
@@ -192,7 +191,7 @@ export function readReviewRun(value: unknown): ReviewRun {
   }
   const ids = new Set<string>()
   const items = (Array.isArray(run.items) ? run.items : []).flatMap<Issue>(item => {
-    if (item?.item_type === 'GAP') return []
+    if (item?.item_type === 'GAP' || item?.category === 'REVIEW_QUEUE') return []
     if (!item || typeof item.item_id !== 'string' || !item.item_id || ids.has(item.item_id) ||
         typeof item.title !== 'string' || !item.title ||
         item.item_type !== 'FINDING') {
@@ -214,7 +213,7 @@ export function readReviewRun(value: unknown): ReviewRun {
     const hasNum = Boolean(num && (num.printed_total || num.computed || num.difference))
     return {
       ...item, item_type: 'FINDING', pages, primary_page: primary, page_quotes: quotes,
-      category: item.category === 'REVIEW_QUEUE' ? 'REVIEW_QUEUE' : item.category === 'ISSUE' ? 'ISSUE' : undefined,
+      category: item.category === 'ISSUE' ? 'ISSUE' : undefined,
       source: typeof item.source === 'string' && item.source ? item.source : undefined,
       domain: typeof item.domain === 'string' && item.domain ? item.domain : undefined,
       code: typeof item.code === 'string' && item.code ? item.code : undefined,
@@ -389,23 +388,6 @@ export function canCancelJob(
 ) {
   if (!job || !actor || !isActiveJobStatus(job.status) || job.cancelRequested) return false
   return actor.roleCode === 'ROLE_SYS_ADMIN' || Boolean(job.requestedBy && actor.id === job.requestedBy)
-}
-
-/** 生成用于批次下拉框的简明中文标签（时间 · 模式 · 状态）。 */
-export function formatBatchLabel(job: Pick<ReviewJob, 'createdAt' | 'mode' | 'status' | 'cancelRequested'>) {
-  const parts: string[] = []
-  if (job.createdAt) {
-    const date = new Date(job.createdAt)
-    if (Number.isFinite(date.valueOf())) {
-      parts.push(date.toLocaleString('zh-CN', {
-        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-        hour12: false, timeZone: 'Asia/Shanghai',
-      }))
-    }
-  }
-  parts.push(reviewModeLabels[job.mode] ?? job.mode)
-  parts.push(job.cancelRequested && isActiveJobStatus(job.status) ? '取消中' : (runLabels[job.status] ?? job.status))
-  return parts.join(' · ')
 }
 
 /** 为当前材料和运行配置构造任务请求，调用方在同一请求重试时复用幂等键。 */

@@ -128,7 +128,7 @@ elif cmd == "run":
             "semantic_review_enabled": semantic,
         },
         "profile": {"total_pages": 2, "target_pages": 2},
-        "summary": {"substantive_errors": 1, "ledger_units": 1},
+        "summary": {"substantive_errors": 1, "review_queue_items": 1, "parser_not_run": 1, "ledger_units": 3},
         "coverage": [],
         "issues": [{
             "issue_id": "ISS-001",
@@ -145,9 +145,10 @@ elif cmd == "run":
             "evidences": [{"path": "overall_evaluation.reported_totals", "pages": [2], "quote": "总计 100 项"}],
             "suggested_action": "请核对表6-1合计行。"
         }],
-        "review_queue": [],
+        "review_queue": [{"item_id": "RQ-001", "title": "待人工核实条目", "evidences": [{"pages": [1], "quote": "待核原文摘录"}]}],
         "gaps": [{"gap_id": "GAP-001", "kind": "PARSER_NOT_RUN", "domain": "FRONT", "code": "FRONT_OFFLINE", "pages": [1], "reason": "离线模式未执行前置视觉核验"}],
-        "ledger": [{"unit_id": "V5", "domain": "CH6", "verifier": "math", "status": "ISSUE", "issue_ids": ["ISS-001"], "pages": [2]}]
+        "ledger": [{"unit_id": "V5", "domain": "CH6", "verifier": "math", "status": "ISSUE", "issue_ids": ["ISS-001"], "pages": [2]},
+                   {"unit_id": "V6", "status": "REVIEW_QUEUE"}, {"unit_id": "V7", "status": "GAP"}]
     }
     (out / "review.json").write_text(json.dumps(review, ensure_ascii=False), encoding="utf-8")
     print(json.dumps({"run_id": "v2-run-001", "status": "COMPLETED_WITH_GAPS"}))
@@ -248,7 +249,7 @@ else:
 		t.Fatalf("ValidateResult got status=%q err=%v", status, err)
 	}
 
-	// 验证前端页级投影（issues -> P0 + quotes, gaps -> limitations）
+	// 验证页面及下载使用同一份正式问题清单。
 	var view pageView
 	if err := projectPageItems(out.Result, job, &view, nil); err != nil {
 		t.Fatalf("projectPageItems failed: %v", err)
@@ -266,9 +267,6 @@ else:
 	if view.Summary == nil || view.Summary.SubstantiveErrors != 1 {
 		t.Fatalf("unexpected view summary: %+v", view.Summary)
 	}
-	if len(view.Gaps) != 1 || view.Gaps[0].Kind != "PARSER_NOT_RUN" {
-		t.Fatalf("unexpected view gaps: %+v", view.Gaps)
-	}
 	if item.Reason != "表6-1合计值与分项之和存在偏差。" {
 		t.Fatalf("问题说明应只保留摘要：%q", item.Reason)
 	}
@@ -276,8 +274,25 @@ else:
 		item.VerificationNote != "已核对原件合计行。" {
 		t.Fatalf("报告记录、预期或核证说明未独立保留：%+v", item)
 	}
-	if len(view.Limitations) != 1 || !strings.Contains(view.Limitations[0], "解析未执行") {
-		t.Fatalf("unexpected limitations: %v", view.Limitations)
+	viewJSON, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown := renderPageMarkdown(view.Items)
+	for _, hidden := range []string{"RQ-001", "待人工核实条目", "待核原文摘录", "GAP-001", "离线模式未执行前置视觉核验"} {
+		if !strings.Contains(string(out.Result), hidden) || strings.Contains(string(viewJSON), hidden) || strings.Contains(markdown, hidden) {
+			t.Fatalf("归档应保留且页面及下载应过滤 %q", hidden)
+		}
+	}
+	for _, key := range []string{`"review_queue_items"`, `"parser_not_run"`, `"gaps"`, `"ledger"`} {
+		if !strings.Contains(string(out.Result), key) || strings.Contains(string(viewJSON), key) {
+			t.Fatalf("归档数据不应进入页面字段 %s", key)
+		}
+	}
+	for _, text := range []string{"正式问题共 1 条", item.Title, item.Reason, "复算值** 98", "第 2 页原文** 总计 100 项"} {
+		if !strings.Contains(markdown, text) {
+			t.Errorf("下载缺少 %q", text)
+		}
 	}
 
 	// 验证防篡改校验：修改原件摘要、权限域或模式必须拒收
