@@ -89,39 +89,20 @@ case "$command" in
     esac
     if [[ "$1" == -f ]]; then
       [[ "$phase" == candidate && "${*:3}" == 'config --no-interpolate --no-env-resolution' ]]
-      grep -Fq 'GRADE_BUSINESS_AI_REVIEW_CONFIG: "/run/report-review/runner.json"' "$2"
-      grep -Fq 'target: "/run/report-review"' "$2"
-      grep -Fq 'group_add: ["1000"]' "$2"
-      ! grep -Fq '"2000"' "$2"
-      ! grep -Fq 'target: "/app/web"' "$2"
-      case "$FAIL_GATE" in
-        review_named_work)
-          grep -Fq 'GRADE_BUSINESS_AI_REVIEW_DIR: "/var/lib/grade-business/attachments/.ai-review"' "$2"
-          grep -Fq 'name: "approved-existing-work"' "$2"
-          grep -Fq 'source: "report_review_approved-existing-work"' "$2"
-          grep -Fq 'target: "/var/lib/grade-business/attachments/.ai-review"' "$2"
-          grep -Fq 'name: "approved-existing-uploads"' "$2"
-          grep -A1 -F 'target: "/var/lib/grade-business/attachments/.ai-review/uploads"' "$2" |
-            grep -Fq 'read_only: false'
-          ;;
-        legacy_unknown_snapshot_report_bundle)
-          grep -Fq 'target: "/opt/report-review"' "$2"
-          grep -Fq 'target: "/opt/report-python"' "$2"
-          grep -Fq 'target: "/usr/local/bin/python"' "$2"
-          grep -Fq 'target: "/usr/local/lib/python3.12"' "$2"
-          ;;
-        *)
-          grep -Fq 'GRADE_BUSINESS_AI_REVIEW_DIR: "/opt/report-runtime/work"' "$2"
-          grep -Fq 'target: "/opt/report-runtime/work"' "$2"
-          ;;
-      esac
-      echo 'reuse-report-runtime' >> "$TRACE"
-      cat "$release/compose.yaml"
+      [[ "$2" == "${TRACE%/trace}/compose.override.yaml" ]]
+      grep -Fq 'EXTERNAL_FEATURE_CONFIG: /run/feature/config.json' "$2"
+      echo 'merge-host-override' >> "$TRACE"
+      cat "$release/compose.yaml" "$2"
       exit 0
     fi
     case "$*" in
       'ps -q postgres') echo database ;;
-      'config --images app') fixture_config_image "$release/image.env" ;;
+      'config --images app')
+        if [[ "$phase:$FAIL_GATE" == candidate:override_changes_image ]]; then
+          printf '%s\n' "$WRONG_PREVIOUS_REF"
+        else
+          fixture_config_image "$release/image.env"
+        fi ;;
       'ps -q app'|'ps --all --quiet app')
         if [[ "$phase" == previous ]]; then
           case "$FAIL_GATE" in
@@ -135,13 +116,6 @@ case "$command" in
           esac
         fi
         echo "$phase-app" ;;
-      'run --rm -T --no-deps --pull never app report-review-config')
-        echo 'report-review-config' >> "$TRACE"
-        [[ "$FAIL_GATE" != review_missing ]] && grep -qx 'reuse-report-runtime' "$TRACE" || exit 17 ;;
-      'run --rm -T --no-deps --pull never --entrypoint sh app -ec '*)
-        echo 'report-review-workdir' >> "$TRACE" ;;
-      'run --rm -T --no-deps --pull never --entrypoint /opt/report-python/bin/python app --version')
-        echo 'report-python-runtime' >> "$TRACE" ;;
       'exec -T postgres pg_dump '*) printf 'fixture-database-archive' ;;
       'up '*" app")
         if [[ "$phase:$FAIL_GATE" == previous:public ]]; then
@@ -173,42 +147,9 @@ case "$command" in
       printf '%s\n' "$ACTIVE_RELEASE_CONFIG"
       exit 0
     fi
-    if [[ "$2" == *'.HostConfig.GroupAdd'* ]]; then
-      printf '%s\n' 1000 2000
-      exit 0
-    fi
-    if [[ "$2" == *'.Config.Env'* ]]; then
-      if [[ "$FAIL_GATE" == review_* || "$FAIL_GATE" == legacy_unknown_snapshot_report_bundle ]]; then
-        case "$2" in
-          *GRADE_BUSINESS_AI_REVIEW_CONFIG*)
-            printf '%s\n' /run/report-review/runner.json ;;
-          *GRADE_BUSINESS_AI_REVIEW_DIR*)
-            if [[ "$FAIL_GATE" != review_named_work && "$FAIL_GATE" != legacy_unknown_snapshot_report_bundle ]]; then
-              printf '%s\n' /opt/report-runtime/work
-            fi ;;
-        esac
-      fi
-      exit 0
-    fi
-    if [[ "$2" == *'.Mounts'* ]]; then
-      if [[ "$FAIL_GATE" != review_unsafe ]]; then
-        printf 'bind %s /run/report-review false\n' "${TRACE%/trace}/runtime/config"
-        case "$FAIL_GATE" in
-          review_named_work)
-            echo 'volume db-assessment-filing-and-supervision-system-test_attachments /var/lib/grade-business/attachments true'
-            echo 'volume approved-existing-work /var/lib/grade-business/attachments/.ai-review true'
-            echo 'volume approved-existing-uploads /var/lib/grade-business/attachments/.ai-review/uploads true'
-            ;;
-          legacy_unknown_snapshot_report_bundle)
-            echo 'volume db-assessment-filing-and-supervision-system-test_attachments /var/lib/grade-business/attachments true'
-            ;;
-          review_readonly)
-            printf 'bind %s /opt/report-runtime/work false\n' "${TRACE%/trace}/runtime/work" ;;
-          *) printf 'bind %s /opt/report-runtime/work true\n' "${TRACE%/trace}/runtime/work" ;;
-        esac
-      fi
-      printf 'bind %s /app/web false\n' "${TRACE%/trace}/runtime/config"
-      exit 0
+    if [[ "$2" == *'.Config.Env'* && "$FAIL_GATE" == review_missing ]]; then
+      echo 'inspect-external-review-config' >> "$TRACE"
+      exit 17
     fi
     case "${@: -1}" in
       previous-app)
@@ -350,24 +291,11 @@ case "$command" in
     fi ;;
   create)
     [[ " $* " == *' --network none '* ]]
-    if [[ " $* " == *' --read-only '* ]]; then
-      [[ "${@: -1}" == "$RUNTIME_ID" ]]
-      echo 'stage-report-runtime' >> "$TRACE"
-      echo 'report-runtime-image'
-      exit 0
-    fi
     echo scratch-db ;;
-  cp)
-    case "$1" in
-      report-runtime-image:/opt/*|report-runtime-image:/usr/local/lib/python3.12) mkdir -p -- "$2" ;;
-      report-runtime-image:/usr/local/*) touch -- "$2" ;;
-      *) exit 17 ;;
-    esac ;;
   exec)
     case " $* " in
       *' pg_restore '*) cat >/dev/null; echo restore-db >> "$TRACE" ;;
       *' psql '*) echo 1 ;;
-      *' stat -c %g -- /run/report-review/runner.json '*) echo 1000 ;;
     esac ;;
   run)
     case "${@: -1}" in
@@ -466,7 +394,14 @@ run_scenario() {
   local scenario=$1 expected deploy_dir="$scratch/$1" status=0 current
   local expected_runtime='none none none' publishes=false cache_reference=''
   mkdir "$deploy_dir"
-  mkdir -p "$deploy_dir/runtime/config" "$deploy_dir/runtime/work"
+  if [[ "$scenario" == owner_override || "$scenario" == override_changes_image ]]; then
+    cat > "$deploy_dir/compose.override.yaml" <<'YAML'
+services:
+  app:
+    environment:
+      EXTERNAL_FEATURE_CONFIG: /run/feature/config.json
+YAML
+  fi
   printf 'GRADE_TEST_DB_PASSWORD=%064d\n' 8 > "$deploy_dir/.env"
   if [[ "$scenario" != first && "$scenario" != first_public && "$scenario" != missing_current ]]; then
     mkdir -p "$deploy_dir/releases/previous"
@@ -598,10 +533,16 @@ run_scenario() {
   expected_current="$deploy_dir/releases/previous"
   case "$scenario" in
     stale|runtime_changed|wrong_image) expected='' ;;
-    review_missing) expected=$'smoke-config\nreuse-report-runtime\nreport-review-config' ;;
-    review_unsafe|review_readonly)
-      expected='smoke-config'
-      previous_problem='报告审核配置缺少可复用的挂载'
+    review_missing)
+      publishes=true
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public' ;;
+    owner_override)
+      publishes=true
+      expected=$'smoke-config\nmerge-host-override\n'"${before_public#$'smoke-config\n'}"
+      expected+=$'\nmigrate-live\nstart-candidate\nsmoke-public' ;;
+    override_changes_image)
+      expected=$'smoke-config\nmerge-host-override'
+      previous_problem='主机 Compose 覆盖配置改变了候选应用镜像'
       ;;
     config) expected='smoke-config' ;;
     previous|cleanup) expected=$before_public ;;
@@ -717,12 +658,6 @@ run_scenario() {
           previous_problem='候选容器的实际镜像未通过严格核验'
         fi
       fi ;;
-    legacy_unknown_snapshot_report_bundle)
-      publishes=true
-      expected=$'save-local-image\nload-local-image\npull-candidate\n'
-      expected+=${before_public/$'smoke-config\n'/$'smoke-config\nstage-report-runtime\ncleanup-report-runtime-image\nreuse-report-runtime\nreport-review-config\nreport-python-runtime\nreport-review-workdir\n'}
-      expected+=$'\nmigrate-live\nstart-candidate\nsmoke-public'
-      ;;
     legacy_unknown_snapshot_wrong_revision)
       expected=''
       previous_problem='本机回滚快照与已授权的运行修订不一致'
@@ -741,14 +676,12 @@ run_scenario() {
     verified_drift_rollback)
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nstart-incumbent'
       ;;
-    success|review_ready|review_named_work|previous_alias|verified_drift|verified_drift_alias|root_owned_release|\
+    success|previous_alias|verified_drift|verified_drift_alias|root_owned_release|\
     previous_mutable_tag|previous_public_digest|quoted_previous_digest|previous_tag_with_digest|missing_tag_alias|\
     legacy_unknown_verified)
       publishes=true
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
-      if [[ "$scenario" == review_ready || "$scenario" == review_named_work ]]; then
-        expected=${expected/$'smoke-config\n'/$'smoke-config\nreuse-report-runtime\nreport-review-config\nreport-review-workdir\n'}
-      fi ;;
+      ;;
     first) publishes=true; expected=$first_public ;;
     first_public)
       expected="$first_public"$'\nstop-candidate'
@@ -769,6 +702,9 @@ run_scenario() {
     cat "$TRACE" "$deploy_dir/output" >&2
     return 1
   fi
+  if [[ "$scenario" == owner_override ]]; then
+    grep -Fq 'EXTERNAL_FEATURE_CONFIG: /run/feature/config.json' "$current/compose.yaml"
+  fi
   if [[ "$scenario" == legacy_unknown_snapshot_rollback || "$scenario" == legacy_unknown_snapshot_candidate_mismatch ]]; then
     [[ $(bash -s -- probe-current "$deploy_dir" recover < "$deploy_dir/script") == "$expected_runtime" ]]
   fi
@@ -787,9 +723,9 @@ for scenario in previous_alias no_previous_app two_previous_apps previous_stoppe
   legacy_unknown_cache_repair legacy_unknown_cache_rollback legacy_unknown_cache_identity_mismatch \
   legacy_unknown_cache_wrong_pulled_id legacy_unknown_cache_without_proof legacy_unknown_cache_untrusted_pin \
   legacy_unknown_snapshot_success legacy_unknown_snapshot_rollback legacy_unknown_snapshot_candidate_mismatch \
-  legacy_unknown_snapshot_wrong_revision legacy_unknown_snapshot_report_bundle \
+  legacy_unknown_snapshot_wrong_revision \
   legacy_unknown_snapshot_save_failed legacy_unknown_snapshot_wrong_archive \
-  stale wrong_image review_missing review_ready review_named_work review_unsafe review_readonly \
+  stale wrong_image review_missing owner_override override_changes_image \
   config previous cleanup migrate public success first first_public; do
   run_scenario "$scenario"
 done
