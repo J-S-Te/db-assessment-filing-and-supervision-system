@@ -596,7 +596,12 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	workflowreminders.Register(mux, pool)
 	app.RegisterWorkbenchOverview(mux, pool, cfg.reviewWindows)
 	app.RegisterWorkdayCalendar(mux, pool, cfg.operator)
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) { ready(w, r, pool) })
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.externalReportReview {
+			w.Header().Set("X-Grade-Report-Review-External", "true")
+		}
+		ready(w, r, pool)
+	})
 	if !cfg.externalReportReview {
 		app.RegisterAIReview(mux, os.DirFS(filepath.Join(cfg.assets, "review")))
 	}

@@ -48,10 +48,12 @@ healthy() {
 }
 
 platform_flag=$(docker inspect -f '{{range .Config.Env}}{{if eq . "GRADE_BUSINESS_REPORT_REVIEW_EXTERNAL=true"}}true{{end}}{{end}}' "$platform")
-[[ "$platform_flag" == true ]] || {
+if [[ "$platform_flag" != true ]] ||
+    ! curl --noproxy '*' --max-time 3 -fsS -D - -o /dev/null http://127.0.0.1:18460/readyz |
+        tr -d '\r' | grep -Fxi 'X-Grade-Report-Review-External: true' >/dev/null; then
     echo '平台仍可能运行内置审核队列，须先完成流量及队列交接。' >&2
     exit 1
-}
+fi
 
 active='' previous=''
 if [[ -f "$root/state" ]]; then

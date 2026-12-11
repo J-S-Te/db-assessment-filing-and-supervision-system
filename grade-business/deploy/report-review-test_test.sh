@@ -46,6 +46,10 @@ cat >"$scratch/bin/curl" <<'CURL'
 set -euo pipefail
 if [[ -n "${FAIL_DIGEST:-}" && "$(cat "$RELEASE_TEST_DIR/image")" == *"$FAIL_DIGEST" ]]; then exit 22; fi
 case "${@: -1}" in
+  'http://127.0.0.1:18460/readyz')
+    if [[ "${FAKE_LEGACY_IMAGE:-false}" != true ]]; then
+        printf 'X-Grade-Report-Review-External: true\r\n'
+    fi ;;
   'http://127.0.0.1:18461/readyz') ;;
   'http://127.0.0.1:18461/review/') printf 303 ;;
   *) exit 15 ;;
@@ -58,6 +62,7 @@ b=$(printf 'sha256:%064d' 2)
 c=$(printf 'sha256:%064d' 3)
 if PLATFORM_EXTERNAL=false SSH_ORIGINAL_COMMAND="report-review-test publish $a" bash "$scratch/script"; then exit 21; fi
 if SSH_ORIGINAL_COMMAND='uname -a' bash "$scratch/script"; then exit 22; fi
+if FAKE_LEGACY_IMAGE=true SSH_ORIGINAL_COMMAND="report-review-test publish $a" bash "$scratch/script"; then exit 24; fi
 SSH_ORIGINAL_COMMAND="report-review-test publish $a" bash "$scratch/script"
 SSH_ORIGINAL_COMMAND="report-review-test publish $b" bash "$scratch/script"
 [[ "$(cat "$scratch/image")" == *"$b" ]]
