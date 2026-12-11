@@ -123,6 +123,10 @@ include /etc/nginx/snippets/grade-business-public.conf;
 
 GitHub Actions 的 `test` 环境需要预先准备一份包含正文附件的合成报告，以及已完成首次改密、可读取该报告的专用监管账号。单区县账号应选用该辖区内已提交的报告。
 
+PR 验收任务记录实际测试的合并源码树及 Go 检查范围。推送到 `main` 时，平台仅复用属于本次合并 PR、源码树一致且覆盖当前要求的成功验收。源码树不同、记录不可用、直接推送和手动发布均按当前提交执行检查。镜像构建和发布仍须经过测试验收、镜像摘要、回滚与冒烟门禁。
+
+镜像任务记录 ACR 公网 `/v2/` 的 DNS、TCP、TLS 和首字节耗时。该探测衡量控制请求延迟，镜像层上传以 BuildKit 日志中的 `pushing layers` 为准。
+
 - Variables `GRADE_SMOKE_BASE_URL` 为完整公开 HTTPS 源站，`GRADE_SMOKE_AREA_CODE` 为监管账号辖区，`GRADE_SMOKE_REPORT_ID` 和 `GRADE_SMOKE_ATTACHMENT_ID` 为该份合成报告和正文的 UUID。专用系统管理员账号省略辖区。
 - Secrets `GRADE_SMOKE_USERNAME` 和 `GRADE_SMOKE_PASSWORD` 为专用账号凭据。探针完成后注销本次会话。
 
