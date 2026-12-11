@@ -79,41 +79,47 @@ type RunPage struct {
 	HasMore          bool  `json:"hasMore"`
 }
 
-// List 用途：读取报告最近的独立任务，不合并或覆盖历史运行。
-// 参数：ctx 为原会话；report 为报告；before 为可选上一页末项 UUID。
-// 返回值：最多二十个任务及当前材料版本，越权或不存在返回 ErrNotFound。
-func (s *Service) List(ctx context.Context, report, before string) (RunPage, error) {
-	if before != "" && !validID(before) {
-		return RunPage{}, ErrInput
-	}
+// List 用途：读取报告当前批次和材料版本。
+// 参数：ctx 为原会话，report 为报告或独立上传标识。
+// 返回值：至多一个批次及当前材料版本，越权或报告不存在返回 ErrNotFound。
+func (s *Service) List(ctx context.Context, report string) (RunPage, error) {
 	revision, _, err := s.reviewSource(ctx, report)
 	if err != nil {
 		return RunPage{}, sourceError(err)
 	}
-	rows, err := s.db.Query(ctx, `SELECT `+jobFields+` FROM report_ai_review_runs r
+	job, err := scanJob(s.db.QueryRow(ctx, `SELECT `+jobFields+` FROM report_ai_review_runs
       WHERE COALESCE(report_id,upload_id)=$1
-      AND ($2='' OR (created_at,id)<(SELECT created_at,id FROM report_ai_review_runs WHERE COALESCE(report_id,upload_id)=$1 AND id=NULLIF($2,'')::uuid))
-      ORDER BY created_at DESC,id DESC LIMIT 21`, report, before)
-	if err != nil {
-		return RunPage{}, err
-	}
-	defer rows.Close()
+      ORDER BY created_at DESC,id DESC LIMIT 1`, report), revision)
 	out := RunPage{Items: []Job{}, MaterialRevision: revision}
-	for rows.Next() {
-		j, err := scanJob(rows, revision)
-		if err != nil {
-			return out, err
-		}
-		if s.engine != nil && j.Profile != s.engine.Profile() {
-			j.Stale = true
-		}
-		out.Items = append(out.Items, j)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, nil
 	}
-	if len(out.Items) > 20 {
-		out.Items = out.Items[:20]
-		out.HasMore = true
+	if err != nil {
+		return out, err
 	}
-	return out, rows.Err()
+	if s.engine != nil && job.Profile != s.engine.Profile() {
+		job.Stale = true
+	}
+	out.Items = append(out.Items, job)
+	return out, nil
+}
+
+// currentReview 用途：校验页面或导出请求绑定报告的当前审核批次。
+// 参数：ctx 为原会话，report 为报告标识，id 为空时读取当前批次。
+// 返回值：当前批次，未指定批次且无任务时返回空任务，指定的批次不匹配时返回 ErrNotFound。
+func (s *Service) currentReview(ctx context.Context, report, id string) (Job, error) {
+	page, err := s.List(ctx, report)
+	if err != nil {
+		return Job{}, err
+	}
+	var job Job
+	if len(page.Items) > 0 {
+		job = page.Items[0]
+	}
+	if id != "" && job.ID != id {
+		return Job{}, ErrNotFound
+	}
+	return job, nil
 }
 
 // Cancel 用途：取消排队任务或向运行中的 CLI 请求取消，保留已有输入与回执。
