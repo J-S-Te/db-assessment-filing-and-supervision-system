@@ -16,10 +16,14 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 发布当前 main 的审核镜像或回滚审核容器
+        description: 预构建、发布、启用预构建镜像或回滚独立审核容器
         type: choice
-        options: [publish, rollback]
+        options: [package, publish, activate, rollback]
         default: publish
+      digest:
+        description: activate 时提供 package 步骤输出的 sha256 摘要
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -30,7 +34,7 @@ concurrency:
 
 jobs:
   test:
-    if: inputs.action != 'rollback'
+    if: inputs.action != 'rollback' && inputs.action != 'activate'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -95,7 +99,7 @@ jobs:
           cache-from: type=gha,scope=report-review-test
 
   image:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.action == 'publish'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.action == 'publish' || inputs.action == 'package')
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -127,12 +131,19 @@ jobs:
           cache-to: type=gha,scope=report-review-test,mode=max
           provenance: true
           sbom: true
+      - name: 记录审核镜像摘要
+        env:
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf '审核镜像摘要 `%s`\n' "$IMAGE_DIGEST" >>"$GITHUB_STEP_SUMMARY"
 
   deploy:
     if: >-
       always() && !cancelled() && github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
-      (inputs.action == 'rollback' || needs.image.result == 'success')
+      (inputs.action == 'activate' || inputs.action == 'rollback' ||
+        (inputs.action == 'publish' && needs.image.result == 'success'))
     needs: image
     runs-on: ubuntu-latest
     timeout-minutes: 315
@@ -144,7 +155,7 @@ jobs:
         shell: bash
         env:
           OP: ${{ inputs.action }}
-          DIGEST: ${{ needs.image.outputs.digest }}
+          DIGEST: ${{ inputs.action == 'activate' && inputs.digest || needs.image.outputs.digest }}
           REVIEW_DEPLOY_TARGET: ${{ vars.REVIEW_DEPLOY_TARGET }}
           REVIEW_DEPLOY_KEY: ${{ secrets.REVIEW_DEPLOY_KEY }}
           REVIEW_DEPLOY_KNOWN_HOSTS: ${{ secrets.REVIEW_DEPLOY_KNOWN_HOSTS }}

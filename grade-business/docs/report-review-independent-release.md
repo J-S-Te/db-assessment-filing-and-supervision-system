@@ -14,7 +14,7 @@
 
 ## 独立流水线
 
-GitHub Actions `report-review-test` 在相关 PR 中执行独立路由、原会话和生命周期测试。部署从 `main` 手动触发。选择 `publish` 构建专用镜像并按摘要发布，选择 `rollback` 恢复该审核服务记录的上一摘要。平台发布不会调用审核工作流。仅审核目录及其专属前端、镜像和部署文件变更会跳过平台镜像发布。
+GitHub Actions `report-review-test` 在相关 PR 中执行独立路由、原会话和生命周期测试。部署从 `main` 手动触发。选择 `publish` 构建专用镜像并按摘要发布，选择 `rollback` 恢复该审核服务记录的上一摘要。首次交接可先执行 `package` 预构建，交接窗口内用 `activate` 和该摘要启用，避免等待镜像构建。平台发布不会调用审核工作流。仅审核目录及其专属前端、镜像和部署文件变更会跳过平台镜像发布。
 
 在独立 GitHub 环境 `report-review-test` 配置 `REVIEW_DEPLOY_TARGET` 变量，以及 `REVIEW_DEPLOY_KEY`、`REVIEW_DEPLOY_KNOWN_HOSTS` 密钥。审核 SSH 密钥必须绑定仓库内 `deploy/report-review-test.sh` 对应的主机受限命令。它只接受审核镜像的发布或回退命令，固定操作 `db-assessment-report-review-test` 项目。部署脚本和 Compose 配置由部署管理员预装在 `/opt/db-assessment-filing-and-supervision-system/report-review-test`。平台现有 SSH 凭据若仍接受任意远程脚本，只能证明正常发布流程隔离，不能作为主机权限隔离的验收依据。
 
