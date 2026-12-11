@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { adjacentIssuePage, correctionText, decisionLabels, displayedDecision, issuePages, issueTargetPage, matchesRun, readReviewRun, reviewStages, runLabels } from '../src/lib/reportAiReview.ts'
+import {
+  adjacentIssuePage, canCancelJob, correctionText, decisionLabels, displayedDecision, formatBatchLabel,
+  formatDomain, issuePages, issueTargetPage, matchesRun, readReviewRun, reviewStages, reviewState,
+  reportObservation, reviewSummary, reviewVerdict, runLabels, verdictLabels,
+} from '../src/lib/reportAiReview.ts'
 
 const digest = 'a'.repeat(64)
 const data = {
@@ -39,6 +43,17 @@ test('按实际阶段和回执时间分别展示解析、审核及校验进度',
   assert(reviewStages(readReviewRun(data)).every(item => item.state === 'done' && item.seconds === undefined))
 })
 
+test('附录 D 固定格式分开展示报载判定与摘录，其他记录按原样展示', () => {
+  const observed = '符合情况=符合；结果记录=根据策略核查；结果记录=补充原文'
+  assert.deepEqual(reportObservation({ domain: 'D', observed }), {
+    reportedStatus: '符合', text: '根据策略核查；结果记录=补充原文',
+  })
+  assert.deepEqual(reportObservation({ domain: 'CH6', observed }), { reportedStatus: '', text: observed })
+  for (const text of ['记录显示不符合', '符合情况=符合；结果记录=']) {
+    assert.deepEqual(reportObservation({ domain: 'D', observed: text }), { reportedStatus: '', text })
+  }
+})
+
 test('历史带缺口批次显示审核完成，缺口不进入问题和原件导航', () => {
   const run = readReviewRun(data)
   assert.equal(runLabels[run.status], '审核完成')
@@ -46,15 +61,33 @@ test('历史带缺口批次显示审核完成，缺口不进入问题和原件�
   assert.deepEqual(issuePages(run.items, 100), [12, 88])
 })
 
-test('未复核默认不通过，人工判通过后相同发现保留原件定位', () => {
+test('人工复核区分待复核、不通过与通过三态，并保留原件定位', () => {
   const item = { ...readReviewRun(data).items[0], human_decision: null }
-  assert.equal(decisionLabels[displayedDecision(item)], '不通过')
+  assert.equal(reviewVerdict(item), 'PENDING')
+  assert.equal(verdictLabels[reviewVerdict(item)], '待复核')
   const passed = readReviewRun({ ...data, items: [{ ...item,
     human_decision: { decision: 'DISMISSED', comment: '', decided_by: 'reviewer', decided_at: '2026-12-02T02:00:00Z' },
   }] }).items[0]
-  assert.equal(decisionLabels[displayedDecision(passed)], '通过')
+  assert.equal(reviewVerdict(passed), 'DISMISSED')
+  assert.equal(decisionLabels[passed.human_decision.decision], '通过')
   assert.deepEqual(passed.pages, item.pages)
-  assert.equal(decisionLabels[displayedDecision({ ...passed, human_decision: { ...passed.human_decision, decision: 'CONFIRMED' } })], '不通过')
+  const confirmed = { ...passed, human_decision: { ...passed.human_decision, decision: 'CONFIRMED' } }
+  assert.equal(reviewVerdict(confirmed), 'CONFIRMED')
+  assert.equal(verdictLabels[reviewVerdict(confirmed)], '不通过')
+  assert.deepEqual(reviewSummary([item, passed, confirmed]), {
+    total: 3, pending: 1, confirmed: 1, dismissed: 1, reviewed: 2,
+  })
+})
+
+test('取消任务仅对发起人或系统管理员的活动批次开放，且格式化批次标签', () => {
+  const active = { status: 'REVIEWING', requestedBy: 'u1', cancelRequested: false, mode: 'AI', createdAt: '2026-12-03T06:20:00Z' }
+  assert.equal(canCancelJob(active, { id: 'u1', roleCode: 'ROLE_REGULATOR' }), true)
+  assert.equal(canCancelJob(active, { id: 'u2', roleCode: 'ROLE_REGULATOR' }), false)
+  assert.equal(canCancelJob(active, { id: 'u2', roleCode: 'ROLE_SYS_ADMIN' }), true)
+  assert.equal(canCancelJob({ ...active, cancelRequested: true }, { id: 'u1', roleCode: 'ROLE_SYS_ADMIN' }), false)
+  assert.equal(canCancelJob({ ...active, status: 'COMPLETED' }, { id: 'u1', roleCode: 'ROLE_SYS_ADMIN' }), false)
+  assert.match(formatBatchLabel(active), /12\/03 14:20 · 全阶段审核 · 审核中/)
+  assert.match(formatBatchLabel({ ...active, cancelRequested: true }), /取消中/)
 })
 
 test('主跳页只能取已验物理页，跨页去重，整报级条目保留空页', () => {
@@ -110,4 +143,33 @@ test('开始审核固定所选附件、版本、执行配置和幂等键', async
   assert.equal(reviewStartInput('attachment-1', 1, profile, ' 1-3,9 ', 'SEMANTIC', 'semantic-request').mode, 'SEMANTIC')
   assert.throws(() => reviewStartInput('attachment-1', 0, { ...profile, modes: ['DETERMINISTIC'] }, '', 'AI', 'same-request'),
     /核对当前原件和审核配置/)
+})
+
+test('支持 v2 结构化字段、三态复核状态与细粒度阶段说明', () => {
+  const v2Run = readReviewRun({
+    run_id: 'v2-run', attachment_id: 'att-1', report_sha256: digest, status: 'COMPLETED',
+    markdown_available: true,
+    progress: { observedAt: '2026-12-10T04:00:00Z', events: [{ stage: 'PARSING', occurredAt: '2026-12-10T03:59:00Z' }], detail: '本地去水印完成，正在远端 GPU 执行 PaddleOCR-VL 整报识别' },
+    items: [
+      {
+        item_id: 'issue:ISS-1', item_type: 'FINDING', category: 'ISSUE', source: 'DETERMINISTIC', domain: 'CH6',
+        title: '表6-1合计偏差', priority: 'P0', primary_page: 42, pages: [42, 88],
+        numeric_summary: { printed_total: '100', computed: '98', formula: 'sum(categories)' },
+        page_quotes: [{ page_no: 42, quote: '合计 100 项' }],
+      },
+      {
+        item_id: 'review:RQ-1', item_type: 'FINDING', category: 'REVIEW_QUEUE', domain: 'APPENDIX_D',
+        title: '高风险判定待核实', priority: 'P1', primary_page: 88, pages: [88], page_quotes: [],
+        human_decision: { decision: 'DISMISSED', comment: '已确认无误', decided_by: 'u1', decided_at: '2026-12-10T04:01:00Z' },
+      },
+    ],
+  })
+  assert.equal(v2Run.markdown_available, true)
+  assert.equal(v2Run.progress?.detail, '本地去水印完成，正在远端 GPU 执行 PaddleOCR-VL 整报识别')
+  assert.equal(v2Run.items[0].category, 'ISSUE')
+  assert.equal(v2Run.items[0].numeric_summary?.computed, '98')
+  assert.equal(formatDomain(v2Run.items[0].domain), '第6章')
+  assert.equal(formatDomain(v2Run.items[1].domain), '附录D')
+  assert.equal(reviewState(v2Run.items[0]), 'UNREVIEWED')
+  assert.equal(reviewState(v2Run.items[1]), 'DISMISSED')
 })
