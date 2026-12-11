@@ -178,15 +178,12 @@ run_release_tool() {
 # 参数 依次为镜像、Docker 网络、是否仅检查附件元数据、子命令和可选 URL。
 # 返回值 配置有效或认证业务检查通过时成功。
 run_release_smoke() (
-  local image=$1 network=$2 metadata_only=$3 command=$4 review=true
+  local image=$1 network=$2 metadata_only=$3 command=$4
   export GRADE_SMOKE_BASE_URL=${5:-${GRADE_SMOKE_BASE_URL:-}}
-  if [[ "$metadata_only" == true ]]; then
-    review=false
-  fi
   run_release_tool --network "$network" \
     -e GRADE_SMOKE_BASE_URL -e GRADE_SMOKE_USERNAME -e GRADE_SMOKE_PASSWORD \
     -e GRADE_SMOKE_AREA_CODE -e GRADE_SMOKE_REPORT_ID -e GRADE_SMOKE_ATTACHMENT_ID \
-    -e GRADE_SMOKE_METADATA_ONLY="$metadata_only" -e GRADE_SMOKE_CHECK_REVIEW="$review" \
+    -e GRADE_SMOKE_METADATA_ONLY="$metadata_only" \
     "$image" "$command"
 )
 
@@ -614,260 +611,22 @@ verify_deepseek_key() {
   echo '已核对候选应用收到 DeepSeek 运行密钥。'
 }
 
-# 用途 从已核验的应用容器读取单个报告审核路径。
-# 参数 container 为实际运行容器，key 为部署脚本指定的配置或工件路径变量。
-# 返回值 输出路径，未设置时输出空值，Docker 查询失败时返回非零。
-read_report_review_path() {
-  local container=$1 key=$2 start=$((${#2} + 1))
-  local format='{{range .Config.Env}}{{if eq (index (split . "=") 0) "%s"}}{{println (slice . %d)}}{{end}}{{end}}'
-  docker inspect --format "$(printf "$format" "$key" "$start")" "$container"
-}
-
-# 用途 保留旧应用用于读取报告配置的原有附加组。
-# 参数 container 为已核验的运行容器，config 为报告配置文件路径。
-# 返回值 输出旧容器已有且与配置文件相符的非零 GID，未使用时输出空值。
-report_review_config_group() {
-  local container=$1 config=$2 groups group
-  groups=$(docker inspect --format '{{range .HostConfig.GroupAdd}}{{println .}}{{end}}' "$container") ||
-    return 1
-  [[ -n "$groups" ]] || return 0
-  group=$(docker exec "$container" stat -c %g -- "$config") || return 1
-  if [[ "$group" =~ ^[1-9][0-9]*$ ]] && grep -Fxq -- "$group" <<< "$groups"; then
-    printf '%s\n' "$group"
+# 用途 将部署管理员安装的通用 Compose 覆盖项写入本次发布快照。
+# 参数 release 为候选发布目录，image 为流水线核验过的候选镜像摘要。
+# 返回值 没有覆盖项或合并后沿用候选镜像时成功。
+apply_host_compose_override() {
+  local release=$1 image=$2 override="$deploy_dir/compose.override.yaml" effective
+  if [[ ! -f "$override" ]]; then
+    return 0
   fi
-}
-
-# 用途 从已留存回滚快照的旧镜像提取报告 CLI、模板及 Python 3.12 运行依赖。
-# 参数 image 为经核对和归档的原应用镜像 ID。
-# 返回值 输出只读依赖的绑定清单，镜像或依赖无法读取时失败。
-stage_bundled_report_review() (
-  local image=$1 bundle temporary alias
-  [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
-  bundle=$(mktemp -d "$deploy_dir/backups/report-runtime-${image:7:12}.XXXXXXXX") || return 1
-  temporary=$(docker create --network none --pull never --read-only "$image") || {
-    rmdir -- "$bundle"
-    return 1
-  }
-  trap 'result=$?
-    docker rm --volumes "$temporary" >/dev/null || result=1
-    if ((result != 0)); then rm -rf -- "$bundle"; fi
-    exit "$result"' EXIT
-
-  # 仅保留报告工具链，应用程序及前端继续来自本次候选镜像。
-  docker cp "$temporary:/opt/report-review" "$bundle/report-review" || return 1
-  docker cp "$temporary:/opt/report-python" "$bundle/report-python" || return 1
-  docker cp "$temporary:/usr/local/bin/python3.12" "$bundle/python3.12" || return 1
-  docker cp "$temporary:/usr/local/lib/libpython3.12.so.1.0" "$bundle/libpython3.12.so.1.0" ||
-    return 1
-  docker cp "$temporary:/usr/local/lib/python3.12" "$bundle/python-stdlib" || return 1
-
-  printf 'bind %s/report-review /opt/report-review false\n' "$bundle"
-  printf 'bind %s/report-python /opt/report-python false\n' "$bundle"
-  printf 'bind %s/libpython3.12.so.1.0 /usr/local/lib/libpython3.12.so.1.0 false\n' "$bundle"
-  printf 'bind %s/python-stdlib /usr/local/lib/python3.12 false\n' "$bundle"
-  for alias in python python3 python3.12; do
-    printf 'bind %s/python3.12 /usr/local/bin/%s false\n' "$bundle" "$alias"
-  done
-  echo '已从原镜像留存报告审核 CLI、模板及 Python 运行依赖。' >&2
-)
-
-# 用途 校验可直接写入 Compose 的原容器绝对路径。
-# 参数 path 为已存在的报告审核路径或 Docker 挂载路径。
-# 返回值 路径格式有效且没有相对路径片段时成功。
-valid_report_review_path() {
-  local path=$1
-  [[ "$path" =~ ^/[a-zA-Z0-9._/-]+$ &&
-    "/${path#/}/" != *'//'* && "/${path#/}/" != *'/../'* && "/${path#/}/" != *'/./'* ]]
-}
-
-# 用途 确认用于报告审核的宿主机绑定由现有安装目录提供。
-# 参数 source 为旧容器正在使用的宿主机绑定路径。
-# 返回值 输出核验过的真实路径，文件、目录或归属无效时失败。
-resolve_report_review_source() {
-  local source=$1 resolved
-  valid_report_review_path "$source" || return 1
-  resolved=$(realpath -e -- "$source") || return 1
-  valid_report_review_path "$resolved" || return 1
-  [[ "$resolved" != "$deploy_dir" && "$resolved" != "$deploy_dir/.env" ]] || return 1
-  case "$resolved" in
-    "$deploy_dir"/*|/opt/*|/srv/*|/etc/grade-business|/etc/grade-business/*|\
-    /data/*|/var/lib/grade-business/*) [[ -f "$resolved" || -d "$resolved" ]] || return 1 ;;
-    *) return 1 ;;
-  esac
-  printf '%s\n' "$resolved"
-}
-
-# 用途 限定可复用的容器内挂载范围，保留新版程序、前端及附件数据。
-# 参数 target、source 为容器内挂载点及其来源，work 为审核工件路径。
-# 返回值 运行依赖目录或明确覆盖工件路径的附件子挂载返回成功。
-valid_report_review_mount_target() {
-  local target=$1 work=$2 source=$3
-  case "$target" in
-    /usr/local/bin/python|/usr/local/bin/python3|/usr/local/bin/python3.12|\
-    /usr/local/lib/python3.12|/usr/local/lib/libpython3.12.so.1.0)
-      [[ "$source" == "$deploy_dir/backups/report-runtime-"* ]]
-      ;;
-    /var/lib/grade-business/attachments/*)
-      [[ "$work" == "$target" || "$work" == "$target/"* || "$target" == "$work/"* ]] ;;
-    /var/lib/grade-business/attachments) return 1 ;;
-    /opt/*|/srv/*|/etc/grade-business|/etc/grade-business/*|/run/secrets|/run/secrets/*|\
-    /run/report-review|/run/report-review/*|\
-    /app/config|/app/config/*|/app/report-review|/app/report-review/*|/var/lib/grade-business/*|\
-    /data/*|/report-review|/report-review/*|/review-runtime|/review-runtime/*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
-# 用途 将现有报告审核目录的绑定及 Docker 卷接入候选。
-# 参数 mounts 为旧容器挂载清单，config、work 为原报告审核配置和工件的内部路径。
-# 返回值 输出 Compose 挂载及已有卷，配置或可写工件目录无法复用时失败。
-write_report_review_mounts() {
-  local mounts=$1 config=$2 work=$3 type source target writable extra volume
-  local attachments=/var/lib/grade-business/attachments
-  local config_target='' work_target='' config_mounted=false work_mounted=false
-  local read_only external=''
-  while read -r type source target writable extra; do
-    [[ -z "$extra" && "$writable" =~ ^(true|false)$ ]] && valid_report_review_path "$target" ||
-      continue
-    # 子挂载会遮盖父挂载，用覆盖实际路径的最具体挂载判断。
-    if [[ "$config" == "$target" || "$config" == "$target/"* ]] && ((${#target} > ${#config_target})); then
-      config_target=$target config_mounted=false
-    fi
-    if [[ "$work" == "$target" || "$work" == "$target/"* ]] && ((${#target} > ${#work_target})); then
-      work_target=$target work_mounted=false
-    fi
-    if [[ "$target" == "$attachments" ]]; then
-      [[ "$type" == volume && "$source" == "${project}_attachments" ]] || continue
-      [[ "$target" != "$config_target" ]] || config_mounted=true
-      [[ "$target" != "$work_target" ]] || work_mounted=$writable
-      continue
-    fi
-    if [[ "$type" == bind ]]; then
-      source=$(resolve_report_review_source "$source") || continue
-    fi
-    valid_report_review_mount_target "$target" "$work" "$source" || continue
-    read_only=true
-    if [[ "$work" == "$target" || "$work" == "$target/"* || "$target" == "$work/"* ]]; then
-      [[ "$writable" != true ]] || read_only=false
-    fi
-    case "$type" in
-      bind)
-        printf '      - type: bind\n        source: "%s"\n' "$source"
-        printf '        bind:\n          create_host_path: false\n'
-        ;;
-      volume)
-        [[ "$source" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || continue
-        printf '      - type: volume\n        source: "report_review_%s"\n' "$source"
-        external+="$source"$'\n'
-        ;;
-      *) continue ;;
-    esac
-    printf '        target: "%s"\n        read_only: %s\n' "$target" "$read_only"
-    [[ "$target" != "$config_target" ]] || config_mounted=true
-    [[ "$target" != "$work_target" ]] || work_mounted=$writable
-  done <<< "$mounts"
-  if [[ "$config_mounted" != true || "$work_mounted" != true ]]; then
-    echo '报告审核配置缺少可复用的挂载，或工件目录缺少可写的现有存储。' >&2
-    return 1
-  fi
-  if [[ -n "$external" ]]; then
-    printf 'volumes:\n'
-    while IFS= read -r volume; do
-      [[ -n "$volume" ]] || continue
-      printf '  report_review_%s:\n    external: true\n    name: "%s"\n' "$volume" "$volume"
-    done < <(printf '%s' "$external" | sort -u)
-  fi
-}
-
-# 用途 在新版 Compose 中接入现有报告审核运行器并验证可用性。
-# 参数 release 为候选发布目录，container 为原应用容器，config 为报告审核配置路径。
-# 参数 bundled_image 为恢复发布时经核对和归档的原镜像 ID，常规发布传空。
-# 返回值 保留配置和工件路径且新版运行器依赖检查通过时成功。
-prepare_report_review() {
-  local release=$1 container=$2 config=$3 bundled_image=$4 work old_attachments mounts group bundled=''
-  local overlay="$release/report-review.compose.yaml"
-  work=$(read_report_review_path "$container" GRADE_BUSINESS_AI_REVIEW_DIR) || return 1
-  if [[ -z "$work" ]]; then
-    old_attachments=$(read_report_review_path "$container" GRADE_BUSINESS_ATTACHMENT_DIR) || return 1
-    old_attachments=${old_attachments:-/var/lib/grade-business/attachments}
-    work="${old_attachments%/}/.ai-review"
-  fi
-  if ! valid_report_review_path "$config" || ! valid_report_review_path "$work"; then
-    echo '报告审核运行路径格式无效。' >&2
-    return 1
-  fi
-  if [[ -f "$deploy_dir/v2-runtime/config/runner.json" && -d "$deploy_dir/v2-runtime/current/bin" ]]; then
-    local v2_root v2_cfg v2_group
-    v2_root=$(realpath -e -- "$deploy_dir/v2-runtime") || return 1
-    v2_cfg=$(realpath -e -- "$deploy_dir/v2-runtime/config") || return 1
-    v2_group=$(stat -c '%g' -- "$v2_cfg/runner.json" 2>/dev/null || stat -f '%g' -- "$v2_cfg/runner.json" 2>/dev/null || true)
-    {
-      printf 'services:\n  app:\n    environment:\n'
-      printf '      GRADE_BUSINESS_AI_REVIEW_CONFIG: "/run/report-review/runner.json"\n'
-      printf '      GRADE_BUSINESS_AI_REVIEW_DIR: "%s"\n' "$work"
-      if [[ "$v2_group" =~ ^[0-9]+$ && "$v2_group" != 0 ]]; then
-        printf '    group_add: ["%s"]\n' "$v2_group"
-      fi
-      printf '    volumes:\n'
-      printf '      - type: bind\n        source: "%s"\n        bind:\n          create_host_path: false\n        target: "/opt/dbreport-v2"\n        read_only: true\n' "$v2_root"
-      printf '      - type: bind\n        source: "%s"\n        bind:\n          create_host_path: false\n        target: "/run/report-review"\n        read_only: true\n' "$v2_cfg"
-    } > "$overlay" || return 1
-  else
-    local mount_format='{{range .Mounts}}{{if eq .Type "volume"}}{{println .Type .Name .Destination .RW}}'
-    mount_format+='{{else}}{{println .Type .Source .Destination .RW}}{{end}}{{end}}'
-    mounts=$(docker inspect --format "$mount_format" "$container") || return 1
-    group=$(report_review_config_group "$container" "$config") || return 1
-    if [[ -n "$bundled_image" && "$config" == /run/report-review/runner.json ]] &&
-      ! awk '$3 == "/opt/report-review" || $3 == "/opt/report-python" { mounted=1 } END { exit !mounted }' <<< "$mounts"; then
-      bundled=$(stage_bundled_report_review "$bundled_image") || return 1
-      mounts+=$'\n'"$bundled"
-    fi
-    {
-      printf 'services:\n  app:\n    environment:\n'
-      printf '      GRADE_BUSINESS_AI_REVIEW_CONFIG: "%s"\n' "$config"
-      printf '      GRADE_BUSINESS_AI_REVIEW_DIR: "%s"\n' "$work"
-      if [[ -n "$group" ]]; then
-        printf '    group_add: ["%s"]\n' "$group"
-      fi
-      printf '    volumes:\n'
-      write_report_review_mounts "$mounts" "$config" "$work"
-    } > "$overlay" || return 1
-  fi
-
-  # 合并时保留凭据变量，发布记录里只保存 Compose 引用和挂载元数据。
-  compose_release "$release" -f "$overlay" config --no-interpolate --no-env-resolution \
+  compose_release "$release" -f "$override" config --no-interpolate --no-env-resolution \
     > "$release/compose.merged.yaml" || return 1
   mv -- "$release/compose.merged.yaml" "$release/compose.yaml" || return 1
-  rm -f -- "$overlay" || return 1
-  compose_release "$release" run --rm -T --no-deps --pull never app report-review-config </dev/null ||
-    return 1
-  if [[ -n "$bundled" ]]; then
-    compose_release "$release" run --rm -T --no-deps --pull never \
-      --entrypoint /opt/report-python/bin/python app --version </dev/null || return 1
-  fi
-  if ! compose_release "$release" run --rm -T --no-deps --pull never --entrypoint sh app -ec '
-    root=${GRADE_BUSINESS_AI_REVIEW_DIR:?}
-    for requested in "$root" "$root/uploads"; do
-      [ ! -L "$requested" ] || exit 1
-      if [ -e "$requested" ]; then
-        case "$(stat -c "%a" -- "$requested")" in
-          *00) ;;
-          *) exit 1 ;;
-        esac
-      fi
-      folder=$requested
-      while [ ! -e "$folder" ]; do
-        [ ! -L "$folder" ] || exit 1
-        folder=${folder%/*}
-        [ -n "$folder" ] || exit 1
-      done
-      [ -d "$folder" ] && [ -w "$folder" ] && [ -x "$folder" ] || exit 1
-    done
-  ' </dev/null; then
-    echo '候选应用无法写入现有报告审核工件目录。' >&2
+  effective=$(compose_release "$release" config --images app) || return 1
+  if [[ "$effective" != "$image" ]]; then
+    echo '主机 Compose 覆盖配置改变了候选应用镜像，发布已中止。' >&2
     return 1
   fi
-  echo '候选应用已复用现有报告审核运行器，并通过配置检查。'
 }
 
 # 用途 应用发布失败时重新启动上一版，首发失败时停止候选应用。
@@ -900,7 +659,7 @@ deploy_test() {
 
   local image=$2 payload=$3 revision=$4 expected_runtime=$5 rollback_image=${6:-}
   local candidate previous previous_image database_release snapshot
-  local recorded_revision running_revision running_reference current_app report_review bundled_image=''
+  local recorded_revision running_revision running_reference
   local runtime_mode=strict approved_revision rollback_archive='' rollback_release=''
   local digest=${image#"$image_repository@sha256:"}
   valid_image_reference "$image" &&
@@ -925,7 +684,7 @@ deploy_test() {
       ;;
     *) snapshot=$(cache_rollback_image "$expected_runtime" "$rollback_image") || return 1 ;;
   esac
-  read -r recorded_revision running_revision running_reference previous current_app previous_image <<< "$snapshot"
+  read -r recorded_revision running_revision running_reference previous _ previous_image <<< "$snapshot"
   if [[ -z "$rollback_image" && "$recorded_revision $running_revision $running_reference" != "$expected_runtime" ]]; then
     echo '线上修订已变化，发布必须重新核对提交历史。' >&2
     return 1
@@ -956,20 +715,12 @@ deploy_test() {
   printf '%s' "$payload" | base64 --decode > "$candidate/compose.yaml"
   printf 'GRADE_TEST_APP_IMAGE=%s\n' "$image" > "$candidate/image.env"
   printf '%s\n' "$revision" > "$candidate/platform.revision"
+  apply_host_compose_override "$candidate" "$image" || return 1
   compose_release "$candidate" config --quiet
   database_release=$candidate
   if [[ -n "$previous" ]]; then
     if [[ "$recorded_revision" != "$running_revision" ]]; then
       printf '已核验实际运行版本 %s，将使用其发布目录备份和演练回滚。\n' "$running_revision"
-    fi
-    report_review=$(read_report_review_path "$current_app" GRADE_BUSINESS_AI_REVIEW_CONFIG) || return 1
-    if [[ "$runtime_mode" == recover ]]; then
-      bundled_image=$previous_image
-    fi
-    if [[ -n "$report_review" ]] &&
-      ! prepare_report_review "$candidate" "$current_app" "$report_review" "$bundled_image"; then
-      echo '候选镜像或 Compose 缺少可用的报告审核运行配置，已保留线上版本。' >&2
-      return 1
     fi
     database_release=$previous
   else

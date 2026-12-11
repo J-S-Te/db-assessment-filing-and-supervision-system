@@ -71,8 +71,8 @@ func TestSmokeRequiresAuthorizedReportAndOriginal(t *testing.T) {
 					}
 					fmt.Fprint(w, "%")
 				case "/review/":
-					w.Header().Set("Content-Type", "text/html; charset=utf-8")
-					fmt.Fprint(w, `<html><body data-page="platform-review"></body></html>`)
+					t.Error("平台发布冒烟不应依赖智能审核页面")
+					w.WriteHeader(http.StatusServiceUnavailable)
 				case "/api/v1/auth/logout":
 					w.WriteHeader(http.StatusNoContent)
 				default:
@@ -85,7 +85,7 @@ func TestSmokeRequiresAuthorizedReportAndOriginal(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := smokeConfig{base: base, username: "test-regulator", password: "synthetic", area: "331002",
-				report: smokeTestReport, attachment: smokeTestFile, checkReview: true}
+				report: smokeTestReport, attachment: smokeTestFile}
 			err = runSmoke(t.Context(), cfg, server.Client())
 			if test.back && (err == nil || !strings.Contains(err.Error(), "报告附件分片")) {
 				t.Fatalf("缺少分片必须阻止发布，实际错误：%v", err)
@@ -184,23 +184,19 @@ func TestReleaseSmokeWithIsolatedDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	probe := smokeConfig{base: base, username: account, password: testUpdatedPassword, area: "331002",
-		report: smokeTestReport, attachment: smokeTestFile, checkReview: true}
+		report: smokeTestReport, attachment: smokeTestFile}
 	if err := runSmoke(t.Context(), probe, server.Client()); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// writeSmokeFixture 组装隔离验收所需的两个页面和有实际字节的合成报告。
+// writeSmokeFixture 组装隔离验收所需的登录页和有实际字节的合成报告。
 // 参数 t 为测试，directory 为静态资源位置，attachments 为临时原件目录。
 // 返回值 无，合成资源写入失败则停止测试。
 func writeSmokeFixture(t *testing.T, directory, attachments string) {
 	t.Helper()
-	if err := os.Mkdir(filepath.Join(directory, "review"), 0700); err != nil {
-		t.Fatal(err)
-	}
 	for path, body := range map[string]string{
 		filepath.Join(directory, "index.html"):              `<html><div id="app"></div></html>`,
-		filepath.Join(directory, "review/integrated.html"):  `<html><body data-page="platform-review"></body></html>`,
 		filepath.Join(attachments, strings.Repeat("a", 48)): "%PDF-1\n",
 	} {
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
