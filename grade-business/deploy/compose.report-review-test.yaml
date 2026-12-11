@@ -1,0 +1,40 @@
+services:
+  review:
+    image: ${GRADE_REPORT_REVIEW_IMAGE:?missing immutable review image}
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 30s
+    env_file: review.env
+    environment:
+      GRADE_BUSINESS_ADDR: 127.0.0.1:18461
+      GRADE_BUSINESS_RUN_MIGRATIONS: "false"
+      GRADE_BUSINESS_REPORT_REVIEW_EXTERNAL: "false"
+      GRADE_BUSINESS_AUTH_TRUSTED_PROXY: 127.0.0.1
+      GRADE_BUSINESS_COOKIE_SECURE: "true"
+      GRADE_BUSINESS_ATTACHMENT_DIR: /var/lib/grade-business/attachments
+      GRADE_BUSINESS_AI_REVIEW_DIR: /var/lib/grade-business/attachments/.ai-review
+      GRADE_BUSINESS_AI_REVIEW_CONFIG: /run/report-review/runner.json
+    group_add:
+      - "${GRADE_REPORT_REVIEW_RUNTIME_GROUP:?missing review runtime group}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - type: bind
+        source: ${GRADE_REPORT_REVIEW_MATERIALS:?missing existing materials path}
+        target: /var/lib/grade-business/attachments
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GRADE_REPORT_REVIEW_ARTIFACTS:?missing existing review artifacts}
+        target: /var/lib/grade-business/attachments/.ai-review
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GRADE_REPORT_REVIEW_RUNTIME:?missing immutable runtime root}
+        target: /opt/dbreport-v2
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GRADE_REPORT_REVIEW_CONFIG:?missing review configuration}
+        target: /run/report-review
+        read_only: true
+        bind: {create_host_path: false}

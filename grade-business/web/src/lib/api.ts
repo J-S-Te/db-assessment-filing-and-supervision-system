@@ -1,4 +1,13 @@
 const basePath = '/api/v1'
+export const standaloneReportReview = import.meta.env?.MODE === 'report-review'
+
+/**
+ * 用途 为独立审核页面选择不经过平台进程的只读报告接口。
+ * 参数 path 为同源业务路径。
+ * 返回值 适配当前构建模式的只读路径。
+ */
+export const reportReviewReadPath = (path: string) => standaloneReportReview ? '/ai-review/read' + path : path
+
 export const sessionChangeKey = 'grade-business.auth-change'
 export const dashboardAccessEvent = 'grade-business-dashboard-access-changed'
 const sessionMutations = new Set(['/auth/login', '/auth/logout', '/auth/password'])

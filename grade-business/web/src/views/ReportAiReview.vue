@@ -4,7 +4,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, FileText, Minus, Plus, RefreshCw,
 import PdfPageCanvasViewer from '../components/aireview/PdfPageCanvasViewer.vue'
 import ReviewIssuePanel from '../components/aireview/ReviewIssuePanel.vue'
 import ReviewRunProgress from '../components/aireview/ReviewRunProgress.vue'
-import { api, ApiError, errorText, isAbort } from '../lib/api'
+import { api, reportReviewReadPath, ApiError, errorText, isAbort } from '../lib/api'
 import type { Attachment, CaseAttachmentPage, CaseDetail } from '../lib/domain'
 import { session } from '../lib/session'
 import {
@@ -67,7 +67,7 @@ const viewingArchive = computed(() => attachment.value === archivedChoice)
 const viewedAttachmentID = computed(() => viewingArchive.value ? run.value?.attachment_id ?? '' : attachment.value)
 const streamURL = computed(() => viewingArchive.value ? archiveURL.value : attachment.value
   ? '/api/v1' + (props.uploaded ? uploadPath.value + '/pdf'
-    : casePath.value + '/attachments/' + encodeURIComponent(attachment.value) + '/pdf-stream') : '')
+    : reportReviewReadPath(casePath.value + '/attachments/' + encodeURIComponent(attachment.value) + '/pdf-stream')) : '')
 const digest = computed(() => {
   const verified = verifiedOriginal.value
   return verified?.url === streamURL.value && verified.runID === run.value?.run_id ? verified.digest : ''
@@ -211,8 +211,8 @@ async function load() {
       files.value = [uploaded]
     } else {
       const [record, materials] = await Promise.all([
-        api<CaseDetail>(path, { signal: next.signal }),
-        api<CaseAttachmentPage>(path + '/attachments', { signal: next.signal }),
+        api<CaseDetail>(reportReviewReadPath(path), { signal: next.signal }),
+        api<CaseAttachmentPage>(reportReviewReadPath(path + '/attachments'), { signal: next.signal }),
       ])
       if (next.signal.aborted) return
       report.value = record
@@ -432,7 +432,7 @@ function resizeByKey(event: KeyboardEvent) {
     <header class="review-header">
       <div class="review-heading">
         <a v-if="uploaded" class="back-link" href="/review/#reports"><ArrowLeft :size="16" aria-hidden="true" />返回报告审核</a>
-        <RouterLink v-else class="back-link" :to="casePath"><ArrowLeft :size="16" aria-hidden="true" />返回测评报告</RouterLink>
+        <a v-else class="back-link" :href="casePath"><ArrowLeft :size="16" aria-hidden="true" />返回测评报告</a>
         <div class="review-title-line">
           <h1>智能报告审阅</h1>
           <p v-if="report" class="review-identity">

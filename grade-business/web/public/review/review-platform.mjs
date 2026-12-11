@@ -183,7 +183,9 @@ export async function request(path, signal, { method = 'GET', body } = {}) {
     parts[4] === 'runs' && runID.test(parts[5]) && parts[6] === 'decisions';
   if (method === 'POST' ? !decisionWrite || !isRecord(body) : (!['/ai-review/context', '/reports', '/knowledge'].includes(resource) && !reportRead && !knowledgeRead)) throw new Error('请求地址无效');
   const headers = method === 'POST' ? { Accept: 'application/json', 'Content-Type': 'application/json' } : { Accept: 'application/json' };
-  const response = await fetch('/api/v1' + path, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal, headers,
+  const readAPI = typeof document === 'undefined' ? '' : document.body?.dataset.reviewReadApi;
+  const base = readAPI && method === 'GET' && !parts.includes('ai-review') ? readAPI : '/api/v1';
+  const response = await fetch(base + path, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal, headers,
     ...(method === 'POST' ? { method, body: JSON.stringify(body) } : {}) });
   const value = await response.json().catch(() => null);
   if (!response.ok) {
@@ -815,7 +817,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       const file = state.files.find(item => item.id === button.dataset.file);
       if (!file) return;
       el('m8-dialog-title').textContent = file.fileName;
-      el('m8-dialog-content').innerHTML = `<dl class="m8-definition"><div><dt>材料类别</dt><dd>${value(materialNames[file.kind] || file.kind)}</dd></div><div><dt>文件大小</dt><dd>${formatSize(file.size)}</dd></div><div><dt>上传时间</dt><dd>${formatDate(file.uploadedAt)}</dd></div></dl><div class="section-gap">${link('鉴权下载材料', '/api/v1' + attachmentPath(state.report.id, file.id), true)}</div>`;
+      el('m8-dialog-content').innerHTML = `<dl class="m8-definition"><div><dt>材料类别</dt><dd>${value(materialNames[file.kind] || file.kind)}</dd></div><div><dt>文件大小</dt><dd>${formatSize(file.size)}</dd></div><div><dt>上传时间</dt><dd>${formatDate(file.uploadedAt)}</dd></div></dl><div class="section-gap">${link('鉴权下载材料', (document.body.dataset.reviewReadApi || '/api/v1') + attachmentPath(state.report.id, file.id), true)}</div>`;
       el('m8-dialog').showModal();
     } else if (button.id === 'close-dialog') el('m8-dialog').close();
   });

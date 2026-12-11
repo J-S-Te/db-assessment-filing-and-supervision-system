@@ -69,9 +69,15 @@ jobs:
           scope="none"
           report_review_only=true
           for file in "${changed[@]}"; do
-            if [[ "$file" == grade-business/internal/aireview/* ]]; then
-              continue
-            fi
+            case "$file" in
+              grade-business/internal/aireview/*|grade-business/cmd/manager/report_review_serve*|\
+              grade-business/cmd/report-review-edge/*|grade-business/Dockerfile.report-review|\
+              grade-business/deploy/*report-review*|grade-business/web/public/review/*|\
+              grade-business/web/src/components/aireview/*|grade-business/web/src/views/ReportAiReview.vue|\
+              grade-business/web/src/views/ReviewUpload.vue|grade-business/web/src/lib/reportAiReview.ts|\
+              .github/workflows/report-review-test.yml)
+                continue ;;
+            esac
             report_review_only=false
             case "$file" in
               grade-business/web/*|*.md|grade-business/*.md|grade-business/docs/*)

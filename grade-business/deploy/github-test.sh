@@ -805,33 +805,51 @@ deploy_test() (
     apply_live_migration "$image" || return 1
   fi
 
-  local database gate_dir gate_pid
-  database=$(compose_release "$database_release" ps -q postgres) || return 1
-  [[ -n "$database" ]] || return 1
-  gate_dir=$(mktemp -d "$candidate/.review-gate.XXXXXXXX") || return 1
-  gate_pid=''
-  trap 'exec 7>&- 8<&-; [[ -z "$gate_pid" ]] || wait "$gate_pid" 2>/dev/null || true
-    rm -f -- "$gate_dir/query" "$gate_dir/result"; rmdir -- "$gate_dir"' EXIT
-  trap 'exit 1' HUP INT TERM
-  mkfifo "$gate_dir/query" "$gate_dir/result" || return 1
-  # 父进程先打开管道两端，避免 psql 启动失败时阻塞于打开管道。
-  exec 7<>"$gate_dir/query" 8<>"$gate_dir/result"
-  docker exec -i -e PGOPTIONS='-c statement_timeout=5000' "$database" \
-    psql -XqAtw -v ON_ERROR_STOP=1 -U grade_business -d grade_business \
-    <"$gate_dir/query" >"$gate_dir/result" 7>&- 8<&- 9>&- &
-  gate_pid=$!
-  if ! wait_for_review_drain 18000 <&8 >&7; then
-    echo '未能确认审核队列清空，应用切换已中止。' >&2
-    return 1
+  local independent_review=false previous_container
+  if [[ -n "$previous" ]]; then
+    previous_container=$(compose_release "$previous" ps -q app) || return 1
+    [[ -n "$previous_container" ]] || return 1
+    independent_review=$(docker inspect -f '{{range .Config.Env}}{{if eq . "GRADE_BUSINESS_REPORT_REVIEW_EXTERNAL=true"}}true{{end}}{{end}}' "$previous_container") || return 1
+  fi
+  if [[ "$independent_review" == true ]]; then
+    # 已完成拆分后，平台发布与平台回退均不得重新启动内置审核器。
+    local next_review_mode
+    next_review_mode=$(compose_release "$candidate" config --format json |
+      python3 -c 'import json, sys; print(json.load(sys.stdin)["services"]["app"]["environment"].get("GRADE_BUSINESS_REPORT_REVIEW_EXTERNAL", ""))') || return 1
+    if [[ "$next_review_mode" != true ]]; then
+      echo '候选平台配置会恢复内置审核服务，拒绝切换。' >&2
+      return 1
+    fi
+    echo '报告审核已独立部署，本次仅切换平台。'
+  else
+    local database gate_dir gate_pid
+    database=$(compose_release "$database_release" ps -q postgres) || return 1
+    [[ -n "$database" ]] || return 1
+    gate_dir=$(mktemp -d "$candidate/.review-gate.XXXXXXXX") || return 1
+    gate_pid=''
+    trap 'exec 7>&- 8<&-; [[ -z "$gate_pid" ]] || wait "$gate_pid" 2>/dev/null || true
+      rm -f -- "$gate_dir/query" "$gate_dir/result"; rmdir -- "$gate_dir"' EXIT
+    trap 'exit 1' HUP INT TERM
+    mkfifo "$gate_dir/query" "$gate_dir/result" || return 1
+    # 父进程先打开管道两端，避免 psql 启动失败时阻塞于打开管道。
+    exec 7<>"$gate_dir/query" 8<>"$gate_dir/result"
+    docker exec -i -e PGOPTIONS='-c statement_timeout=5000' "$database" \
+      psql -XqAtw -v ON_ERROR_STOP=1 -U grade_business -d grade_business \
+      <"$gate_dir/query" >"$gate_dir/result" 7>&- 8<&- 9>&- &
+    gate_pid=$!
+    if ! wait_for_review_drain 18000 <&8 >&7; then
+      echo '未能确认审核队列清空，应用切换已中止。' >&2
+      return 1
+    fi
   fi
   if [[ "$(current_runtime "$runtime_mode")" != "$snapshot" ]] ||
-    ! check_review_gate <&8 >&7; then
+    { [[ "$independent_review" != true ]] && ! check_review_gate <&8 >&7; }; then
     echo '等待期间实际运行版本或审核准入会话已变化，应用切换已中止。' >&2
     return 1
   fi
   if [[ -n "$previous" ]]; then
     apply_live_migration "$image" || return 1
-    if ! check_review_gate <&8 >&7; then
+    if [[ "$independent_review" != true ]] && ! check_review_gate <&8 >&7; then
       echo '数据库迁移后审核准入会话已断开，应用切换已中止。' >&2
       return 1
     fi
@@ -850,7 +868,7 @@ deploy_test() (
   fi
 
   echo '候选应用切换未通过，尝试恢复应用，保留数据库与备份。' >&2
-  if ! check_review_gate <&8 >&7; then
+  if [[ "$independent_review" != true ]] && ! check_review_gate <&8 >&7; then
     echo '审核准入会话已断开，已暂停自动回退，需核查审核队列。' >&2
     return 1
   fi

@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { canVisit, deniedRoute, refreshSession, reviewLoginDestination, session } from './lib/session'
+import { standaloneReportReview } from './lib/api'
 import { caseLabels, type CaseKind } from './lib/domain'
 
 /**
@@ -210,6 +211,10 @@ export const router = createRouter({
 })
 
 router.beforeEach(async to => {
+  if (standaloneReportReview && !to.meta.reviewUpload && !to.path.endsWith('/ai-review')) {
+    window.location.assign(to.fullPath)
+    return false
+  }
   const publicPage = to.path === '/login' || to.path === '/operator-register'
   if (to.path === '/login') {
     void loadSignIn().catch(() => {

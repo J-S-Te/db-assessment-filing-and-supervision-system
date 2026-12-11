@@ -2,6 +2,7 @@
 /deploy/.env
 /web/node_modules/
 /web/dist/
+/web/dist-report-review/
 /web/test-results/
 /coverage.out
 /config/filing-audit.deepseek.local.json
