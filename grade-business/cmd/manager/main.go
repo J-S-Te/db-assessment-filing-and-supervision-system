@@ -59,6 +59,7 @@ type settings struct {
 	filingAI                                    *filingaudit.DeepSeek
 	accessOptions                               access.Options
 	skipMigrations, externalReportReview        bool
+	reportReviewStandby                         bool
 	reportAI                                    *aireview.CLIEngine
 	reviewRoot                                  string
 }
@@ -97,11 +98,12 @@ func runManager(ctx context.Context, args []string) error {
 		return errors.New("管理端只接受一个子命令")
 	}
 	switch args[0] {
-	case "report-review-serve":
+	case "report-review-serve", "report-review-standby":
 		cfg, err := loadServiceSettings(true)
 		if err != nil {
 			return err
 		}
+		cfg.reportReviewStandby = args[0] == "report-review-standby"
 		return serveReportReview(ctx, cfg)
 	case "migrate":
 		return migrateDatabase(ctx)

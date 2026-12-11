@@ -54,7 +54,11 @@ func serveReportReview(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return errors.New("审核服务无法访问报告材料目录")
 	}
-	service, err := aireview.New(pool, records, cfg.reportAI, cfg.reviewRoot)
+	var engine aireview.Engine
+	if !cfg.reportReviewStandby {
+		engine = cfg.reportAI
+	}
+	service, err := aireview.New(pool, records, engine, cfg.reviewRoot)
 	if err != nil {
 		return errors.New("审核服务无法初始化私有工件目录")
 	}
@@ -68,6 +72,9 @@ func serveReportReview(ctx context.Context, cfg settings) error {
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			next.ServeHTTP(w, r.WithContext(privacy.WithProtector(r.Context(), protector)))
 		})
+	}
+	if cfg.reportReviewStandby {
+		return listen(ctx, cfg, handler)
 	}
 	worker, stopWorker := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -115,6 +122,11 @@ func reportReviewRoutes(cfg settings, pool *pgxpool.Pool, records *cases.Service
 	read := accounts.ProtectReportReview(readMux)
 	main := accounts.ProtectReportReview(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cfg.reportReviewStandby && r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "审核服务正在交接，暂时只读", http.StatusServiceUnavailable)
+			return
+		}
 		if suffix, ok := strings.CutPrefix(r.URL.Path, reviewReadPath+"/"); ok {
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
 				w.Header().Set("Allow", "GET, HEAD")

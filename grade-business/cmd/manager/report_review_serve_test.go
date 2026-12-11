@@ -94,6 +94,22 @@ func TestIndependentReportReviewRoutes(t *testing.T) {
 	if !strings.Contains(page, "data-review-read-api") || !strings.Contains(page, reviewReadPath) {
 		t.Fatal("工作台未使用独立服务的资料读取路径")
 	}
+	standbyService, err := aireview.New(db, records, nil, filepath.Join(root, "artifacts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	standby, err := reportReviewRoutes(settings{reportReviewStandby: true}, db, records, standbyService, os.DirFS(assets))
+	if err != nil {
+		t.Fatal(err)
+	}
+	standbyHit := accessRequest(t, standby)
+	standbyHit(cookie, "GET", "/review/", nil, 200)
+	caps := standbyHit(cookie, "GET", "/api/v1/ai-review/capabilities", nil, 200).Body.String()
+	if !strings.Contains(caps, `"enabled":false`) {
+		t.Fatal("交接期只读实例不得开放审核")
+	}
+	standbyHit(cookie, "POST", "/api/v1/ai-review/uploads", nil, 503)
+
 	// 使用独立服务处理真实入队，执行器仅在合成测试内保持任务运行。
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)

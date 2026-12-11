@@ -46,7 +46,7 @@ cat >"$scratch/bin/curl" <<'CURL'
 set -euo pipefail
 if [[ -n "${FAIL_DIGEST:-}" && "$(cat "$RELEASE_TEST_DIR/image")" == *"$FAIL_DIGEST" ]]; then exit 22; fi
 case "${@: -1}" in
-  'http://127.0.0.1:18460/readyz')
+  'http://127.0.0.1:18444/readyz')
     if [[ "${FAKE_LEGACY_IMAGE:-false}" != true ]]; then
         printf 'X-Grade-Report-Review-External: true\r\n'
     fi ;;
