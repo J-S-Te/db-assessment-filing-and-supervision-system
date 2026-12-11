@@ -1,183 +1,47 @@
-name: report-review-test
+name: export-test-report-review-image
 
 on:
-  pull_request:
-    paths:
-      - grade-business/internal/aireview/**
-      - grade-business/cmd/manager/report_review_serve*
-      - grade-business/cmd/report-review-edge/**
-      - grade-business/Dockerfile.report-review
-      - grade-business/deploy/*report-review*
-      - grade-business/internal/access/**
-      - grade-business/internal/cases/**
-      - grade-business/internal/knowledge/**
-      - grade-business/web/**
-      - .github/workflows/report-review-test.yml
   workflow_dispatch:
     inputs:
-      action:
-        description: 预构建、发布、启用预构建镜像或回滚独立审核容器
-        type: choice
-        options: [package, publish, activate, rollback]
-        default: publish
       digest:
-        description: activate 时提供 package 步骤输出的 sha256 摘要
+        description: 已发布的测试服审核镜像 SHA-256 摘要
+        required: true
         type: string
-        required: false
 
 permissions:
-  contents: read
-
-concurrency:
-  group: report-review-test-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  packages: read
 
 jobs:
-  test:
-    if: inputs.action != 'rollback' && inputs.action != 'activate'
+  archive:
+    if: github.ref == 'refs/heads/codex/test-report-review-image-export'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    services:
-      db:
-        image: postgres:16-alpine
+    steps:
+      - name: 导出指定审核镜像
         env:
-          POSTGRES_DB: review_test
-          POSTGRES_USER: ci
-          POSTGRES_PASSWORD: ci
-        ports: ['15449:5432']
-        options: >-
-          --health-cmd "pg_isready -U ci -d review_test"
-          --health-interval 2s --health-timeout 2s --health-retries 25
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        with:
-          go-version-file: grade-business/go.mod
-          cache-dependency-path: grade-business/go.sum
-      - name: 安装 PDF 工具
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends poppler-utils poppler-data
-      - name: 核验独立容器路由、现有会话及任务生命周期
-        working-directory: grade-business
-        env:
-          GRADE_ACCESS_TEST_DSN: postgres://ci:ci@127.0.0.1:15449/review_test?sslmode=disable
-        run: |
-          go test -race ./cmd/report-review-edge ./internal/aireview -count=1
-          go test -race ./cmd/manager -run 'TestIndependentReportReviewRoutes|TestAIReviewOnIsolatedDB|TestStandaloneReportUpload|TestReportAIReviewLifecycle' -count=1
-          bash -n deploy/report-review-test.sh
-          bash deploy/report-review-test_test.sh
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
-        with:
-          node-version: '24.18.0'
-          package-manager-cache: false
-      - name: 构建审核工作台
-        working-directory: grade-business/web
-        run: |
-          corepack pnpm install --frozen-lockfile
-          corepack pnpm typecheck
-          corepack pnpm test
-          corepack pnpm exec vite build --mode report-review --base=/review-app/
-
-  image-check:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          persist-credentials: false
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
-        with:
-          context: grade-business
-          file: grade-business/Dockerfile.report-review
-          platforms: linux/amd64
-          push: false
-          cache-from: type=gha,scope=report-review-test
-
-  image:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.action == 'publish' || inputs.action == 'package')
-    needs: test
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions:
-      contents: read
-      packages: write
-    outputs:
-      digest: ${{ steps.build.outputs.digest }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          persist-credentials: false
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
-        id: build
-        with:
-          context: grade-business
-          file: grade-business/Dockerfile.report-review
-          platforms: linux/amd64
-          push: true
-          tags: ghcr.io/j-s-te/db-assessment-filing-and-supervision-system-report-review:${{ github.sha }}
-          labels: org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=report-review-test
-          cache-to: type=gha,scope=report-review-test,mode=max
-          provenance: true
-          sbom: true
-      - name: 记录审核镜像摘要
-        env:
-          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          [[ "$IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
-          printf '审核镜像摘要 `%s`\n' "$IMAGE_DIGEST" >>"$GITHUB_STEP_SUMMARY"
-
-  deploy:
-    if: >-
-      always() && !cancelled() && github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/main' &&
-      (inputs.action == 'activate' || inputs.action == 'rollback' ||
-        (inputs.action == 'publish' && needs.image.result == 'success'))
-    needs: image
-    runs-on: ubuntu-latest
-    timeout-minutes: 315
-    environment: report-review-test
-    permissions:
-      packages: read
-    steps:
-      - name: 仅切换独立审核服务
+          DIGEST: ${{ inputs.digest }}
+          GHCR_TOKEN: ${{ github.token }}
         shell: bash
-        env:
-          OP: ${{ inputs.action }}
-          DIGEST: ${{ inputs.action == 'activate' && inputs.digest || needs.image.outputs.digest }}
-          REVIEW_DEPLOY_TARGET: ${{ vars.REVIEW_DEPLOY_TARGET }}
-          REVIEW_DEPLOY_KEY: ${{ secrets.REVIEW_DEPLOY_KEY }}
-          REVIEW_DEPLOY_KNOWN_HOSTS: ${{ secrets.REVIEW_DEPLOY_KNOWN_HOSTS }}
-          REGISTRY_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          : "${REVIEW_DEPLOY_KEY:?需要配置独立审核发布密钥}"
-          : "${REVIEW_DEPLOY_KNOWN_HOSTS:?需要配置测试服主机指纹}"
-          [[ "$REVIEW_DEPLOY_TARGET" =~ ^[A-Za-z0-9_-]+@[a-zA-Z0-9.:-]+$ ]]
-          umask 077
-          temp=$(mktemp -d)
-          trap 'unlink "$temp/key"; unlink "$temp/hosts"; rmdir "$temp"' EXIT
-          printf '%s\n' "$REVIEW_DEPLOY_KEY" >"$temp/key"
-          printf '%s\n' "$REVIEW_DEPLOY_KNOWN_HOSTS" >"$temp/hosts"
-          unset REVIEW_DEPLOY_KEY REVIEW_DEPLOY_KNOWN_HOSTS
-          if [[ "$OP" == rollback ]]; then
-            command_text='report-review-test rollback'
-          else
-            [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
-            command_text="report-review-test publish $DIGEST"
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          repo=ghcr.io/j-s-te/db-assessment-filing-and-supervision-system-report-review
+          work=$(mktemp -d)
+          trap 'unlink "$work/auth.json"; rmdir "$work"' EXIT
+          if ! command -v skopeo >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq skopeo
           fi
-          printf '%s\n' "$GITHUB_ACTOR" "$REGISTRY_TOKEN" |
-            ssh -F /dev/null -T -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
-              -o StrictHostKeyChecking=yes -o ConnectTimeout=10 \
-              -o UserKnownHostsFile="$temp/hosts" -i "$temp/key" -- "$REVIEW_DEPLOY_TARGET" "$command_text"
+          printf '%s\n' "$GHCR_TOKEN" | skopeo login --authfile "$work/auth.json" \
+            --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          unset GHCR_TOKEN
+          skopeo copy --all --preserve-digests --src-authfile "$work/auth.json" \
+            "docker://$repo@$DIGEST" "oci-archive:$RUNNER_TEMP/report-review.oci.tar:exact"
+          test "$(skopeo inspect --raw "oci-archive:$RUNNER_TEMP/report-review.oci.tar:exact" | sha256sum | cut -d' ' -f1)" = "${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: report-review-oci
+          path: ${{ runner.temp }}/report-review.oci.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
