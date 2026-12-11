@@ -127,6 +127,8 @@ PR 验收任务记录实际测试的合并源码树及 Go 检查范围。推送�
 
 镜像任务记录 ACR 公网 `/v2/` 的 DNS、TCP、TLS 和首字节耗时。该探测衡量控制请求延迟，镜像层上传以 BuildKit 日志中的 `pushing layers` 为准。
 
+GitHub 测试服的备案拓扑视觉复用 `DEEPSEEK_API_KEY` 与仓库 Secret `DEEPSEEK_VISION_MODEL`。发布后可手动勾选工作流参数 `test_filing_topology_vision`，在当前 test 容器中执行一次合成拓扑图和 R02 正文的计费验收。验收读取图中独有的设备编号，不上传实际备案附件或重新发布应用。
+
 - Variables `GRADE_SMOKE_BASE_URL` 为完整公开 HTTPS 源站，`GRADE_SMOKE_AREA_CODE` 为监管账号辖区，`GRADE_SMOKE_REPORT_ID` 和 `GRADE_SMOKE_ATTACHMENT_ID` 为该份合成报告和正文的 UUID。专用系统管理员账号省略辖区。
 - Secrets `GRADE_SMOKE_USERNAME` 和 `GRADE_SMOKE_PASSWORD` 为专用账号凭据。探针完成后注销本次会话。
 

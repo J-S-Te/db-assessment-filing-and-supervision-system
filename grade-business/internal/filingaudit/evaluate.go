@@ -369,9 +369,26 @@ func dateFieldEvidence(fields map[string][]value) []Evidence {
 // 返回值 无。
 func evaluateSeals(out *evaluation, in auditInput) {
 	for _, kind := range []string{form, report} {
-		values := out.read(in.entries[kind]["seal"], comparable)
-		if slices.Contains(values, "未盖章") || slices.Contains(values, "未用章") || slices.Contains(values, "缺章") {
-			out.Failed = append(out.Failed, "原件明确记载存在未盖章材料")
+		values := in.entries[kind]["seal"]
+		out.read(values, comparable)
+		_, missing := valuesFor(values, func(text string) string {
+			switch key := comparable(text); key {
+			case "未盖章", "未用章", "缺章":
+				return key
+			default:
+				return ""
+			}
+		})
+		if len(missing) != 0 {
+			field := "filing_cover_seal"
+			if kind == report {
+				field = "report_seal"
+			}
+			message := "原件明确记载存在未盖章材料"
+			out.Failed = append(out.Failed, message)
+			out.findings = append(out.findings, reviewFinding{
+				Kind: "defect", Field: field, Text: message, Source: "local_rules", Evidence: missing,
+			})
 			return
 		}
 	}

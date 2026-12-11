@@ -110,6 +110,16 @@ func runManager(ctx context.Context, args []string) error {
 		return nil
 	case "encrypt-personal-data":
 		return encryptPersonalData(ctx)
+	case "filing-topology-vision-smoke":
+		cfg, err := loadSettings()
+		if err != nil {
+			return err
+		}
+		if err := cfg.filingAI.VerifySyntheticTopologyVision(ctx); err != nil {
+			return err
+		}
+		slog.Info("合成拓扑视觉验收通过", "checked", "图中设备编号和 R02 原文")
+		return nil
 	case "smoke", "smoke-config":
 		cfg, err := loadSmokeConfig()
 		if err != nil || args[0] == "smoke-config" {

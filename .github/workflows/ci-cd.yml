@@ -6,6 +6,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      test_filing_topology_vision:
+        description: 仅在已发布的 test 版本上运行一次计费的合成拓扑视觉验收
+        type: boolean
+        default: false
       test_local_rollback_revision:
         description: 仅用于测试服历史镜像恢复，填写已核验的运行提交完整 SHA
         type: string
@@ -20,6 +24,7 @@ concurrency:
 
 jobs:
   detect-scope:
+    if: inputs.test_filing_topology_vision != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -372,7 +377,8 @@ jobs:
       !cancelled() &&
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main' &&
-      needs.image.result == 'success'
+      (needs.image.result == 'success' ||
+        (github.event_name == 'workflow_dispatch' && inputs.test_filing_topology_vision))
     needs: image
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -393,9 +399,11 @@ jobs:
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_VISION_MODEL: ${{ secrets.DEEPSEEK_VISION_MODEL }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
           IMAGE_REF: ${{ needs.image.outputs.image_ref }}
+          TEST_FILING_TOPOLOGY_VISION: ${{ inputs.test_filing_topology_vision }}
           TEST_LOCAL_ROLLBACK_REVISION: ${{ inputs.test_local_rollback_revision }}
           ACR_PUSH_REGISTRY: ${{ vars.ACR_PUSH_REGISTRY }}
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
@@ -413,16 +421,8 @@ jobs:
           : "${DEPLOY_USER:?missing DEPLOY_USER}"
           : "${DEPLOY_PORT:?missing DEPLOY_PORT}"
           : "${DEPLOY_SSH_KEY:?missing DEPLOY_SSH_KEY}"
-          : "${DEEPSEEK_API_KEY:?missing DEEPSEEK_API_KEY repository secret}"
-          [[ "$DEEPSEEK_API_KEY" != *$'\r'* && "$DEEPSEEK_API_KEY" != *$'\n'* ]]
           : "${DEPLOY_KNOWN_HOSTS:?missing DEPLOY_KNOWN_HOSTS}"
           : "${DEPLOY_PATH:?missing DEPLOY_PATH}"
-          : "${IMAGE_REF:?missing image digest reference}"
-          : "${GRADE_SMOKE_BASE_URL:?missing GRADE_SMOKE_BASE_URL}"
-          : "${GRADE_SMOKE_USERNAME:?missing GRADE_SMOKE_USERNAME}"
-          : "${GRADE_SMOKE_PASSWORD:?missing GRADE_SMOKE_PASSWORD}"
-          : "${GRADE_SMOKE_REPORT_ID:?missing GRADE_SMOKE_REPORT_ID}"
-          : "${GRADE_SMOKE_ATTACHMENT_ID:?missing GRADE_SMOKE_ATTACHMENT_ID}"
           umask 077
           ssh_dir=$(mktemp -d)
           trap 'rm -f -- "$ssh_dir/key" "$ssh_dir/known_hosts"; rmdir -- "$ssh_dir"' EXIT
@@ -435,6 +435,23 @@ jobs:
             -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null
             -o ConnectTimeout=10)
           target="$DEPLOY_USER@$DEPLOY_HOST"
+          if [[ "$TEST_FILING_TOPOLOGY_VISION" == true ]]; then
+            if [[ -n "$TEST_LOCAL_ROLLBACK_REVISION" ]]; then
+              echo '合成拓扑视觉验收不可与回滚参数同时使用。' >&2
+              exit 1
+            fi
+            printf -v vision_command 'bash -s -- probe-filing-topology-vision %q %q' "$DEPLOY_PATH" "$GITHUB_SHA"
+            ssh "${ssh_options[@]}" -- "$target" "$vision_command" < grade-business/deploy/github-test.sh
+            exit
+          fi
+          : "${DEEPSEEK_API_KEY:?missing DEEPSEEK_API_KEY repository secret}"
+          [[ "$DEEPSEEK_API_KEY" != *$'\r'* && "$DEEPSEEK_API_KEY" != *$'\n'* ]]
+          : "${IMAGE_REF:?missing image digest reference}"
+          : "${GRADE_SMOKE_BASE_URL:?missing GRADE_SMOKE_BASE_URL}"
+          : "${GRADE_SMOKE_USERNAME:?missing GRADE_SMOKE_USERNAME}"
+          : "${GRADE_SMOKE_PASSWORD:?missing GRADE_SMOKE_PASSWORD}"
+          : "${GRADE_SMOKE_REPORT_ID:?missing GRADE_SMOKE_REPORT_ID}"
+          : "${GRADE_SMOKE_ATTACHMENT_ID:?missing GRADE_SMOKE_ATTACHMENT_ID}"
           printf -v revision_command 'bash -s -- probe-current %q recover' "$DEPLOY_PATH"
           previous_snapshot=$(ssh "${ssh_options[@]}" -- "$target" "$revision_command" \
             < grade-business/deploy/github-test.sh)
@@ -503,7 +520,7 @@ jobs:
           fi
           # 密钥只经受信 SSH 标准输入进入部署进程，避免进入命令参数或配置文件。
           {
-            for name in DEEPSEEK_API_KEY GRADE_SMOKE_BASE_URL GRADE_SMOKE_USERNAME \
+            for name in DEEPSEEK_API_KEY DEEPSEEK_VISION_MODEL GRADE_SMOKE_BASE_URL GRADE_SMOKE_USERNAME \
               GRADE_SMOKE_PASSWORD GRADE_SMOKE_AREA_CODE GRADE_SMOKE_REPORT_ID \
               GRADE_SMOKE_ATTACHMENT_ID; do
               printf 'export %s=%q\n' "$name" "${!name}"
